@@ -28,6 +28,11 @@ go run ./cmd/server
 | `MONGO_URI` | `mongodb://localhost:27017` | Conexión a MongoDB |
 | `MONGO_DB_NAME` | `discordia_chat` | Base de Mongo |
 | `LOG_LEVEL` | `info` | Nivel de `slog` |
+| `MONGO_MIN_POOL_SIZE` | `0` | Conexiones mínimas que el driver mantiene abiertas |
+| `MONGO_MAX_POOL_SIZE` | `100` | Tope del pool de conexiones a Mongo |
+| `MONGO_CONNECT_TIMEOUT` | `5s` | Timeout de la conexión TCP inicial |
+| `MONGO_SERVER_SELECTION_TIMEOUT` | `5s` | Timeout para que el driver encuentre un servidor apto |
+| `MONGO_OPERATION_TIMEOUT` | `10s` | Timeout por defecto de cada operación (CSOT) |
 
 ```bash
 make test         # go test ./...
