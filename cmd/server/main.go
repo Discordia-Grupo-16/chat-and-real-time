@@ -2,12 +2,23 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/config"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/repository"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/transport"
 )
+
+// shutdownTimeout acota cuánto se espera a que terminen los requests en
+// vuelo antes de cerrar igual. Más adelante también da margen para cerrar
+// las conexiones WebSocket del hub de forma ordenada.
+const shutdownTimeout = 10 * time.Second
 
 func main() {
 	cfg := config.Load()
@@ -23,7 +34,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer func() {
-		if err := client.Disconnect(context.Background()); err != nil {
+		if err := client.Disconnect(context.WithoutCancel(ctx)); err != nil {
 			logger.Error("mongo disconnect failed", "error", err)
 		}
 	}()
@@ -35,6 +46,45 @@ func main() {
 		logger.Error("mongo ensure indexes failed", "error", err)
 		os.Exit(1)
 	}
-
 	logger.Info("mongo ready", "database", cfg.MongoDB)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/livez", transport.Livez)
+	mux.HandleFunc("/readyz", transport.Readyz(repository.MongoChecker{Client: client}))
+
+	server := &http.Server{
+		Addr:    ":" + cfg.Port,
+		Handler: mux,
+	}
+
+	serverErrs := make(chan error, 1)
+	go func() {
+		logger.Info("http server listening", "addr", server.Addr)
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serverErrs <- err
+			return
+		}
+		serverErrs <- nil
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+
+	select {
+	case err := <-serverErrs:
+		if err != nil {
+			logger.Error("http server failed", "error", err)
+			os.Exit(1)
+		}
+	case sig := <-stop:
+		logger.Info("shutdown signal received", "signal", sig.String())
+
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			logger.Error("http server shutdown failed", "error", err)
+		}
+	}
+
+	logger.Info("discordia-chat stopped")
 }
