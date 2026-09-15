@@ -1,4 +1,4 @@
-.PHONY: test test-cover
+.PHONY: test test-cover test-race lint docker-build compose-up compose-down
 
 test:
 	go test ./...
@@ -13,5 +13,21 @@ test-cover:
 	go test ./... -coverprofile=coverage.out -covermode=atomic
 	go tool cover -func=coverage.out
 
-# Lint, Dockerfile, docker-compose y el target de test con -race dentro del
-# container llegan con INF-09 (SCRUM-129).
+# -race necesita CGO + gcc; se corre dentro del container de build (Linux) en
+# vez de en el host, así funciona igual en cualquier SO de quien lo ejecute y
+# en CI.
+test-race:
+	docker run --rm -v "$(CURDIR)":/src -w /src golang:1.23.2-alpine sh -c \
+		"apk add --no-cache gcc musl-dev >/dev/null && CGO_ENABLED=1 go test -race ./..."
+
+lint:
+	docker run --rm -v "$(CURDIR)":/src -w /src golangci/golangci-lint:v1.61 golangci-lint run
+
+docker-build:
+	docker build -t discordia-chat:local .
+
+compose-up:
+	docker compose up --build
+
+compose-down:
+	docker compose down

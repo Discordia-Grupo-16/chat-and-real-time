@@ -1,0 +1,7 @@
+.git
+.claude
+.env
+*.md
+*.out
+coverage.html
+bin/

@@ -53,8 +53,9 @@ func main() {
 	mux.HandleFunc("/readyz", transport.Readyz(repository.MongoChecker{Client: client}))
 
 	server := &http.Server{
-		Addr:    ":" + cfg.Port,
-		Handler: mux,
+		Addr:              ":" + cfg.Port,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 
 	serverErrs := make(chan error, 1)

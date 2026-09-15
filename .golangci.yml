@@ -1,0 +1,22 @@
+run:
+  timeout: 3m
+
+linters:
+  disable-all: true
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - gosimple
+    - bodyclose
+    - gosec
+    - revive
+  # misspell queda afuera: los comentarios del repo son en español y el
+  # diccionario del linter es de inglés, así que solo produce falsos
+  # positivos (p. ej. "cuánto" como error tipográfico de "not").
+
+issues:
+  exclude-dirs:
+    - bin

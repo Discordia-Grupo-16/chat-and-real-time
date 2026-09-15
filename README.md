@@ -36,7 +36,34 @@ go run ./cmd/server
 
 ```bash
 make test         # go test ./...
-make test-cover    # cobertura; umbral 70% validado en CI
+make test-cover   # cobertura; umbral 70% validado en CI
+make test-race    # -race dentro de un container Linux (necesita Docker)
+make lint         # golangci-lint dentro de un container (necesita Docker)
+```
+
+## Docker
+
+```bash
+make docker-build   # o: docker build -t discordia-chat:local .
+```
+
+Imagen multi-stage (`golang:1.23.2-alpine` para compilar, `alpine:3.20` para
+correr), binario estático (`CGO_ENABLED=0`), usuario no root y `HEALTHCHECK`
+contra `/livez`.
+
+## docker-compose
+
+```bash
+make compose-up     # o: docker compose up --build
+```
+
+Levanta `chat` + `mongo` (con volumen persistente y healthcheck propio); el
+servicio espera a que Mongo esté healthy antes de arrancar. Es el fragmento
+de compose de este repo — cuando exista el `docker-compose` compartido del
+grupo (TP-107), el servicio `chat` y su `mongo` salen de acá.
+
+```bash
+make compose-down   # baja los contenedores (no borra el volumen de Mongo)
 ```
 
 ## Herramientas de Generación de código con IA (CLAUDE)
