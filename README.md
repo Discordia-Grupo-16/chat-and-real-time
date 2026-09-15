@@ -9,7 +9,9 @@ WebSocket).
 - MongoDB para persistencia (`internal/repository`).
 - RabbitMQ como bus de eventos (`internal/bus`) — ver
   [`discordia-docs/arquitectura/eventos.md`](https://github.com/Discordia-Grupo-16/discordia-docs/blob/dev/arquitectura/eventos.md).
-- Hub de WebSocket para tiempo real (`internal/realtime`).
+- Hub de WebSocket para tiempo real (`internal/realtime`) — contrato en
+  [`openapi.yaml`](openapi.yaml), semántica de los frames en
+  [`arquitectura/protocolo-tiempo-real.md`](arquitectura/protocolo-tiempo-real.md).
 - Config 100% por variables de entorno (`internal/config`, ver
   `.env.example`).
 - Logging con `slog` (JSON).
