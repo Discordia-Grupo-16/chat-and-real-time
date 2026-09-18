@@ -11,13 +11,14 @@ import (
 	"time"
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/config"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/repository"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/transport"
 )
 
-// shutdownTimeout acota cuánto se espera a que terminen los requests en
-// vuelo antes de cerrar igual. Más adelante también da margen para cerrar
-// las conexiones WebSocket del hub de forma ordenada.
+// shutdownTimeout acota cuánto se espera a que terminen los requests HTTP
+// en vuelo y a que el hub de WebSocket cierre sus conexiones de forma
+// ordenada antes de cerrar igual.
 const shutdownTimeout = 10 * time.Second
 
 func main() {
@@ -48,9 +49,13 @@ func main() {
 	}
 	logger.Info("mongo ready", "database", cfg.MongoDB)
 
+	hub := realtime.NewHub()
+	go hub.Run(ctx)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)
 	mux.HandleFunc("/readyz", transport.Readyz(repository.MongoChecker{Client: client}))
+	mux.HandleFunc("/ws", transport.WebSocket(hub, logger))
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -85,6 +90,11 @@ func main() {
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			logger.Error("http server shutdown failed", "error", err)
 		}
+
+		// server.Shutdown no alcanza a las conexiones WebSocket: quedaron
+		// hijacked apenas se aceptó el upgrade, así que el hub las cierra
+		// por su cuenta (1001, going away) en vez de dejarlas colgadas.
+		hub.Shutdown(shutdownCtx)
 	}
 
 	logger.Info("discordia-chat stopped")
