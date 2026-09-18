@@ -1,7 +1,12 @@
-.PHONY: test test-cover test-race lint docker-build compose-up compose-down
+.PHONY: test test-integration test-cover test-race lint docker-build compose-up compose-down
 
 test:
 	go test ./...
+
+# Tests de integración contra un RabbitMQ real (docker compose up -d rabbitmq);
+# sin broker se saltan solos.
+test-integration:
+	go test ./internal/bus/ -run Integration -count=1 -v
 
 # Cobertura con reporte por función; el umbral del 70% (DoD) se valida en CI (INF-07).
 # Sin -race: en algunos entornos Windows con mingw/gcc desalineado el race detector
