@@ -35,13 +35,38 @@ go run ./cmd/server
 | `MONGO_CONNECT_TIMEOUT` | `5s` | Timeout de la conexión TCP inicial |
 | `MONGO_SERVER_SELECTION_TIMEOUT` | `5s` | Timeout para que el driver encuentre un servidor apto |
 | `MONGO_OPERATION_TIMEOUT` | `10s` | Timeout por defecto de cada operación (CSOT) |
+| `SERVICE_NAME` | *(obligatoria)* | Nombre del servicio ante el bus: nombra la conexión en la management UI de RabbitMQ (`chat`) |
+| `RABBITMQ_URL` | `amqp://localhost:5672/` | Conexión a RabbitMQ, credenciales incluidas |
+
+El resto de la configuración del bus (`RABBITMQ_EXCHANGE`, `PUBSUB_PREFETCH`,
+`PUBSUB_MAX_RETRIES`, backoffs y timeouts) la lee el cliente compartido
+[`pubsub`](https://github.com/Discordia-Grupo-16/pubsub#configuración) con
+sus propios defaults; un valor mal escrito hace fallar el arranque.
+
+Para correrlo hace falta un RabbitMQ: `docker compose up -d rabbitmq mongo`.
 
 ```bash
 make test         # go test ./...
 make test-cover   # cobertura; umbral 70% validado en CI
+make test-integration  # tests contra un RabbitMQ real (docker compose up -d rabbitmq)
 make test-race    # -race dentro de un container Linux (necesita Docker)
 make lint         # golangci-lint dentro de un container (necesita Docker)
 ```
+
+## Bus de eventos
+
+`internal/bus` es el puente con RabbitMQ, sobre el cliente compartido
+`pubsub` (INF-06):
+
+- **Publisher:** `Publisher.PublishMessageSent` publica `chat.message.sent`
+  una vez que el mensaje está persistido.
+- **Consumer:** cada instancia consume `chat.message.sent` de una cola
+  **por instancia** (`exclusive` + `auto-delete`), no compartida: cada
+  réplica tiene clientes WebSocket distintos y necesita enterarse de *todos*
+  los mensajes. Con una cola compartida el mensaje le llegaría a una sola
+  instancia, sin error ni log. Reenvía cada evento como `MessageCreatedFrame`
+  a los clientes suscriptos al canal.
+- El emisor no recibe eco local: espera la vuelta del bus como todos.
 
 ## Docker
 
@@ -59,8 +84,8 @@ contra `/livez`.
 make compose-up     # o: docker compose up --build
 ```
 
-Levanta `chat` + `mongo` (con volumen persistente y healthcheck propio); el
-servicio espera a que Mongo esté healthy antes de arrancar. Es el fragmento
+Levanta `chat` + `mongo` + `rabbitmq` (con volumen persistente y healthcheck propio); el
+servicio espera a que Mongo y RabbitMQ estén healthy antes de arrancar. Es el fragmento
 de compose de este repo — cuando exista el `docker-compose` compartido del
 grupo (TP-107), el servicio `chat` y su `mongo` salen de acá.
 

@@ -2,7 +2,7 @@
 # Pensado para levantarse solo (`docker compose up`) durante desarrollo de
 # este servicio; cuando exista el docker-compose compartido del grupo
 # (TP-107) este archivo es la base de la que se copian el servicio `chat` y
-# su `mongo`.
+# su `mongo` y su `rabbitmq`.
 services:
   chat-service:
     build:
@@ -16,8 +16,12 @@ services:
       MONGO_URI: mongodb://chat-mongo:27017
       MONGO_DB_NAME: discordia_chat
       LOG_LEVEL: info
+      SERVICE_NAME: chat
+      RABBITMQ_URL: amqp://rabbitmq:5672/
     depends_on:
       chat-mongo:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
     restart: unless-stopped
 
@@ -32,6 +36,19 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:4-management
+    ports:
+      - "5672:5672"    # AMQP
+      - "15672:15672"  # management UI: http://localhost:15672 (guest/guest)
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
       start_period: 10s
     restart: unless-stopped
 

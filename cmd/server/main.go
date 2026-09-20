@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/config"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/repository"
@@ -52,6 +53,20 @@ func main() {
 	hub := realtime.NewHub()
 	go hub.Run(ctx)
 
+	// Cada instancia consume chat.message.sent de su propia cola y se lo
+	// empuja a los clientes que tiene conectados. El publisher se conecta
+	// al camino de envío en SCRUM-135/136, que es quien persiste el mensaje.
+	busClient, err := bus.Start(ctx, hub, logger)
+	if err != nil {
+		logger.Error("bus start failed", "error", err)
+		os.Exit(1)
+	}
+	defer func() {
+		if err := busClient.Close(); err != nil {
+			logger.Error("bus close failed", "error", err)
+		}
+	}()
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)
 	mux.HandleFunc("/readyz", transport.Readyz(repository.MongoChecker{Client: client}))
@@ -89,6 +104,12 @@ func main() {
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			logger.Error("http server shutdown failed", "error", err)
+		}
+
+		// Primero se corta el consumo del bus: así no llegan broadcasts
+		// nuevos mientras el hub cierra sus conexiones.
+		if err := busClient.Close(); err != nil {
+			logger.Error("bus close failed", "error", err)
 		}
 
 		// server.Shutdown no alcanza a las conexiones WebSocket: quedaron
