@@ -23,6 +23,7 @@ import (
 const (
 	testUserID          = "a3d5f8e2-9b0c-4f4e-b1a7-5d2c8e6f3b44"
 	testChannelID       = "6f1c1f0e-0c3a-4d43-9a55-3f5d3c6f9a01"
+	testServerID        = "0b9a3f57-2a71-4c1e-8f2a-7c1d4b2e9c10"
 	testClientMessageID = "c1c2c3c4-d1d2-4e3e-8f4f-a5a6b7b8c9c0"
 	testCorrelationID   = "f2d1c6a4-5b8e-4f7a-9c3d-1e0a2b4c6d8e"
 )
@@ -34,6 +35,44 @@ func sendFrame(content string) realtime.MessageSendFrame {
 		Content:         content,
 		ClientMessageID: testClientMessageID,
 	}
+}
+
+// memAuth es una transport.Authorization en memoria. channelErr y
+// memberErr simulan una falla leyendo la proyección.
+type memAuth struct {
+	channels   map[string]domain.Channel
+	members    map[string]bool
+	channelErr error
+	memberErr  error
+}
+
+// memberOfTestChannel es la proyección del caso feliz: testChannelID
+// pertenece a testServerID y testUserID es miembro activo.
+func memberOfTestChannel() *memAuth {
+	return &memAuth{
+		channels: map[string]domain.Channel{
+			testChannelID: {ID: testChannelID, ServerID: testServerID, Name: "general", Type: "text"},
+		},
+		members: map[string]bool{testServerID + ":" + testUserID: true},
+	}
+}
+
+func (a *memAuth) Channel(_ context.Context, channelID string) (domain.Channel, error) {
+	if a.channelErr != nil {
+		return domain.Channel{}, a.channelErr
+	}
+	ch, ok := a.channels[channelID]
+	if !ok {
+		return domain.Channel{}, domain.ErrChannelNotFound
+	}
+	return ch, nil
+}
+
+func (a *memAuth) IsActiveMember(_ context.Context, serverID, userID string) (bool, error) {
+	if a.memberErr != nil {
+		return false, a.memberErr
+	}
+	return a.members[serverID+":"+userID], nil
 }
 
 // memStore es un transport.MessageStore en memoria con la misma semántica
@@ -107,7 +146,7 @@ func (p *orderedPublisher) PublishMessageSent(context.Context, bus.MessageSent, 
 func TestMessageSendHandler_NewMessage_PersistsAcksAndPublishes(t *testing.T) {
 	store := newMemStore()
 	memBus := pubsubtest.New()
-	handler := transport.NewMessageSendHandler(store, bus.NewPublisher(memBus), discardLogger())
+	handler := transport.NewMessageSendHandler(memberOfTestChannel(), store, bus.NewPublisher(memBus), discardLogger())
 	reply := &recordingReplier{}
 
 	before := time.Now().UTC().Truncate(time.Millisecond)
@@ -117,6 +156,7 @@ func TestMessageSendHandler_NewMessage_PersistsAcksAndPublishes(t *testing.T) {
 	require.Len(t, stored, 1)
 	msg := stored[0]
 	assert.Equal(t, testChannelID, msg.ChannelID)
+	assert.Equal(t, testServerID, msg.ServerID, "el serverId sale de la proyección, el frame no lo trae")
 	assert.Equal(t, testUserID, msg.AuthorID, "el autor es la identidad que validó el gateway, no algo que mande el cliente")
 	assert.Equal(t, "hola", msg.Content)
 	assert.Equal(t, testClientMessageID, msg.ClientMessageID)
@@ -137,6 +177,7 @@ func TestMessageSendHandler_NewMessage_PersistsAcksAndPublishes(t *testing.T) {
 	var data bus.MessageSent
 	require.NoError(t, events[0].UnmarshalData(&data))
 	assert.Equal(t, msg.ID, data.MessageID)
+	assert.Equal(t, testServerID, data.ServerID)
 	assert.Equal(t, testUserID, data.AuthorID)
 	assert.Equal(t, testClientMessageID, data.ClientMessageID)
 	assert.True(t, msg.CreatedAt.Equal(data.CreatedAt))
@@ -144,7 +185,7 @@ func TestMessageSendHandler_NewMessage_PersistsAcksAndPublishes(t *testing.T) {
 
 func TestMessageSendHandler_AcksBeforePublishing(t *testing.T) {
 	var steps []string
-	handler := transport.NewMessageSendHandler(newMemStore(), &orderedPublisher{steps: &steps}, discardLogger())
+	handler := transport.NewMessageSendHandler(memberOfTestChannel(), newMemStore(), &orderedPublisher{steps: &steps}, discardLogger())
 
 	handler.HandleMessageSend(context.Background(), &recordingReplier{steps: &steps}, testUserID, sendFrame("hola"), testCorrelationID)
 
@@ -154,7 +195,7 @@ func TestMessageSendHandler_AcksBeforePublishing(t *testing.T) {
 func TestMessageSendHandler_DuplicatedClientMessageID_AcksOriginalAndDoesNotRepublish(t *testing.T) {
 	store := newMemStore()
 	memBus := pubsubtest.New()
-	handler := transport.NewMessageSendHandler(store, bus.NewPublisher(memBus), discardLogger())
+	handler := transport.NewMessageSendHandler(memberOfTestChannel(), store, bus.NewPublisher(memBus), discardLogger())
 
 	first := &recordingReplier{}
 	handler.HandleMessageSend(context.Background(), first, testUserID, sendFrame("hola"), testCorrelationID)
@@ -178,7 +219,7 @@ func TestMessageSendHandler_StoreFails_RepliesInternalErrorAndDoesNotPublish(t *
 	store := newMemStore()
 	store.err = errors.New("mongo down")
 	memBus := pubsubtest.New()
-	handler := transport.NewMessageSendHandler(store, bus.NewPublisher(memBus), discardLogger())
+	handler := transport.NewMessageSendHandler(memberOfTestChannel(), store, bus.NewPublisher(memBus), discardLogger())
 	reply := &recordingReplier{}
 
 	handler.HandleMessageSend(context.Background(), reply, testUserID, sendFrame("hola"), testCorrelationID)
@@ -193,7 +234,7 @@ func TestMessageSendHandler_PublishFails_KeepsAckAndLogsError(t *testing.T) {
 	logs := &syncBuffer{}
 	logger := slog.New(slog.NewTextHandler(logs, nil))
 	store := newMemStore()
-	handler := transport.NewMessageSendHandler(store, &orderedPublisher{steps: &steps, err: errors.New("broker down")}, logger)
+	handler := transport.NewMessageSendHandler(memberOfTestChannel(), store, &orderedPublisher{steps: &steps, err: errors.New("broker down")}, logger)
 	reply := &recordingReplier{}
 
 	handler.HandleMessageSend(context.Background(), reply, testUserID, sendFrame("hola"), testCorrelationID)
@@ -203,4 +244,47 @@ func TestMessageSendHandler_PublishFails_KeepsAckAndLogsError(t *testing.T) {
 	assert.Len(t, store.all(), 1)
 	assert.Contains(t, logs.String(), "publish chat.message.sent failed")
 	assert.Contains(t, logs.String(), testCorrelationID)
+}
+
+func TestMessageSendHandler_Authorization_RejectsWithoutPersistingOrPublishing(t *testing.T) {
+	notMember := memberOfTestChannel()
+	notMember.members = nil
+
+	channelReadFails := memberOfTestChannel()
+	channelReadFails.channelErr = errors.New("mongo down")
+
+	memberReadFails := memberOfTestChannel()
+	memberReadFails.memberErr = errors.New("mongo down")
+
+	cases := []struct {
+		name     string
+		auth     *memAuth
+		frame    realtime.MessageSendFrame
+		wantCode string
+	}{
+		{
+			name:     "canal que no está en la proyección",
+			auth:     memberOfTestChannel(),
+			frame:    realtime.MessageSendFrame{ChannelID: "11111111-2222-4333-8444-555555555555", Content: "hola", ClientMessageID: testClientMessageID},
+			wantCode: realtime.ErrorCodeChannelNotFound,
+		},
+		{name: "no es miembro del servidor del canal", auth: notMember, frame: sendFrame("hola"), wantCode: realtime.ErrorCodeForbidden},
+		{name: "falla leyendo el canal", auth: channelReadFails, frame: sendFrame("hola"), wantCode: realtime.ErrorCodeInternal},
+		{name: "falla leyendo la membresía", auth: memberReadFails, frame: sendFrame("hola"), wantCode: realtime.ErrorCodeInternal},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMemStore()
+			memBus := pubsubtest.New()
+			handler := transport.NewMessageSendHandler(tc.auth, store, bus.NewPublisher(memBus), discardLogger())
+			reply := &recordingReplier{}
+
+			handler.HandleMessageSend(context.Background(), reply, testUserID, tc.frame, testCorrelationID)
+
+			assert.Equal(t, []string{tc.wantCode + "|" + testCorrelationID}, reply.errors)
+			assert.Empty(t, reply.acks)
+			assert.Empty(t, store.all(), "un envío no autorizado no se persiste")
+			assert.Empty(t, memBus.Published(), "ni se publica")
+		})
+	}
 }

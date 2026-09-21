@@ -83,14 +83,16 @@ es `MessageCreatedFrame`, y ese sí viaja igual para todos.
 ## Ciclo de vida de un `MessageSendFrame`
 
 1. Llega por el socket del emisor.
-2. Validación local, en orden, todo síncrono sobre el mismo socket:
-   - `channelId` existe y no está borrado → si no, `ErrorFrame` con
-     `CHANNEL_NOT_FOUND`.
-   - El emisor es miembro activo del servidor dueño del canal (proyección
-     local de autorización, CA3) → si no, `FORBIDDEN`.
+2. Validación local, en orden, todo síncrono sobre el mismo socket. Primero
+   van las validaciones del contenido, que no hacen I/O, y después la
+   autorización, que lee la proyección en Mongo:
    - `content` no vacío (CA2) → si no, `EMPTY_MESSAGE`.
    - `content` no excede `MAX_MESSAGE_LENGTH` (CA4) → si no,
      `MESSAGE_TOO_LONG` con `details.maxLength`.
+   - `channelId` existe y no está borrado en la proyección local →
+     si no, `CHANNEL_NOT_FOUND`.
+   - El emisor es miembro activo del servidor dueño del canal (proyección
+     local de autorización, CA3) → si no, `FORBIDDEN`.
 3. Si todo pasa: persiste en Mongo (índice único
    `{channelId, clientMessageId}` — un reenvío con el mismo
    `clientMessageId` no duplica, ver idempotencia más abajo).
@@ -132,7 +134,7 @@ que se lee de Mongo, son iguales.
 | `FORBIDDEN` | El emisor no es miembro activo del servidor dueño del canal (CA3). | No reintentable hasta que cambie la membresía. |
 | `EMPTY_MESSAGE` | `content` vacío o solo espacios (CA2). | Reintentable con contenido no vacío. |
 | `MESSAGE_TOO_LONG` | `content` excede `MAX_MESSAGE_LENGTH` (CA4). | Reintentable recortando a `details.maxLength`. |
-| `INTERNAL_ERROR` | Falla al persistir en Mongo. | Reintentable (mismo `clientMessageId`, ver idempotencia). |
+| `INTERNAL_ERROR` | Falla leyendo la proyección o persistiendo en Mongo. | Reintentable (mismo `clientMessageId`, ver idempotencia). |
 
 ## Fuera de alcance del CP1
 

@@ -18,13 +18,15 @@ const (
 )
 
 // Códigos de ErrorFrame.error.code, del contrato en openapi.yaml.
-// EMPTY_MESSAGE y MESSAGE_TOO_LONG los emite la validación de SCRUM-136, e
-// INTERNAL_ERROR la persistencia de SCRUM-135; CHANNEL_NOT_FOUND y
-// FORBIDDEN llegan con la proyección de autorización de SCRUM-137.
+// EMPTY_MESSAGE y MESSAGE_TOO_LONG los emite la validación de SCRUM-136;
+// CHANNEL_NOT_FOUND y FORBIDDEN, la proyección de autorización de
+// SCRUM-137; INTERNAL_ERROR, una falla leyendo o escribiendo en Mongo.
 const (
-	ErrorCodeEmptyMessage   = "EMPTY_MESSAGE"
-	ErrorCodeMessageTooLong = "MESSAGE_TOO_LONG"
-	ErrorCodeInternal       = "INTERNAL_ERROR"
+	ErrorCodeChannelNotFound = "CHANNEL_NOT_FOUND"
+	ErrorCodeForbidden       = "FORBIDDEN"
+	ErrorCodeEmptyMessage    = "EMPTY_MESSAGE"
+	ErrorCodeMessageTooLong  = "MESSAGE_TOO_LONG"
+	ErrorCodeInternal        = "INTERNAL_ERROR"
 )
 
 // MessageSendFrame es lo único que manda un cliente: el pedido de enviar un

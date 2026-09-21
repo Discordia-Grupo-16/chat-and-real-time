@@ -120,7 +120,7 @@ func TestWebSocket_ValidMessage_IsPersistedAndAcked(t *testing.T) {
 
 	store := newMemStore()
 	memBus := pubsubtest.New()
-	handler := transport.NewMessageSendHandler(store, bus.NewPublisher(memBus), discardLogger())
+	handler := transport.NewMessageSendHandler(memberOfTestChannel(), store, bus.NewPublisher(memBus), discardLogger())
 
 	srv := httptest.NewServer(transport.WebSocket(hub, handler, discardLogger(), testMaxMessageLength))
 	t.Cleanup(srv.Close)

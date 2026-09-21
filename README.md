@@ -35,7 +35,7 @@ go run ./cmd/server
 | `MONGO_CONNECT_TIMEOUT` | `5s` | Timeout de la conexión TCP inicial |
 | `MONGO_SERVER_SELECTION_TIMEOUT` | `5s` | Timeout para que el driver encuentre un servidor apto |
 | `MONGO_OPERATION_TIMEOUT` | `10s` | Timeout por defecto de cada operación (CSOT) |
-| `SERVICE_NAME` | *(obligatoria)* | Nombre del servicio ante el bus: nombra la conexión en la management UI de RabbitMQ (`chat`) |
+| `SERVICE_NAME` | *(obligatoria)* | Nombre del servicio ante el bus (`chat`): nombra la conexión en la management UI de RabbitMQ y la cola compartida de la proyección (`<SERVICE_NAME>.community-projection`). Todas las instancias tienen que usar el mismo valor |
 | `RABBITMQ_URL` | `amqp://localhost:5672/` | Conexión a RabbitMQ, credenciales incluidas |
 | `MAX_MESSAGE_LENGTH` | `2000` | CA4: largo máximo de un mensaje, en caracteres. Única autoridad; el front lo usa solo como referencia para el contador |
 
@@ -68,6 +68,16 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
   instancia, sin error ni log. Reenvía cada evento como `MessageCreatedFrame`
   a los clientes suscriptos al canal.
 - El emisor no recibe eco local: espera la vuelta del bus como todos.
+- **Proyección de autorización (CA3):** los eventos de `community`
+  (`channel.created`, `channel.deleted`, `member.joined`, `member.left`)
+  llegan por una cola **compartida** (`chat.community-projection`): cada
+  evento lo aplica una sola instancia sobre las colecciones `channels` y
+  `memberships`. Cada documento guarda `lastEventAt` y un evento se aplica
+  solo si su `occurredAt` es más nuevo, así que los repetidos y los que
+  llegan fuera de orden no pisan nada. Un payload inválido va directo a la
+  DLQ (`chat.community-projection.dlq`); un error de Mongo se reintenta.
+  `channel.updated` no se consume: nombre y tipo no cambian quién puede
+  escribir.
 
 `internal/realtime` valida cada `MessageSendFrame` antes de que llegue a
 ningún handler: CA2 (contenido vacío o solo espacios) y CA4 (más de
@@ -76,17 +86,40 @@ mensaje que no pasa se contesta con `ErrorFrame` por el mismo socket,
 síncrono, nunca por el bus. Uno que sí pasa llega a
 `transport.MessageSendHandler`, que:
 
-1. **Persiste** en la colección `messages` (`internal/repository`). El índice
+1. **Autoriza** contra la proyección: canal inexistente o borrado →
+   `CHANNEL_NOT_FOUND`; el emisor no es miembro activo del servidor del
+   canal → `FORBIDDEN`. Regla del CP1: ser miembro del servidor habilita a
+   escribir en todos sus canales. El `serverId` del mensaje sale de acá.
+2. **Persiste** en la colección `messages` (`internal/repository`). El índice
    único `{channelId, clientMessageId}` hace idempotente el reenvío: si el
    cliente reintenta con el mismo `clientMessageId`, no se inserta nada y se
    usa el mensaje original.
-2. **Ackea** al emisor con `MessageAckFrame` (`messageId` y `createdAt` del
+3. **Ackea** al emisor con `MessageAckFrame` (`messageId` y `createdAt` del
    mensaje guardado; en un reenvío, los del original).
-3. **Publica** `chat.message.sent`. Un reenvío no vuelve a publicar.
+4. **Publica** `chat.message.sent`. Un reenvío no vuelve a publicar.
 
-Si Mongo falla, el emisor recibe `ErrorFrame` con `INTERNAL_ERROR` y no se
-publica nada. Si el publish falla después del ack, el mensaje queda guardado
-y el error se loguea con su `correlationId`; recuperarlo es SCRUM-46.
+Si Mongo falla (leyendo la proyección o guardando), el emisor recibe
+`ErrorFrame` con `INTERNAL_ERROR` y no se publica nada. Si el publish falla
+después del ack, el mensaje queda guardado y el error se loguea con su
+`correlationId`; recuperarlo es SCRUM-46.
+
+### Fixture de community (contingencia de SCRUM-137)
+
+`community` todavía no publica sus eventos. Mientras tanto, sin datos en la
+proyección todo envío se rechaza con `CHANNEL_NOT_FOUND`. Para desarrollar:
+
+```bash
+docker compose up -d rabbitmq chat-mongo
+go run ./cmd/server          # en otra terminal
+make fixture-community       # publica fixtures/community-events.json al bus
+```
+
+El fixture arma un servidor con `#general` (`5d3c2b1a-0000-4000-8000-000000000011`)
+y `#voz-general`, y dos miembros (`…000000000101` y `…000000000102`, para
+usar como `X-User-Id`). Los eventos salen al broker real con producer
+`community` y entran por el mismo consumer que los verdaderos. Para sumar
+usuarios o canales, se edita el JSON. Cuando `community` publique, el
+fixture y `cmd/community-fixture` se borran.
 
 ## Docker
 

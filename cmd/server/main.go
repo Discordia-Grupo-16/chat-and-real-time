@@ -50,12 +50,16 @@ func main() {
 	}
 	logger.Info("mongo ready", "database", cfg.MongoDB)
 
+	projection := repository.NewProjectionStore(db)
+
 	hub := realtime.NewHub()
 	go hub.Run(ctx)
 
 	// Cada instancia consume chat.message.sent de su propia cola y se lo
-	// empuja a los clientes que tiene conectados.
-	busClient, err := bus.Start(ctx, hub, logger)
+	// empuja a los clientes que tiene conectados; los eventos de community
+	// llegan por una cola compartida y alimentan la proyección de
+	// autorización.
+	busClient, err := bus.Start(ctx, hub, projection, logger)
 	if err != nil {
 		logger.Error("bus start failed", "error", err)
 		os.Exit(1)
@@ -66,10 +70,11 @@ func main() {
 		}
 	}()
 
-	// El camino de envío: persiste en Mongo, ackea al emisor y publica
-	// chat.message.sent, que vuelve a esta y a las demás instancias por el
-	// consumer de arriba.
+	// El camino de envío: autoriza contra la proyección, persiste en Mongo,
+	// ackea al emisor y publica chat.message.sent, que vuelve a esta y a las
+	// demás instancias por el consumer de arriba.
 	messageSend := transport.NewMessageSendHandler(
+		projection,
 		repository.NewMessageStore(db),
 		bus.NewPublisher(busClient),
 		logger,
