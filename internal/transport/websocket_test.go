@@ -17,6 +17,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Discordia-Grupo-16/pubsub/pubsubtest"
+
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/transport"
 )
@@ -51,7 +54,7 @@ func TestWebSocket_MissingUserIDHeader_RejectsWithUnauthorized(t *testing.T) {
 	hub := realtime.NewHub()
 	go hub.Run(context.Background())
 
-	srv := httptest.NewServer(transport.WebSocket(hub, discardLogger(), testMaxMessageLength))
+	srv := httptest.NewServer(transport.WebSocket(hub, nil, discardLogger(), testMaxMessageLength))
 	t.Cleanup(srv.Close)
 
 	resp, err := http.Get(srv.URL) //nolint:noctx // test contra un httptest.Server local
@@ -65,7 +68,7 @@ func TestWebSocket_WithUserIDHeader_UpgradesSuccessfully(t *testing.T) {
 	hub := realtime.NewHub()
 	go hub.Run(context.Background())
 
-	srv := httptest.NewServer(transport.WebSocket(hub, discardLogger(), testMaxMessageLength))
+	srv := httptest.NewServer(transport.WebSocket(hub, nil, discardLogger(), testMaxMessageLength))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")
@@ -83,7 +86,7 @@ func TestWebSocket_EmptyMessage_RejectedWithErrorFrame(t *testing.T) {
 	hub := realtime.NewHub()
 	go hub.Run(context.Background())
 
-	srv := httptest.NewServer(transport.WebSocket(hub, discardLogger(), 5))
+	srv := httptest.NewServer(transport.WebSocket(hub, nil, discardLogger(), 5))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")
@@ -111,46 +114,53 @@ func TestWebSocket_EmptyMessage_RejectedWithErrorFrame(t *testing.T) {
 	assert.Equal(t, realtime.ErrorCodeEmptyMessage, frame.Error.Code)
 }
 
-func TestWebSocket_ValidMessage_ReachesLoggingHandler(t *testing.T) {
+func TestWebSocket_ValidMessage_IsPersistedAndAcked(t *testing.T) {
 	hub := realtime.NewHub()
 	go hub.Run(context.Background())
 
-	logs := &syncBuffer{}
-	logger := slog.New(slog.NewTextHandler(logs, nil))
+	store := newMemStore()
+	memBus := pubsubtest.New()
+	handler := transport.NewMessageSendHandler(store, bus.NewPublisher(memBus), discardLogger())
 
-	srv := httptest.NewServer(transport.WebSocket(hub, logger, testMaxMessageLength))
+	srv := httptest.NewServer(transport.WebSocket(hub, handler, discardLogger(), testMaxMessageLength))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")
-	const userID = "00000000-0000-4000-8000-000000000000"
-	headers := http.Header{"X-User-Id": []string{userID}}
+	headers := http.Header{"X-User-Id": []string{testUserID}}
 	conn, resp, err := websocket.DefaultDialer.Dial(url, headers)
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 	defer func() { _ = resp.Body.Close() }()
 
-	send, err := json.Marshal(realtime.MessageSendFrame{
-		Type:            realtime.FrameTypeMessageSend,
-		ChannelID:       "6f1c1f0e-0c3a-4d43-9a55-3f5d3c6f9a01",
-		Content:         "hola",
-		ClientMessageID: "c1c2c3c4-d1d2-4e3e-8f4f-a5a6b7b8c9c0",
-	})
+	send, err := json.Marshal(sendFrame("hola"))
 	require.NoError(t, err)
 	require.NoError(t, conn.WriteMessage(websocket.TextMessage, send))
 
-	// Sin ErrorFrame de vuelta: un mensaje válido no contesta nada por el
-	// socket (eso lo agrega SCRUM-135 con el ack). Lo que hay que ver es
-	// que el handler lo procesó.
-	require.Eventually(t, func() bool {
-		return strings.Contains(logs.String(), userID)
-	}, 2*time.Second, 10*time.Millisecond, "el mensaje válido debería llegar al handler y quedar logueado")
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, payload, err := conn.ReadMessage()
+	require.NoError(t, err)
+
+	var ack realtime.MessageAckFrame
+	require.NoError(t, json.Unmarshal(payload, &ack))
+	assert.Equal(t, realtime.FrameTypeMessageAck, ack.Type)
+	assert.Equal(t, testClientMessageID, ack.ClientMessageID)
+
+	stored := store.all()
+	require.Len(t, stored, 1)
+	assert.Equal(t, stored[0].ID, ack.MessageID)
+	assert.Equal(t, testUserID, stored[0].AuthorID, "el autor sale del X-User-Id del gateway")
+	// El ack sale antes que el publish, así que el evento puede no estar
+	// todavía cuando el cliente ya leyó el ack.
+	assert.Eventually(t, func() bool {
+		return len(memBus.PublishedOf(bus.EventMessageSent)) == 1
+	}, 2*time.Second, 10*time.Millisecond)
 }
 
 func TestWebSocket_ContentOverConfiguredLimit_RejectedWithMaxLengthInDetails(t *testing.T) {
 	hub := realtime.NewHub()
 	go hub.Run(context.Background())
 
-	srv := httptest.NewServer(transport.WebSocket(hub, discardLogger(), 5))
+	srv := httptest.NewServer(transport.WebSocket(hub, nil, discardLogger(), 5))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")

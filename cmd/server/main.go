@@ -54,8 +54,7 @@ func main() {
 	go hub.Run(ctx)
 
 	// Cada instancia consume chat.message.sent de su propia cola y se lo
-	// empuja a los clientes que tiene conectados. El publisher se conecta
-	// al camino de envío en SCRUM-135/136, que es quien persiste el mensaje.
+	// empuja a los clientes que tiene conectados.
 	busClient, err := bus.Start(ctx, hub, logger)
 	if err != nil {
 		logger.Error("bus start failed", "error", err)
@@ -67,10 +66,19 @@ func main() {
 		}
 	}()
 
+	// El camino de envío: persiste en Mongo, ackea al emisor y publica
+	// chat.message.sent, que vuelve a esta y a las demás instancias por el
+	// consumer de arriba.
+	messageSend := transport.NewMessageSendHandler(
+		repository.NewMessageStore(db),
+		bus.NewPublisher(busClient),
+		logger,
+	)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)
 	mux.HandleFunc("/readyz", transport.Readyz(repository.MongoChecker{Client: client}))
-	mux.HandleFunc("/ws", transport.WebSocket(hub, logger, cfg.MaxMessageLength))
+	mux.HandleFunc("/ws", transport.WebSocket(hub, messageSend, logger, cfg.MaxMessageLength))
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,

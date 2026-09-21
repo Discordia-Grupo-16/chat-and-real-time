@@ -177,7 +177,28 @@ func (c *Conn) handleFrame(payload []byte) {
 		return
 	}
 
-	c.handler.HandleMessageSend(context.Background(), c.userID, frame, correlationID)
+	c.handler.HandleMessageSend(context.Background(), connReplier{c: c}, c.userID, frame, correlationID)
+}
+
+// connReplier es el Replier que recibe el handler de un MessageSendFrame:
+// contesta solo a c, vía el hub.
+type connReplier struct {
+	c *Conn
+}
+
+func (r connReplier) Ack(ack MessageAckFrame) {
+	ack.Type = FrameTypeMessageAck
+	payload, err := json.Marshal(ack)
+	if err != nil {
+		// Mismo criterio que sendError: MessageAckFrame solo tiene tipos
+		// que siempre serializan.
+		return
+	}
+	r.c.hub.SendToConn(r.c, payload)
+}
+
+func (r connReplier) Error(code, correlationID string) {
+	r.c.sendError(code, correlationID, nil)
 }
 
 // sendError arma un ErrorFrame y lo encola solo para este socket, vía el

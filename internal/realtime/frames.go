@@ -7,6 +7,9 @@ const (
 	// único frame que manda un cliente (protocolo-tiempo-real.md).
 	FrameTypeMessageSend = "message.send"
 
+	// FrameTypeMessageAck es el discriminador de MessageAckFrame.
+	FrameTypeMessageAck = "message.ack"
+
 	// FrameTypeMessageCreated es el discriminador de MessageCreatedFrame.
 	FrameTypeMessageCreated = "message.created"
 
@@ -14,13 +17,14 @@ const (
 	FrameTypeError = "error"
 )
 
-// Códigos de ErrorFrame.error.code, del contrato en openapi.yaml. Esta
-// historia (SCRUM-136) solo emite los dos primeros; CHANNEL_NOT_FOUND y
-// FORBIDDEN llegan con la proyección de autorización de SCRUM-137, e
-// INTERNAL_ERROR con la persistencia de SCRUM-135.
+// Códigos de ErrorFrame.error.code, del contrato en openapi.yaml.
+// EMPTY_MESSAGE y MESSAGE_TOO_LONG los emite la validación de SCRUM-136, e
+// INTERNAL_ERROR la persistencia de SCRUM-135; CHANNEL_NOT_FOUND y
+// FORBIDDEN llegan con la proyección de autorización de SCRUM-137.
 const (
 	ErrorCodeEmptyMessage   = "EMPTY_MESSAGE"
 	ErrorCodeMessageTooLong = "MESSAGE_TOO_LONG"
+	ErrorCodeInternal       = "INTERNAL_ERROR"
 )
 
 // MessageSendFrame es lo único que manda un cliente: el pedido de enviar un
@@ -31,6 +35,17 @@ type MessageSendFrame struct {
 	ChannelID       string `json:"channelId"`
 	Content         string `json:"content"`
 	ClientMessageID string `json:"clientMessageId"`
+}
+
+// MessageAckFrame le confirma al emisor, y solo a él, que su mensaje ya está
+// persistido, antes de que vuelva por el bus. Resuelve el "enviando" de la
+// UI; lo que pinta el mensaje es MessageCreatedFrame. Forma:
+// `components/schemas/MessageAckFrame` en openapi.yaml.
+type MessageAckFrame struct {
+	Type            string    `json:"type"`
+	ClientMessageID string    `json:"clientMessageId"`
+	MessageID       string    `json:"messageId"`
+	CreatedAt       time.Time `json:"createdAt"`
 }
 
 // MessageCreatedFrame es el frame que se empuja a cada cliente suscripto a

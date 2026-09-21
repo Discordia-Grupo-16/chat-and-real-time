@@ -25,13 +25,15 @@ func validateContent(content string, maxLength int) (code string, details *Error
 }
 
 // errorMessage arma el mensaje humano de ErrorFrame.error.message para un
-// código de validación.
+// código de error.
 func errorMessage(code string, details *ErrorDetails) string {
 	switch code {
 	case ErrorCodeEmptyMessage:
 		return "el mensaje no puede estar vacío"
 	case ErrorCodeMessageTooLong:
 		return fmt.Sprintf("el mensaje supera el límite de %d caracteres", details.MaxLength)
+	case ErrorCodeInternal:
+		return "no se pudo guardar el mensaje, reintentá"
 	default:
 		return code
 	}

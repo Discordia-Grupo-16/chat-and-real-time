@@ -30,7 +30,7 @@ type capturedCall struct {
 	correlationID string
 }
 
-func (h *capturingHandler) HandleMessageSend(_ context.Context, userID string, frame realtime.MessageSendFrame, correlationID string) {
+func (h *capturingHandler) HandleMessageSend(_ context.Context, _ realtime.Replier, userID string, frame realtime.MessageSendFrame, correlationID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.calls = append(h.calls, capturedCall{userID: userID, frame: frame, correlationID: correlationID})
@@ -165,4 +165,64 @@ func TestConn_WithoutHandlerOption_UsesNoopAndConnectionStaysUsable(t *testing.T
 	_, payload, err := client.ReadMessage()
 	require.NoError(t, err)
 	assert.Equal(t, "still-alive", string(payload))
+}
+
+// replyingHandler contesta cada frame con reply, para verificar qué frame
+// le llega al emisor por el Replier de Conn.
+type replyingHandler func(reply realtime.Replier, frame realtime.MessageSendFrame, correlationID string)
+
+func (h replyingHandler) HandleMessageSend(_ context.Context, reply realtime.Replier, _ string, frame realtime.MessageSendFrame, correlationID string) {
+	h(reply, frame, correlationID)
+}
+
+func TestConn_ReplierAck_SendsMessageAckFrameToSender(t *testing.T) {
+	createdAt := time.Date(2026, 9, 20, 18, 30, 0, 123_000_000, time.UTC)
+	handler := replyingHandler(func(reply realtime.Replier, frame realtime.MessageSendFrame, _ string) {
+		reply.Ack(realtime.MessageAckFrame{
+			ClientMessageID: frame.ClientMessageID,
+			MessageID:       "d4c7b1a2-3e5f-4a6b-8c9d-0e1f2a3b4c5d",
+			CreatedAt:       createdAt,
+		})
+	})
+	_, url, conns := testHub(t, realtime.WithMessageSendHandler(handler))
+	client := dial(t, url)
+	<-conns
+
+	sendFrame(t, client, sampleSendFrame("hola"))
+
+	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, payload, err := client.ReadMessage()
+	require.NoError(t, err)
+
+	var ack realtime.MessageAckFrame
+	require.NoError(t, json.Unmarshal(payload, &ack))
+	assert.Equal(t, realtime.FrameTypeMessageAck, ack.Type, "el Replier completa el type aunque el handler no lo pase")
+	assert.Equal(t, "c1c2c3c4-d1d2-4e3e-8f4f-a5a6b7b8c9c0", ack.ClientMessageID)
+	assert.Equal(t, "d4c7b1a2-3e5f-4a6b-8c9d-0e1f2a3b4c5d", ack.MessageID)
+	assert.True(t, createdAt.Equal(ack.CreatedAt))
+}
+
+func TestConn_ReplierError_SendsErrorFrameWithCorrelationID(t *testing.T) {
+	var gotCorrelationID string
+	var mu sync.Mutex
+	handler := replyingHandler(func(reply realtime.Replier, _ realtime.MessageSendFrame, correlationID string) {
+		mu.Lock()
+		gotCorrelationID = correlationID
+		mu.Unlock()
+		reply.Error(realtime.ErrorCodeInternal, correlationID)
+	})
+	_, url, conns := testHub(t, realtime.WithMessageSendHandler(handler))
+	client := dial(t, url)
+	<-conns
+
+	sendFrame(t, client, sampleSendFrame("hola"))
+
+	frame := readErrorFrame(t, client)
+	assert.Equal(t, realtime.FrameTypeError, frame.Type)
+	assert.Equal(t, realtime.ErrorCodeInternal, frame.Error.Code)
+	assert.NotEmpty(t, frame.Error.Message)
+	assert.Nil(t, frame.Error.Details)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, gotCorrelationID, frame.Error.CorrelationID)
 }
