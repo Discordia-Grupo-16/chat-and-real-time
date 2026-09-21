@@ -21,6 +21,7 @@ type Hub struct {
 	unregisterCh chan *Conn
 	subscribeCh  chan subscription
 	broadcastCh  chan broadcastMsg
+	unicastCh    chan unicastMsg
 	shutdownCh   chan chan struct{}
 
 	wg sync.WaitGroup
@@ -39,6 +40,11 @@ type broadcastMsg struct {
 	payload   []byte
 }
 
+type unicastMsg struct {
+	conn    *Conn
+	payload []byte
+}
+
 // NewHub arma un Hub vacío. Hay que llamar a Run en su propia goroutine
 // antes de servir cualquier conexión.
 func NewHub() *Hub {
@@ -47,6 +53,7 @@ func NewHub() *Hub {
 		unregisterCh: make(chan *Conn),
 		subscribeCh:  make(chan subscription),
 		broadcastCh:  make(chan broadcastMsg),
+		unicastCh:    make(chan unicastMsg),
 		shutdownCh:   make(chan chan struct{}),
 		conns:        make(map[*Conn]struct{}),
 		channels:     make(map[string]map[*Conn]struct{}),
@@ -84,6 +91,21 @@ func (h *Hub) Run(ctx context.Context) {
 					// todos los demás suscriptos, se lo descarta.
 					h.closeConn(c)
 				}
+			}
+		case msg := <-h.unicastCh:
+			if _, ok := h.conns[msg.conn]; !ok {
+				// Ya se desregistró (cerró el socket, o perdió la carrera
+				// contra un Shutdown) — no hay send channel al que
+				// escribirle, y ya de por sí nadie del otro lado va a leer
+				// esto.
+				continue
+			}
+			select {
+			case msg.conn.send <- msg.payload:
+			default:
+				// Mismo criterio que Broadcast: un buffer lleno es un
+				// cliente lento, se descarta en vez de bloquear al hub.
+				h.closeConn(msg.conn)
 			}
 		case ack := <-h.shutdownCh:
 			for c := range h.conns {
@@ -141,6 +163,15 @@ func (h *Hub) Subscribe(channelID string, c *Conn) {
 // lleno se descarta en vez de dejar que trabe el broadcast.
 func (h *Hub) Broadcast(channelID string, payload []byte) {
 	h.broadcastCh <- broadcastMsg{channelID: channelID, payload: payload}
+}
+
+// SendToConn encola payload para c en particular, no para todos los
+// suscriptos a un canal. Es lo que usa Conn para contestarle un ErrorFrame
+// al socket que mandó un MessageSendFrame inválido: pasa por Run igual que
+// Broadcast, así ninguna goroutine de lectura escribe c.send por su cuenta
+// y compite con el cierre que hace closeConn.
+func (h *Hub) SendToConn(c *Conn, payload []byte) {
+	h.unicastCh <- unicastMsg{conn: c, payload: payload}
 }
 
 // Shutdown cierra cada conexión abierta con un cierre WebSocket ordenado

@@ -1,8 +1,11 @@
 package realtime
 
 import (
+	"context"
+	"encoding/json"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
@@ -34,6 +37,12 @@ var (
 	sendBuffer = 16
 )
 
+// defaultMaxMessageLength es CA4 cuando nadie pasa WithMaxMessageLength —
+// en producción siempre lo pasa transport.WebSocket con el valor de
+// config.MaxMessageLength; este default es el que usan los tests que no
+// necesitan un límite particular.
+const defaultMaxMessageLength = 2000
+
 // Conn envuelve un WebSocket ya aceptado. Una goroutine lee del socket
 // (readPump) y otra drena el buffer de salida y escribe (writePump); el
 // heartbeat ping/pong corre en la goroutine de escritura.
@@ -46,17 +55,58 @@ type Conn struct {
 	// channels lo muta únicamente la goroutine de Hub.Run (Subscribe y el
 	// cierre en closeConn) — esta conexión nunca lo toca directamente.
 	channels map[string]struct{}
+
+	// userID es la identidad ya validada por el gateway (X-User-Id). Se le
+	// pasa tal cual al handler de un MessageSendFrame válido.
+	userID string
+
+	// maxMessageLength es CA4, en runes.
+	maxMessageLength int
+
+	// handler procesa un MessageSendFrame ya validado (CA2/CA4). Ver
+	// MessageSendHandler.
+	handler MessageSendHandler
+}
+
+// ConnOption ajusta una Conn al construirla.
+type ConnOption func(*Conn)
+
+// WithUserID fija la identidad del emisor, ya validada por el gateway.
+func WithUserID(userID string) ConnOption {
+	return func(c *Conn) { c.userID = userID }
+}
+
+// WithMaxMessageLength fija CA4 para esta conexión. En producción viene de
+// config.MaxMessageLength.
+func WithMaxMessageLength(n int) ConnOption {
+	return func(c *Conn) { c.maxMessageLength = n }
+}
+
+// WithMessageSendHandler reemplaza el handler de un MessageSendFrame ya
+// validado. Sin esta opción, NewConn usa un no-op (ver MessageSendHandler).
+func WithMessageSendHandler(h MessageSendHandler) ConnOption {
+	return func(c *Conn) {
+		if h != nil {
+			c.handler = h
+		}
+	}
 }
 
 // NewConn crea una conexión lista para Serve. ws ya tiene que venir de un
 // upgrade exitoso.
-func NewConn(hub *Hub, ws *websocket.Conn) *Conn {
-	return &Conn{
-		hub:      hub,
-		ws:       ws,
-		send:     make(chan []byte, sendBuffer),
-		channels: make(map[string]struct{}),
+func NewConn(hub *Hub, ws *websocket.Conn, opts ...ConnOption) *Conn {
+	c := &Conn{
+		hub:              hub,
+		ws:               ws,
+		send:             make(chan []byte, sendBuffer),
+		channels:         make(map[string]struct{}),
+		maxMessageLength: defaultMaxMessageLength,
+		handler:          noopMessageSendHandler{},
 	}
+	for _, opt := range opts {
+		opt(c)
+	}
+	return c
 }
 
 // Serve registra la conexión en el hub y corre sus dos pumps hasta que el
@@ -68,11 +118,14 @@ func (c *Conn) Serve() {
 	c.readPump()
 }
 
-// readPump lee frames del socket hasta que falla o el otro lado cierra.
-// Hoy no interpreta el contenido de los frames — eso arranca en
-// SCRUM-134/136 — pero sí sostiene el heartbeat: cada pong recibido
-// empuja el read deadline, y si no llega ninguno antes de pongWait la
-// lectura falla y la conexión se da por muerta.
+// readPump lee frames del socket hasta que falla o el otro lado cierra, y
+// despacha cada uno con handleFrame. También sostiene el heartbeat: cada
+// pong recibido empuja el read deadline, y si no llega ninguno antes de
+// pongWait la lectura falla y la conexión se da por muerta.
+//
+// Los frames de un mismo cliente llegan por esta única goroutine y se
+// procesan uno a la vez: el orden por emisor sale gratis sin tener que
+// particionar nada (PLAN-SPRINT-1 §3.1).
 func (c *Conn) readPump() {
 	defer func() {
 		c.hub.Unregister(c)
@@ -86,10 +139,66 @@ func (c *Conn) readPump() {
 	})
 
 	for {
-		if _, _, err := c.ws.ReadMessage(); err != nil {
+		_, payload, err := c.ws.ReadMessage()
+		if err != nil {
 			return
 		}
+		c.handleFrame(payload)
 	}
+}
+
+// handleFrame decodifica un frame entrante y lo despacha. El único frame
+// que manda un cliente es MessageSendFrame (protocolo-tiempo-real.md);
+// cualquier otra cosa —JSON inválido, `type` desconocido o ausente— se
+// ignora en silencio. No hay código de ErrorFrame para "frame que no
+// entiendo", y el único caller de este socket es el gateway copiando
+// frames sin interpretarlos, así que no debería llegar nada así salvo un
+// cliente roto.
+func (c *Conn) handleFrame(payload []byte) {
+	var discriminator struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(payload, &discriminator); err != nil || discriminator.Type != FrameTypeMessageSend {
+		return
+	}
+
+	var frame MessageSendFrame
+	if err := json.Unmarshal(payload, &frame); err != nil {
+		return
+	}
+
+	// correlationId identifica esta acción de punta a punta (SCRUM-141).
+	// El gateway no puede inyectarlo por frame porque no interpreta el
+	// contenido, así que nace acá.
+	correlationID := uuid.NewString()
+
+	if code, details, ok := validateContent(frame.Content, c.maxMessageLength); !ok {
+		c.sendError(code, correlationID, details)
+		return
+	}
+
+	c.handler.HandleMessageSend(context.Background(), c.userID, frame, correlationID)
+}
+
+// sendError arma un ErrorFrame y lo encola solo para este socket, vía el
+// hub (ver Hub.SendToConn) para no escribir c.send desde afuera de Run.
+func (c *Conn) sendError(code, correlationID string, details *ErrorDetails) {
+	payload, err := json.Marshal(ErrorFrame{
+		Type: FrameTypeError,
+		Error: ErrorDetail{
+			Code:          code,
+			Message:       errorMessage(code, details),
+			CorrelationID: correlationID,
+			Details:       details,
+		},
+	})
+	if err != nil {
+		// No debería pasar: ErrorFrame solo tiene tipos que siempre
+		// serializan. Si pasa, no hay nada mejor que loguearlo y seguir —
+		// no vale la pena tumbar la conexión por esto.
+		return
+	}
+	c.hub.SendToConn(c, payload)
 }
 
 // writePump drena c.send y escribe cada frame al socket, y manda un ping
