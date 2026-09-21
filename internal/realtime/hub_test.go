@@ -19,7 +19,9 @@ import (
 // de cada conexión entrante, la registra y publica el *realtime.Conn del
 // lado servidor en connsCh — así el test puede llamar Subscribe/Broadcast
 // sobre la instancia real, no solo mirar el socket desde el lado cliente.
-func testHub(t *testing.T) (hub *realtime.Hub, url string, connsCh <-chan *realtime.Conn) {
+// opts se le pasa tal cual a cada realtime.NewConn, para los tests que
+// necesitan un MaxMessageLength o un MessageSendHandler particular.
+func testHub(t *testing.T, opts ...realtime.ConnOption) (hub *realtime.Hub, url string, connsCh <-chan *realtime.Conn) {
 	t.Helper()
 
 	hub = realtime.NewHub()
@@ -33,7 +35,7 @@ func testHub(t *testing.T) (hub *realtime.Hub, url string, connsCh <-chan *realt
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws, err := upgrader.Upgrade(w, r, nil)
 		require.NoError(t, err)
-		conn := realtime.NewConn(hub, ws)
+		conn := realtime.NewConn(hub, ws, opts...)
 		conns <- conn
 		go conn.Serve()
 	}))

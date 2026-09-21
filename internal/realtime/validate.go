@@ -1,0 +1,38 @@
+package realtime
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
+
+// validateContent aplica CA2 (no vacío) y CA4 (no excede maxLength) sobre
+// el content de un MessageSendFrame. maxLength se mide en runes, no en
+// bytes: un emoji o una tilde ocupan varios bytes en UTF-8 pero le cuentan
+// al usuario como un solo caracter, y es eso lo que ve en el contador del
+// front.
+//
+// Devuelve ok=false y el código/detalle de ErrorFrame correspondiente
+// cuando el contenido no pasa; ok=true cuando pasa las dos validaciones.
+func validateContent(content string, maxLength int) (code string, details *ErrorDetails, ok bool) {
+	if strings.TrimSpace(content) == "" {
+		return ErrorCodeEmptyMessage, nil, false
+	}
+	if length := utf8.RuneCountInString(content); length > maxLength {
+		return ErrorCodeMessageTooLong, &ErrorDetails{MaxLength: maxLength}, false
+	}
+	return "", nil, true
+}
+
+// errorMessage arma el mensaje humano de ErrorFrame.error.message para un
+// código de validación.
+func errorMessage(code string, details *ErrorDetails) string {
+	switch code {
+	case ErrorCodeEmptyMessage:
+		return "el mensaje no puede estar vacío"
+	case ErrorCodeMessageTooLong:
+		return fmt.Sprintf("el mensaje supera el límite de %d caracteres", details.MaxLength)
+	default:
+		return code
+	}
+}

@@ -70,7 +70,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)
 	mux.HandleFunc("/readyz", transport.Readyz(repository.MongoChecker{Client: client}))
-	mux.HandleFunc("/ws", transport.WebSocket(hub, logger))
+	mux.HandleFunc("/ws", transport.WebSocket(hub, logger, cfg.MaxMessageLength))
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,

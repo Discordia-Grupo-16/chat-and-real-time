@@ -2,8 +2,36 @@ package realtime
 
 import "time"
 
-// FrameTypeMessageCreated es el discriminador de MessageCreatedFrame.
-const FrameTypeMessageCreated = "message.created"
+const (
+	// FrameTypeMessageSend es el discriminador de MessageSendFrame, el
+	// único frame que manda un cliente (protocolo-tiempo-real.md).
+	FrameTypeMessageSend = "message.send"
+
+	// FrameTypeMessageCreated es el discriminador de MessageCreatedFrame.
+	FrameTypeMessageCreated = "message.created"
+
+	// FrameTypeError es el discriminador de ErrorFrame.
+	FrameTypeError = "error"
+)
+
+// Códigos de ErrorFrame.error.code, del contrato en openapi.yaml. Esta
+// historia (SCRUM-136) solo emite los dos primeros; CHANNEL_NOT_FOUND y
+// FORBIDDEN llegan con la proyección de autorización de SCRUM-137, e
+// INTERNAL_ERROR con la persistencia de SCRUM-135.
+const (
+	ErrorCodeEmptyMessage   = "EMPTY_MESSAGE"
+	ErrorCodeMessageTooLong = "MESSAGE_TOO_LONG"
+)
+
+// MessageSendFrame es lo único que manda un cliente: el pedido de enviar un
+// mensaje a un canal. Su forma es la de
+// `components/schemas/MessageSendFrame` en openapi.yaml.
+type MessageSendFrame struct {
+	Type            string `json:"type"`
+	ChannelID       string `json:"channelId"`
+	Content         string `json:"content"`
+	ClientMessageID string `json:"clientMessageId"`
+}
 
 // MessageCreatedFrame es el frame que se empuja a cada cliente suscripto a
 // un canal cuando una instancia recibe chat.message.sent del bus. Su forma
@@ -18,4 +46,26 @@ type MessageCreatedFrame struct {
 	Content         string    `json:"content"`
 	CreatedAt       time.Time `json:"createdAt"`
 	ClientMessageID string    `json:"clientMessageId"`
+}
+
+// ErrorFrame es el rechazo de un MessageSendFrame, siempre al mismo socket
+// que lo mandó y siempre síncrono (nunca pasa por el bus). Forma:
+// `components/schemas/ErrorFrame` en openapi.yaml.
+type ErrorFrame struct {
+	Type  string      `json:"type"`
+	Error ErrorDetail `json:"error"`
+}
+
+// ErrorDetail es el cuerpo de ErrorFrame.error.
+type ErrorDetail struct {
+	Code          string        `json:"code"`
+	Message       string        `json:"message"`
+	CorrelationID string        `json:"correlationId"`
+	Details       *ErrorDetails `json:"details,omitempty"`
+}
+
+// ErrorDetails son los datos adicionales según el código. Hoy solo lo usa
+// MESSAGE_TOO_LONG, con el límite real configurado en el servidor.
+type ErrorDetails struct {
+	MaxLength int `json:"maxLength,omitempty"`
 }

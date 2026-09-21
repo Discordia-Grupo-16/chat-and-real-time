@@ -37,6 +37,7 @@ go run ./cmd/server
 | `MONGO_OPERATION_TIMEOUT` | `10s` | Timeout por defecto de cada operación (CSOT) |
 | `SERVICE_NAME` | *(obligatoria)* | Nombre del servicio ante el bus: nombra la conexión en la management UI de RabbitMQ (`chat`) |
 | `RABBITMQ_URL` | `amqp://localhost:5672/` | Conexión a RabbitMQ, credenciales incluidas |
+| `MAX_MESSAGE_LENGTH` | `2000` | CA4: largo máximo de un mensaje, en caracteres. Única autoridad; el front lo usa solo como referencia para el contador |
 
 El resto de la configuración del bus (`RABBITMQ_EXCHANGE`, `PUBSUB_PREFETCH`,
 `PUBSUB_MAX_RETRIES`, backoffs y timeouts) la lee el cliente compartido
@@ -67,6 +68,14 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
   instancia, sin error ni log. Reenvía cada evento como `MessageCreatedFrame`
   a los clientes suscriptos al canal.
 - El emisor no recibe eco local: espera la vuelta del bus como todos.
+
+`internal/realtime` valida cada `MessageSendFrame` antes de que llegue a
+ningún handler: CA2 (contenido vacío o solo espacios) y CA4 (más de
+`MAX_MESSAGE_LENGTH` caracteres, contados en runes, no en bytes). Un
+mensaje que no pasa se contesta con `ErrorFrame` por el mismo socket,
+síncrono, nunca por el bus. Uno que sí pasa llega a un `MessageSendHandler`
+inyectable — hoy solo lo loguea; SCRUM-135 lo reemplaza por el que
+persiste, ackea y publica.
 
 ## Docker
 
