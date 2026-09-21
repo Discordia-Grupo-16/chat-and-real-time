@@ -73,9 +73,20 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
 ningún handler: CA2 (contenido vacío o solo espacios) y CA4 (más de
 `MAX_MESSAGE_LENGTH` caracteres, contados en runes, no en bytes). Un
 mensaje que no pasa se contesta con `ErrorFrame` por el mismo socket,
-síncrono, nunca por el bus. Uno que sí pasa llega a un `MessageSendHandler`
-inyectable — hoy solo lo loguea; SCRUM-135 lo reemplaza por el que
-persiste, ackea y publica.
+síncrono, nunca por el bus. Uno que sí pasa llega a
+`transport.MessageSendHandler`, que:
+
+1. **Persiste** en la colección `messages` (`internal/repository`). El índice
+   único `{channelId, clientMessageId}` hace idempotente el reenvío: si el
+   cliente reintenta con el mismo `clientMessageId`, no se inserta nada y se
+   usa el mensaje original.
+2. **Ackea** al emisor con `MessageAckFrame` (`messageId` y `createdAt` del
+   mensaje guardado; en un reenvío, los del original).
+3. **Publica** `chat.message.sent`. Un reenvío no vuelve a publicar.
+
+Si Mongo falla, el emisor recibe `ErrorFrame` con `INTERNAL_ERROR` y no se
+publica nada. Si el publish falla después del ack, el mensaje queda guardado
+y el error se loguea con su `correlationId`; recuperarlo es SCRUM-46.
 
 ## Docker
 

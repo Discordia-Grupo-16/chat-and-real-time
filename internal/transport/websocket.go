@@ -1,7 +1,6 @@
 package transport
 
 import (
-	"context"
 	"log/slog"
 	"net/http"
 
@@ -24,15 +23,14 @@ var upgrader = websocket.Upgrader{
 // X-User-Id; si falta, la request no pasó por el gateway y se rechaza.
 //
 // maxMessageLength es CA4 (config.MaxMessageLength); cada MessageSendFrame
-// se valida contra CA2 (vacío) y CA4 antes de llegar a ningún handler
-// (SCRUM-136).
+// se valida contra CA2 (vacío) y CA4 antes de llegar a handler (SCRUM-136).
+// En producción handler es un *MessageSendHandler, que persiste, ackea y
+// publica (SCRUM-135).
 //
 // Todavía no suscribe la conexión a ningún canal: qué canales puede recibir
 // un usuario depende de la proyección de autorización de SCRUM-137, que
-// todavía no existe. Un mensaje que pasa la validación no persiste ni se
-// publica al bus todavía — eso es SCRUM-135, que reemplaza el handler
-// no-op de acá abajo por el suyo.
-func WebSocket(hub *realtime.Hub, logger *slog.Logger, maxMessageLength int) http.HandlerFunc {
+// todavía no existe.
+func WebSocket(hub *realtime.Hub, handler realtime.MessageSendHandler, logger *slog.Logger, maxMessageLength int) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		userID := r.Header.Get("X-User-Id")
 		if userID == "" {
@@ -49,25 +47,8 @@ func WebSocket(hub *realtime.Hub, logger *slog.Logger, maxMessageLength int) htt
 		conn := realtime.NewConn(hub, ws,
 			realtime.WithUserID(userID),
 			realtime.WithMaxMessageLength(maxMessageLength),
-			realtime.WithMessageSendHandler(loggingMessageSendHandler{logger: logger}),
+			realtime.WithMessageSendHandler(handler),
 		)
 		go conn.Serve()
 	}
-}
-
-// loggingMessageSendHandler es el handler de SCRUM-136 para un
-// MessageSendFrame que ya pasó CA2/CA4: por ahora solo deja rastro de que
-// llegó, en vez de un no-op silencioso. SCRUM-135 lo reemplaza por el que
-// persiste, ackea y publica.
-type loggingMessageSendHandler struct {
-	logger *slog.Logger
-}
-
-func (h loggingMessageSendHandler) HandleMessageSend(_ context.Context, userID string, frame realtime.MessageSendFrame, correlationID string) {
-	h.logger.Info("message.send validado, persistencia pendiente (SCRUM-135)",
-		"userId", userID,
-		"channelId", frame.ChannelID,
-		"clientMessageId", frame.ClientMessageID,
-		"correlationId", correlationID,
-	)
 }

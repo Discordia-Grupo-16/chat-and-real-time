@@ -3,22 +3,37 @@ package realtime
 import "context"
 
 // MessageSendHandler procesa un MessageSendFrame que ya pasó CA2 y CA4 (y,
-// cuando exista la proyección de SCRUM-137, CA3). SCRUM-135 lo implementa:
-// persistir en Mongo, ackear al emisor con MessageAckFrame y publicar
-// chat.message.sent. correlationID identifica esta acción de punta a punta
-// (SCRUM-141); lo genera Conn porque el gateway copia frames sin
-// interpretarlos, así que no hay uno por mensaje del lado del transporte.
+// cuando exista la proyección de SCRUM-137, CA3). La implementación de
+// producción es transport.MessageSendHandler (SCRUM-135): persiste en
+// Mongo, ackea al emisor por reply y publica chat.message.sent.
+// correlationID identifica esta acción de punta a punta (SCRUM-141); lo
+// genera Conn porque el gateway copia frames sin interpretarlos, así que no
+// hay uno por mensaje del lado del transporte.
 //
 // Se llama desde readPump, sincrónicamente: bloquear acá preserva el orden
 // de los mensajes de un mismo emisor (PLAN-SPRINT-1 §3.1), así que la
 // implementación real no debería hacer I/O lento sin su propio timeout.
 type MessageSendHandler interface {
-	HandleMessageSend(ctx context.Context, userID string, frame MessageSendFrame, correlationID string)
+	HandleMessageSend(ctx context.Context, reply Replier, userID string, frame MessageSendFrame, correlationID string)
 }
 
-// noopMessageSendHandler es el default de NewConn hasta que exista SCRUM-135:
-// una conexión sin handler explícito valida y rechaza, pero un mensaje
-// válido no persiste ni se propaga a nadie todavía.
+// Replier le contesta al socket que mandó el MessageSendFrame, y solo a ese:
+// nada de lo que pasa por acá viaja por el bus. Conn lo implementa sobre
+// Hub.SendToConn, igual que los ErrorFrame de validación.
+type Replier interface {
+	// Ack manda un MessageAckFrame. El `type` lo completa el Replier.
+	Ack(ack MessageAckFrame)
+
+	// Error manda un ErrorFrame sin details: INTERNAL_ERROR hoy, y
+	// CHANNEL_NOT_FOUND / FORBIDDEN cuando llegue SCRUM-137.
+	Error(code, correlationID string)
+}
+
+// noopMessageSendHandler es el default de NewConn cuando no se pasa
+// WithMessageSendHandler: la conexión valida y rechaza, pero un mensaje
+// válido no se contesta ni se propaga a nadie. Lo usan los tests del hub
+// que no necesitan un handler.
 type noopMessageSendHandler struct{}
 
-func (noopMessageSendHandler) HandleMessageSend(context.Context, string, MessageSendFrame, string) {}
+func (noopMessageSendHandler) HandleMessageSend(context.Context, Replier, string, MessageSendFrame, string) {
+}

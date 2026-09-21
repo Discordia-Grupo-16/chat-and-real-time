@@ -102,7 +102,10 @@ es `MessageCreatedFrame`, y ese sí viaja igual para todos.
    a sus clientes conectados y suscriptos a ese canal.
 
 Si Mongo falla en el paso 3, el mensaje se rechaza con `INTERNAL_ERROR` y no
-se publica nada al bus.
+se publica nada al bus. Si el publish del paso 5 falla, el emisor ya tiene
+su ack: el mensaje queda persistido pero nadie recibe `MessageCreatedFrame`
+(es el mismo costo que acepta el "sin eco local" si el bus se cae). Se
+loguea con su `correlationId`, y el historial de SCRUM-46 lo recupera.
 
 ## Idempotencia del reenvío
 
@@ -112,6 +115,14 @@ Si el cliente reintenta un `MessageSendFrame` con el mismo `clientMessageId`
 `MessageAckFrame` del mensaje ya existente (mismo `messageId`, mismo
 `createdAt`), no con un error — desde la perspectiva del cliente, reenviar
 es seguro.
+
+El reenvío **no vuelve a publicar** `chat.message.sent`: el envío original
+ya lo publicó, y un segundo evento para el mismo mensaje llevaría otro
+`eventId`, así que ningún consumer lo deduplicaría.
+
+`createdAt` va en UTC con precisión de milisegundos, que es con la que Mongo
+guarda las fechas. Así el `createdAt` de un ack nuevo y el de un reenvío,
+que se lee de Mongo, son iguales.
 
 ## Códigos de error
 
