@@ -36,7 +36,7 @@ emisora en su rol de suscriptora.
 | --- | --- | --- |
 | `MessageSendFrame` | cliente → servidor | El usuario manda un mensaje. |
 | `MessageAckFrame` | servidor → emisor | Justo después de persistir en Mongo, antes del round-trip por el bus. Confirma `clientMessageId` → `messageId`. |
-| `MessageCreatedFrame` | servidor → todos los suscriptos al canal, incluido el emisor | Cuando la instancia recibe `chat.message.sent` del bus (para el emisor, es el mismo camino que para cualquier otro cliente — sin eco local). |
+| `MessageCreatedFrame` | servidor → todas las conexiones de los miembros del servidor del canal, incluido el emisor (ver "Quién recibe qué") | Cuando la instancia recibe `chat.message.sent` del bus (para el emisor, es el mismo camino que para cualquier otro cliente — sin eco local). |
 | `ErrorFrame` | servidor → emisor | Si `MessageSendFrame` no pasa validación. Siempre síncrono, nunca pasa por el bus. |
 
 **Por qué existen dos confirmaciones distintas para el emisor** (`ack` y
@@ -71,14 +71,52 @@ es `MessageCreatedFrame`, y ese sí viaja igual para todos.
 - **Heartbeat:** ping/pong a nivel WebSocket (no son frames de la tabla de
   arriba). Si no llega `pong` antes del deadline, la conexión se considera
   muerta y se cierra del lado servidor.
-- **Reconexión:** backoff exponencial, resuscripción a los canales que el
-  cliente tenía abiertos. **No recupera mensajes perdidos durante la
-  desconexión** — eso es SCRUM-46 (historial y reconexión, CP2). El cliente
-  vuelve a `OPEN` sin garantía de continuidad de los mensajes que se hayan
-  emitido mientras estaba caído.
+- **Reconexión:** backoff exponencial. El cliente no tiene que
+  resuscribirse a nada: al reconectar, el servidor vuelve a suscribir la
+  conexión a todos sus servidores (ver "Quién recibe qué"). **No recupera
+  mensajes perdidos durante la desconexión** — eso es SCRUM-46 (historial y
+  reconexión, CP2). El cliente vuelve a `OPEN` sin garantía de continuidad
+  de los mensajes que se hayan emitido mientras estaba caído.
 - **Cierre ordenado:** al recibir señal de shutdown, el servidor manda
   cierre WebSocket normal (código 1001, "going away") a todas las
   conexiones abiertas antes de terminar el proceso.
+
+## Quién recibe qué
+
+Una conexión se suscribe a **servidores**, no a canales, y no hay ningún
+frame de suscripción: lo resuelve el servidor.
+
+- **Al conectar**, `chat` suscribe la conexión a todos los servidores de los
+  que el usuario es miembro activo según su proyección local. Así recibe los
+  mensajes (y puede mostrar no leídos) de todos sus servidores desde el
+  primer momento.
+- **Cuando cambia una membresía** después de conectarse, la instancia que
+  aplica `community.member.joined` o `.left` a la proyección publica el
+  relevo interno `chat.membership.changed`. Todas las instancias lo reciben
+  por su cola por instancia, y la que tiene al usuario conectado relee la
+  proyección y lo suscribe o desuscribe de ese servidor.
+- **Un `MessageCreatedFrame`** le llega a todas las conexiones de los
+  miembros del servidor del canal. El cliente filtra por `channelId`. Un
+  canal creado después de conectarse no necesita nada: el usuario ya está
+  suscripto a su servidor.
+
+La conexión se registra antes de tomar la foto de servidores. Por eso un
+relevo que llega mientras la conexión se abre nunca se pierde: o lo ve la
+foto (la proyección ya estaba aplicada) o lo recibe la conexión ya
+registrada.
+
+Si la foto no se puede leer (Mongo caído), el servidor cierra el socket con
+1011 para que el cliente reconecte, en vez de dejarlo abierto sin recibir
+nada.
+
+**Limitaciones aceptadas para CP1:**
+
+- Una baja que decide otro (el dueño borra el servidor, o un ban de `mod`
+  en CP2) desuscribe en vivo solo si llega un `member.left` a la proyección.
+  Los bans van a entrar por el mismo relevo.
+- Con **permisos por canal** (Roles y Permisos, CP2), un miembro puede no
+  ver todos los canales de su servidor: ahí el broadcast tiene que filtrar
+  por canal, o la suscripción bajar a ese nivel.
 
 ## Ciclo de vida de un `MessageSendFrame`
 
@@ -101,7 +139,7 @@ es `MessageCreatedFrame`, y ese sí viaja igual para todos.
 6. Cada instancia (incluida la emisora) recibe el evento por su cola
    *por instancia* (fan-out, no cola compartida — ver
    `discordia-docs/arquitectura/eventos.md`) y manda `MessageCreatedFrame`
-   a sus clientes conectados y suscriptos a ese canal.
+   a las conexiones suscriptas al servidor del canal.
 
 Si Mongo falla en el paso 3, el mensaje se rechaza con `INTERNAL_ERROR` y no
 se publica nada al bus. Si el publish del paso 5 falla, el emisor ya tiene

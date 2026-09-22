@@ -1,0 +1,280 @@
+package bus_test
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/Discordia-Grupo-16/pubsub"
+	"github.com/Discordia-Grupo-16/pubsub/pubsubtest"
+
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
+)
+
+// --- El relevo que publica la proyección ---
+
+func TestCommunityProjection_MemberEvents_AreRelayedAsMembershipChanged(t *testing.T) {
+	for _, eventType := range []string{bus.EventMemberJoined, bus.EventMemberLeft} {
+		t.Run(eventType, func(t *testing.T) {
+			memBus := pubsubtest.New()
+			subscribedProjection(t, memBus)
+			cause := communityEvent(t, eventType, bus.MemberChanged{ServerID: serverID, UserID: userID})
+
+			require.NoError(t, memBus.Publish(context.Background(), cause))
+
+			relays := memBus.PublishedOf(bus.EventMembershipChanged)
+			require.Len(t, relays, 1)
+			relay := relays[0]
+			assert.Equal(t, "chat", relay.Producer)
+			assert.Equal(t, cause.EventID, relay.CausationID, "el relevo es consecuencia del evento de community")
+			assert.Equal(t, cause.CorrelationID, relay.CorrelationID)
+			var data bus.MembershipChanged
+			require.NoError(t, relay.UnmarshalData(&data))
+			assert.Equal(t, bus.MembershipChanged{ServerID: serverID, UserID: userID}, data)
+		})
+	}
+}
+
+func TestCommunityProjection_StaleMemberEvent_IsStillRelayed(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := subscribedProjection(t, memBus)
+	proj.stale = true
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID, UserID: userID})))
+
+	assert.Len(t, memBus.PublishedOf(bus.EventMembershipChanged), 1,
+		"si un reintento encuentra la proyección ya aplicada, el relevo tiene que salir igual")
+}
+
+func TestCommunityProjection_ChannelEvents_AreNotRelayed(t *testing.T) {
+	memBus := pubsubtest.New()
+	subscribedProjection(t, memBus)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventChannelCreated, bus.ChannelCreated{ChannelID: channelID, ServerID: serverID})))
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventChannelDeleted, bus.ChannelDeleted{ChannelID: channelID})))
+
+	assert.Empty(t, memBus.PublishedOf(bus.EventMembershipChanged),
+		"la suscripción es por servidor: un canal nuevo o borrado no cambia a quién le llega qué")
+}
+
+// relayFailingBus es el bus en memoria con el publish del relevo fallando
+// las primeras relayFailures veces.
+type relayFailingBus struct {
+	*pubsubtest.Bus
+	mu            sync.Mutex
+	relayFailures int
+}
+
+func (b *relayFailingBus) Publish(ctx context.Context, event pubsub.Envelope) error {
+	if event.EventType == bus.EventMembershipChanged {
+		b.mu.Lock()
+		fail := b.relayFailures > 0
+		if fail {
+			b.relayFailures--
+		}
+		b.mu.Unlock()
+		if fail {
+			return errBrokerDown
+		}
+	}
+	return b.Bus.Publish(ctx, event)
+}
+
+func TestCommunityProjection_RelayPublishFailure_IsRetried(t *testing.T) {
+	inner := pubsubtest.New()
+	inner.MaxRetries = 2
+	flaky := &relayFailingBus{Bus: inner, relayFailures: 1}
+	require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), flaky, testProjectionQueue, &projectionRecorder{}, discardLogger))
+
+	require.NoError(t, flaky.Publish(context.Background(), communityEvent(t, bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID, UserID: userID})))
+
+	assert.Len(t, inner.PublishedOf(bus.EventMembershipChanged), 1, "el reintento publica el relevo que falló")
+	assert.Empty(t, inner.DeadLettered())
+}
+
+// --- El consumer del relevo en cada instancia ---
+
+// usersRecorder es un bus.ConnectedUsers que anota qué le piden.
+type usersRecorder struct {
+	mu           sync.Mutex
+	connected    map[string]bool
+	subscribed   []string
+	unsubscribed []string
+}
+
+func (u *usersRecorder) HasUser(userID string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.connected[userID]
+}
+
+func (u *usersRecorder) SubscribeUser(userID, serverID string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.subscribed = append(u.subscribed, userID+":"+serverID)
+}
+
+func (u *usersRecorder) UnsubscribeUser(userID, serverID string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.unsubscribed = append(u.unsubscribed, userID+":"+serverID)
+}
+
+// membersStub es un bus.MembershipReader con respuesta fija. failures hace
+// fallar las primeras N lecturas.
+type membersStub struct {
+	mu       sync.Mutex
+	active   bool
+	failures int
+	reads    int
+}
+
+func (m *membersStub) IsActiveMember(context.Context, string, string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reads++
+	if m.failures > 0 {
+		m.failures--
+		return false, errMongoDown
+	}
+	return m.active, nil
+}
+
+func relayEvent(t *testing.T, data any) pubsub.Envelope {
+	t.Helper()
+	event, err := pubsub.NewEnvelope(bus.EventMembershipChanged, "chat", data)
+	require.NoError(t, err)
+	return event
+}
+
+func TestMembershipRelay_UserNotConnectedHere_IsIgnoredWithoutReadingProjection(t *testing.T) {
+	memBus := pubsubtest.New()
+	users := &usersRecorder{connected: map[string]bool{}}
+	members := &membersStub{active: true}
+	require.NoError(t, bus.SubscribeMembershipChanged(context.Background(), memBus, users, members, discardLogger))
+
+	require.NoError(t, memBus.Publish(context.Background(), relayEvent(t, bus.MembershipChanged{ServerID: serverID, UserID: userID})))
+
+	assert.Zero(t, members.reads, "la instancia que no tiene al usuario no toca Mongo")
+	assert.Empty(t, users.subscribed)
+	assert.Empty(t, users.unsubscribed)
+}
+
+func TestMembershipRelay_ConnectedUser_FollowsTheProjection(t *testing.T) {
+	cases := map[string]struct {
+		active           bool
+		wantSubscribed   []string
+		wantUnsubscribed []string
+	}{
+		"miembro activo: se suscribe":     {active: true, wantSubscribed: []string{userID + ":" + serverID}},
+		"ya no es miembro: se desuscribe": {active: false, wantUnsubscribed: []string{userID + ":" + serverID}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			memBus := pubsubtest.New()
+			users := &usersRecorder{connected: map[string]bool{userID: true}}
+			require.NoError(t, bus.SubscribeMembershipChanged(context.Background(), memBus, users, &membersStub{active: tc.active}, discardLogger))
+
+			require.NoError(t, memBus.Publish(context.Background(), relayEvent(t, bus.MembershipChanged{ServerID: serverID, UserID: userID})))
+
+			assert.Equal(t, tc.wantSubscribed, users.subscribed)
+			assert.Equal(t, tc.wantUnsubscribed, users.unsubscribed)
+		})
+	}
+}
+
+func TestMembershipRelay_ProjectionReadError_IsRetried(t *testing.T) {
+	memBus := pubsubtest.New()
+	memBus.MaxRetries = 1
+	users := &usersRecorder{connected: map[string]bool{userID: true}}
+	require.NoError(t, bus.SubscribeMembershipChanged(context.Background(), memBus, users, &membersStub{active: true, failures: 1}, discardLogger))
+
+	require.NoError(t, memBus.Publish(context.Background(), relayEvent(t, bus.MembershipChanged{ServerID: serverID, UserID: userID})))
+
+	assert.Len(t, users.subscribed, 1)
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+func TestMembershipRelay_InvalidPayload_IsDroppedWithoutRetries(t *testing.T) {
+	memBus := pubsubtest.New()
+	memBus.MaxRetries = 3
+	users := &usersRecorder{connected: map[string]bool{userID: true}}
+	members := &membersStub{active: true}
+	require.NoError(t, bus.SubscribeMembershipChanged(context.Background(), memBus, users, members, discardLogger))
+
+	require.NoError(t, memBus.Publish(context.Background(), relayEvent(t, map[string]string{"serverId": "no-es-uuid", "userId": userID})))
+
+	assert.Zero(t, members.reads)
+	assert.Len(t, memBus.DeadLettered(), 1)
+}
+
+func TestMembershipRelay_EveryInstanceReceivesIt(t *testing.T) {
+	memBus := pubsubtest.New()
+	onA := &usersRecorder{connected: map[string]bool{}}
+	onB := &usersRecorder{connected: map[string]bool{userID: true}}
+	require.NoError(t, bus.SubscribeMembershipChanged(context.Background(), memBus, onA, &membersStub{active: true}, discardLogger))
+	require.NoError(t, bus.SubscribeMembershipChanged(context.Background(), memBus, onB, &membersStub{active: true}, discardLogger))
+
+	require.NoError(t, memBus.Publish(context.Background(), relayEvent(t, bus.MembershipChanged{ServerID: serverID, UserID: userID})))
+
+	assert.Empty(t, onA.subscribed, "A no tiene al usuario")
+	assert.Len(t, onB.subscribed, 1, "cola por instancia: B también lo recibe y es la que suscribe")
+}
+
+// --- De punta a punta, con hubs reales sobre el bus en memoria ---
+
+// TestRelay_JoinAndLeaveUpdateLiveSubscriptions recorre el camino completo
+// con dos instancias: el usuario está conectado a B sin suscripciones;
+// community publica member.joined; lo aplica una sola instancia (cola
+// compartida), el relevo llega a las dos y B suscribe la conexión; un
+// mensaje del servidor le llega. Después member.left lo desuscribe.
+func TestRelay_JoinAndLeaveUpdateLiveSubscriptions(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := &projectionRecorder{}
+	instanceA := newInstance(t, memBus)
+	instanceB := newInstance(t, memBus)
+	for _, inst := range []*instance{instanceA, instanceB} {
+		require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, proj, discardLogger))
+		require.NoError(t, bus.SubscribeMembershipChanged(context.Background(), memBus, inst.hub, proj, discardLogger))
+	}
+
+	client := instanceB.connectAs(t, userID)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID, UserID: userID})))
+	assert.Len(t, proj.memberships, 1, "la proyección la aplica una sola instancia")
+
+	require.NoError(t, bus.NewPublisher(memBus).PublishMessageSent(context.Background(), sampleMessage(), testCorrelationID))
+	assert.Equal(t, "hola", readFrame(t, client)["content"], "después del join el usuario recibe los mensajes del servidor")
+
+	left, err := pubsub.NewEnvelope(bus.EventMemberLeft, "community", bus.MemberChanged{ServerID: serverID, UserID: userID},
+		pubsub.WithOccurredAt(occurredAt.Add(time.Second)))
+	require.NoError(t, err)
+	require.NoError(t, memBus.Publish(context.Background(), left))
+
+	require.NoError(t, bus.NewPublisher(memBus).PublishMessageSent(context.Background(), sampleMessage(), testCorrelationID))
+	_ = client.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	_, _, err = client.ReadMessage()
+	assert.Error(t, err, "después de abandonar el servidor no le llega nada más")
+}
+
+// signalingHub es un bus.Hub real que avisa cada vez que el relevo suscribe
+// a un usuario, para que los tests contra un broker real sepan cuándo
+// publicar sin polling.
+type signalingHub struct {
+	*realtime.Hub
+	subscribed chan string
+}
+
+func newSignalingHub(hub *realtime.Hub) *signalingHub {
+	return &signalingHub{Hub: hub, subscribed: make(chan string, 8)}
+}
+
+func (h *signalingHub) SubscribeUser(userID, serverID string) {
+	h.Hub.SubscribeUser(userID, serverID)
+	h.subscribed <- userID
+}

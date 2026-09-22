@@ -52,9 +52,11 @@ type Conn struct {
 
 	send chan []byte
 
-	// channels lo muta únicamente la goroutine de Hub.Run (Subscribe y el
-	// cierre en closeConn) — esta conexión nunca lo toca directamente.
-	channels map[string]struct{}
+	// servers y closed los muta únicamente la goroutine de Hub.Run
+	// (suscripciones y el cierre en closeConn) — esta conexión nunca los
+	// toca directamente.
+	servers map[string]struct{}
+	closed  bool
 
 	// userID es la identidad ya validada por el gateway (X-User-Id). Se le
 	// pasa tal cual al handler de un MessageSendFrame válido.
@@ -66,6 +68,9 @@ type Conn struct {
 	// handler procesa un MessageSendFrame ya validado (CA2/CA4). Ver
 	// MessageSendHandler.
 	handler MessageSendHandler
+
+	// onConnect arma las suscripciones iniciales. Ver ConnectHandler.
+	onConnect ConnectHandler
 }
 
 // ConnOption ajusta una Conn al construirla.
@@ -92,6 +97,13 @@ func WithMessageSendHandler(h MessageSendHandler) ConnOption {
 	}
 }
 
+// WithConnectHandler fija el ConnectHandler que arma las suscripciones
+// iniciales de la conexión. Sin esta opción la conexión arranca sin
+// suscripciones.
+func WithConnectHandler(h ConnectHandler) ConnOption {
+	return func(c *Conn) { c.onConnect = h }
+}
+
 // NewConn crea una conexión lista para Serve. ws ya tiene que venir de un
 // upgrade exitoso.
 func NewConn(hub *Hub, ws *websocket.Conn, opts ...ConnOption) *Conn {
@@ -99,7 +111,7 @@ func NewConn(hub *Hub, ws *websocket.Conn, opts ...ConnOption) *Conn {
 		hub:              hub,
 		ws:               ws,
 		send:             make(chan []byte, sendBuffer),
-		channels:         make(map[string]struct{}),
+		servers:          make(map[string]struct{}),
 		maxMessageLength: defaultMaxMessageLength,
 		handler:          noopMessageSendHandler{},
 	}
@@ -109,13 +121,45 @@ func NewConn(hub *Hub, ws *websocket.Conn, opts ...ConnOption) *Conn {
 	return c
 }
 
-// Serve registra la conexión en el hub y corre sus dos pumps hasta que el
-// socket se cierra, de cualquier lado. Bloquea al caller — se llama en su
-// propia goroutine desde el handler HTTP del upgrade.
+// Serve registra la conexión en el hub, arma sus suscripciones iniciales y
+// corre sus dos pumps hasta que el socket se cierra, de cualquier lado.
+// Bloquea al caller — se llama en su propia goroutine desde el handler HTTP
+// del upgrade.
+//
+// El ConnectHandler corre después de Register a propósito. Un relevo de
+// membresía que llegue antes de la foto ya encuentra al usuario registrado
+// (SubscribeUser lo alcanza), y uno que llegue después ya está reflejado en
+// la proyección que lee la foto. Así no queda ventana en la que el usuario
+// se pierda un cambio.
+//
+// Si la foto falla, la conexión se cierra con 1011 para que el cliente
+// reconecte, en vez de quedar abierta sin recibir nada.
 func (c *Conn) Serve() {
 	c.hub.Register(c)
 	go c.writePump()
+
+	if c.onConnect != nil {
+		if err := c.onConnect.HandleConnect(context.Background(), connSubscriber{c: c}, c.userID); err != nil {
+			_ = c.ws.WriteControl(websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "subscriptions unavailable"),
+				time.Now().Add(writeWait))
+			c.hub.Unregister(c)
+			_ = c.ws.Close()
+			return
+		}
+	}
+
 	c.readPump()
+}
+
+// connSubscriber es el Subscriber que recibe el ConnectHandler: suscribe a
+// esta conexión, vía el hub.
+type connSubscriber struct {
+	c *Conn
+}
+
+func (s connSubscriber) Subscribe(serverID string) {
+	s.c.hub.Subscribe(serverID, s.c)
 }
 
 // readPump lee frames del socket hasta que falla o el otro lado cierra, y

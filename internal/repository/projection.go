@@ -14,12 +14,21 @@ import (
 )
 
 // Colecciones de la proyección local de autorización (SCRUM-137,
-// PLAN-SPRINT-1 §3.3). Se consultan solo por _id, así que no necesitan
-// índices propios.
+// PLAN-SPRINT-1 §3.3). channels se consulta solo por _id; memberships
+// además por usuario, para la foto de servidores al conectar (ver
+// MembershipsIndexes).
 const (
 	ChannelsCollection    = "channels"
 	MembershipsCollection = "memberships"
 )
+
+// MembershipsIndexes es el índice que usa ActiveServers: todas las
+// membresías activas de un usuario, sin recorrer la colección.
+func MembershipsIndexes() []mongo.IndexModel {
+	return []mongo.IndexModel{
+		{Keys: bson.D{{Key: "userId", Value: 1}, {Key: "status", Value: 1}}},
+	}
+}
 
 // ProjectionStore es la proyección local de autorización: la copia de
 // canales y membresías que chat arma con los eventos de community.
@@ -110,6 +119,31 @@ func (s *ProjectionStore) IsActiveMember(ctx context.Context, serverID, userID s
 		return false, fmt.Errorf("find membership: %w", err)
 	}
 	return n > 0, nil
+}
+
+// ActiveServers devuelve los servidores de los que userID es miembro
+// activo. Es la foto con la que se suscribe una conexión al abrirse.
+func (s *ProjectionStore) ActiveServers(ctx context.Context, userID string) ([]string, error) {
+	cursor, err := s.memberships.Find(ctx, bson.D{
+		{Key: "userId", Value: userID},
+		{Key: "status", Value: string(domain.MembershipActive)},
+	}, options.Find().SetProjection(bson.D{{Key: "serverId", Value: 1}}))
+	if err != nil {
+		return nil, fmt.Errorf("find active servers: %w", err)
+	}
+
+	var docs []struct {
+		ServerID string `bson:"serverId"`
+	}
+	if err := cursor.All(ctx, &docs); err != nil {
+		return nil, fmt.Errorf("read active servers: %w", err)
+	}
+
+	servers := make([]string, 0, len(docs))
+	for _, d := range docs {
+		servers = append(servers, d.ServerID)
+	}
+	return servers, nil
 }
 
 func membershipID(serverID, userID string) string {

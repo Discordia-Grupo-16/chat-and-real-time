@@ -108,8 +108,8 @@ func TestIntegration_FanOutAcrossTwoInstances(t *testing.T) {
 	instanceA := newInstance(t, clientA)
 	instanceB := newInstance(t, clientB)
 
-	wsOnA := instanceA.connectSubscribed(t, channelID)
-	wsOnB := instanceB.connectSubscribed(t, channelID)
+	wsOnA := instanceA.connectSubscribed(t, serverID)
+	wsOnB := instanceB.connectSubscribed(t, serverID)
 
 	// Subscribe vuelve cuando el consumer ya está declarado y ligado, así
 	// que lo que se publique desde acá se entrega.
@@ -157,10 +157,13 @@ func TestIntegration_SharedQueueWouldStarveOneInstance(t *testing.T) {
 	}
 }
 
-// TestIntegration_StartConnectsAndSubscribes cubre el camino feliz de Start:
-// con el entorno bien configurado deja un cliente conectado y consumiendo
-// por los dos consumers, el de chat.message.sent y el de la proyección.
-func TestIntegration_StartConnectsAndSubscribes(t *testing.T) {
+// TestIntegration_StartWiresProjectionRelayAndFanOut recorre sobre un
+// broker real los tres consumers que arma Start: un usuario conectado sin
+// suscripciones; community publica member.joined; la proyección lo aplica
+// (cola compartida) y releva chat.membership.changed; la instancia lo
+// recibe (cola por instancia) y suscribe la conexión al servidor; un
+// chat.message.sent de ese servidor le llega al cliente.
+func TestIntegration_StartWiresProjectionRelayAndFanOut(t *testing.T) {
 	cfg := integrationConfig(t)
 	t.Setenv("SERVICE_NAME", "chat-itest")
 	t.Setenv("RABBITMQ_URL", cfg.URL)
@@ -170,20 +173,24 @@ func TestIntegration_StartConnectsAndSubscribes(t *testing.T) {
 	// El bus en memoria de newInstance queda sin uso: el consumer de este
 	// test es el que arma bus.Start contra el broker real.
 	instance := newInstance(t, pubsubtest.New())
+	hub := newSignalingHub(instance.hub)
 	proj := &projectionRecorder{}
-	client, err := bus.Start(context.Background(), instance.hub, proj, discardLogger)
+	client, err := bus.Start(context.Background(), hub, proj, discardLogger)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 
-	ws := instance.connectSubscribed(t, channelID)
-	require.NoError(t, bus.NewPublisher(client).PublishMessageSent(context.Background(), sampleMessage(), testCorrelationID))
-
-	assert.Equal(t, "hola", readFrame(t, ws)["content"])
+	ws := instance.connectAs(t, userID)
 
 	joined, err := pubsub.NewEnvelope(bus.EventMemberJoined, "community", bus.MemberChanged{ServerID: serverID, UserID: userID})
 	require.NoError(t, err)
 	require.NoError(t, client.Publish(context.Background(), joined))
 
-	require.Eventually(t, func() bool { return proj.calls() == 1 }, 2*time.Second, 10*time.Millisecond,
-		"el member.joined publicado en el broker real tiene que llegar a la proyección")
+	select {
+	case <-hub.subscribed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("el relevo no llegó a suscribir al usuario conectado")
+	}
+
+	require.NoError(t, bus.NewPublisher(client).PublishMessageSent(context.Background(), sampleMessage(), testCorrelationID))
+	assert.Equal(t, "hola", readFrame(t, ws)["content"])
 }

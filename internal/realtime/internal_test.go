@@ -122,14 +122,14 @@ func TestHub_Broadcast_DropsConnectionOnceSendBufferIsFull(t *testing.T) {
 	// de forma determinística sin depender de que el otro lado no lea.
 	conn := NewConn(hub, nil)
 	hub.Register(conn)
-	hub.Subscribe("channel-1", conn)
+	hub.Subscribe("server-1", conn)
 
 	for i := 0; i < sendBuffer; i++ {
-		hub.Broadcast("channel-1", []byte("msg"))
+		hub.Broadcast("server-1", []byte("msg"))
 	}
 	// Este broadcast encuentra el buffer lleno: el hub debería descartar
 	// la conexión (cerrar send) en vez de bloquearse.
-	hub.Broadcast("channel-1", []byte("uno de más"))
+	hub.Broadcast("server-1", []byte("uno de más"))
 
 	sendClosed := func() bool {
 		for {
@@ -145,4 +145,98 @@ func TestHub_Broadcast_DropsConnectionOnceSendBufferIsFull(t *testing.T) {
 		}
 	}
 	assert.Eventually(t, sendClosed, time.Second, 10*time.Millisecond)
+}
+
+// runHub arranca un hub para tests de caja blanca sobre conexiones
+// "crudas" (sin socket): se registran a mano y se mira su send.
+func runHub(t *testing.T) *Hub {
+	t.Helper()
+	hub := NewHub()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go hub.Run(ctx)
+	return hub
+}
+
+func rawConn(t *testing.T, hub *Hub, userID string) *Conn {
+	t.Helper()
+	c := NewConn(hub, nil, WithUserID(userID))
+	hub.Register(c)
+	return c
+}
+
+// received devuelve lo próximo que llegue a c.send, o nil si no llega nada
+// en un rato.
+func received(c *Conn) []byte {
+	select {
+	case payload := <-c.send:
+		return payload
+	case <-time.After(100 * time.Millisecond):
+		return nil
+	}
+}
+
+func TestHub_SubscribeUser_SubscribesEveryConnectionOfThatUserOnly(t *testing.T) {
+	hub := runHub(t)
+	tab1 := rawConn(t, hub, "user-1")
+	tab2 := rawConn(t, hub, "user-1")
+	other := rawConn(t, hub, "user-2")
+
+	hub.SubscribeUser("user-1", "server-1")
+	hub.Broadcast("server-1", []byte("hola"))
+
+	assert.Equal(t, "hola", string(received(tab1)))
+	assert.Equal(t, "hola", string(received(tab2)), "un usuario con dos pestañas recibe en las dos")
+	assert.Nil(t, received(other))
+}
+
+func TestHub_UnsubscribeUser_StopsDelivery(t *testing.T) {
+	hub := runHub(t)
+	conn := rawConn(t, hub, "user-1")
+	hub.SubscribeUser("user-1", "server-1")
+	hub.SubscribeUser("user-1", "server-2")
+
+	hub.UnsubscribeUser("user-1", "server-1")
+	hub.Broadcast("server-1", []byte("de server-1"))
+	hub.Broadcast("server-2", []byte("de server-2"))
+
+	assert.Equal(t, "de server-2", string(received(conn)), "solo se desuscribe del servidor que se abandonó")
+	assert.Nil(t, received(conn))
+}
+
+func TestHub_SubscribeUser_WithoutConnections_IsANoOp(t *testing.T) {
+	hub := runHub(t)
+
+	assert.NotPanics(t, func() {
+		hub.SubscribeUser("nadie", "server-1")
+		hub.UnsubscribeUser("nadie", "server-1")
+	})
+	assert.False(t, hub.HasUser("nadie"))
+}
+
+func TestHub_HasUser_TracksRegisterAndUnregister(t *testing.T) {
+	hub := runHub(t)
+	conn := rawConn(t, hub, "user-1")
+	assert.True(t, hub.HasUser("user-1"))
+
+	hub.Unregister(conn)
+
+	assert.False(t, hub.HasUser("user-1"), "al cerrarse la conexión sale del índice por usuario")
+}
+
+// El guard contra el bug que tiraba el proceso: suscribir una conexión que
+// el hub ya cerró la metía en el conjunto con su send cerrado, y el
+// siguiente broadcast hacía un send sobre un channel cerrado (panic en la
+// goroutine de Run).
+func TestHub_SubscribeAfterTheHubClosedTheConnection_IsIgnored(t *testing.T) {
+	hub := runHub(t)
+	conn := rawConn(t, hub, "user-1")
+	hub.Unregister(conn)
+
+	hub.Subscribe("server-1", conn)
+	hub.Broadcast("server-1", []byte("hola"))
+
+	// Si Run hubiera entrado en panic, el proceso de test ya no existiría;
+	// esto además confirma que sigue atendiendo.
+	assert.False(t, hub.HasUser("user-1"))
 }

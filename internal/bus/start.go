@@ -8,17 +8,35 @@ import (
 	"github.com/Discordia-Grupo-16/pubsub"
 )
 
+// Hub es lo que Start necesita del hub de tiempo real de esta instancia.
+// *realtime.Hub lo implementa.
+type Hub interface {
+	Broadcaster
+	ConnectedUsers
+}
+
+// Projection es lo que Start necesita de la proyección de autorización.
+// *repository.ProjectionStore la implementa.
+type Projection interface {
+	AuthorizationProjection
+	MembershipReader
+}
+
 // Start conecta al broker con la configuración del entorno (SERVICE_NAME,
-// RABBITMQ_URL, ver README) y deja corriendo los dos consumers de chat: el
-// de chat.message.sent de esta instancia (cola por instancia, fan-out a out)
-// y el de los eventos de community que alimentan proj (cola compartida).
+// RABBITMQ_URL, ver README) y deja corriendo los tres consumers de chat:
+//   - chat.message.sent, cola por instancia: fan-out a las conexiones de hub.
+//   - Los eventos de community, cola compartida: alimentan proj y relevan
+//     cada cambio de membresía como chat.membership.changed.
+//   - chat.membership.changed, cola por instancia: actualiza las
+//     suscripciones de hub.
+//
 // Falla si el broker no está disponible: un servicio de tiempo real que
 // arranca sin bus no entrega nada, y conviene enterarse al arrancar y no con
 // el primer mensaje.
 //
 // Devuelve el cliente para que el caller lo cierre en el shutdown y para
 // armar el Publisher sobre él.
-func Start(ctx context.Context, out Broadcaster, proj AuthorizationProjection, logger *slog.Logger) (*pubsub.Client, error) {
+func Start(ctx context.Context, hub Hub, proj Projection, logger *slog.Logger) (*pubsub.Client, error) {
 	cfg, err := pubsub.LoadConfig()
 	if err != nil {
 		return nil, fmt.Errorf("load pubsub config: %w", err)
@@ -29,11 +47,15 @@ func Start(ctx context.Context, out Broadcaster, proj AuthorizationProjection, l
 		return nil, fmt.Errorf("connect to bus: %w", err)
 	}
 
-	if err := SubscribeMessageSent(ctx, client, out, logger); err != nil {
+	if err := SubscribeMessageSent(ctx, client, hub, logger); err != nil {
 		_ = client.Close()
 		return nil, err
 	}
 	if err := SubscribeCommunityProjection(ctx, client, CommunityProjectionQueue(cfg.ServiceName), proj, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+	if err := SubscribeMembershipChanged(ctx, client, hub, proj, logger); err != nil {
 		_ = client.Close()
 		return nil, err
 	}

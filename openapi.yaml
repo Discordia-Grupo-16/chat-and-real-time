@@ -181,10 +181,12 @@ components:
     MessageCreatedFrame:
       type: object
       description: >
-        Servidor → todos los clientes conectados y suscriptos al canal,
-        **incluido el emisor** (no hay eco local: el emisor lo recibe por el
-        mismo camino de bus que todos, ver ADR-0008). Es el frame que pinta
-        el mensaje en la lista de cada cliente. El payload coincide con
+        Servidor → todas las conexiones de los miembros del servidor del
+        canal, **incluido el emisor** (no hay eco local: el emisor lo recibe
+        por el mismo camino de bus que todos, ver ADR-0008). Las conexiones
+        se suscriben por servidor, sin ningún frame del cliente: el cliente
+        filtra por `channelId`. Es el frame que pinta el mensaje en la lista
+        de cada cliente. El payload coincide con
         `data` del evento `chat.message.sent`
         (`discordia-docs/arquitectura/eventos.md`).
       required:

@@ -82,15 +82,15 @@ func SubscribeCommunityProjection(ctx context.Context, bus pubsub.Bus, queue str
 		Queue:       pubsub.SharedQueue(queue),
 		BindingKeys: []string{EventChannelCreated, EventChannelDeleted, EventMemberJoined, EventMemberLeft},
 	}
-	if err := bus.Subscribe(ctx, spec, communityProjectionHandler(proj, logger)); err != nil {
+	if err := bus.Subscribe(ctx, spec, communityProjectionHandler(bus, proj, logger)); err != nil {
 		return fmt.Errorf("subscribe to community events: %w", err)
 	}
 	return nil
 }
 
-func communityProjectionHandler(proj AuthorizationProjection, logger *slog.Logger) pubsub.Handler {
+func communityProjectionHandler(bus pubsub.Bus, proj AuthorizationProjection, logger *slog.Logger) pubsub.Handler {
 	return func(ctx context.Context, event pubsub.Envelope) error {
-		applied, err := applyCommunityEvent(ctx, proj, event)
+		applied, err := applyCommunityEvent(ctx, bus, proj, event)
 		if err != nil {
 			return err
 		}
@@ -104,7 +104,7 @@ func communityProjectionHandler(proj AuthorizationProjection, logger *slog.Logge
 	}
 }
 
-func applyCommunityEvent(ctx context.Context, proj AuthorizationProjection, event pubsub.Envelope) (bool, error) {
+func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj AuthorizationProjection, event pubsub.Envelope) (bool, error) {
 	switch event.EventType {
 	case EventChannelCreated:
 		var data ChannelCreated
@@ -154,11 +154,25 @@ func applyCommunityEvent(ctx context.Context, proj AuthorizationProjection, even
 		if event.EventType == EventMemberLeft {
 			status = domain.MembershipLeft
 		}
-		return proj.ApplyMembership(ctx, domain.Membership{
+		applied, err := proj.ApplyMembership(ctx, domain.Membership{
 			ServerID: serverID,
 			UserID:   userID,
 			Status:   status,
 		}, event.OccurredAt)
+		if err != nil {
+			return false, err
+		}
+
+		// Relevo a todas las instancias, para que la que tiene al usuario
+		// conectado actualice sus suscripciones. Sale siempre, aunque el
+		// evento haya sido viejo (applied=false): si el publish falla,
+		// pubsub reintenta este handler, la proyección ya no aplica nada y
+		// el relevo sale en el reintento. Como quien lo recibe relee la
+		// proyección, un relevo de más no cambia nada.
+		if err := publishMembershipChanged(ctx, bus, event, serverID, userID); err != nil {
+			return applied, err
+		}
+		return applied, nil
 
 	default:
 		// No debería llegar nada más: la cola solo está bindeada a los
