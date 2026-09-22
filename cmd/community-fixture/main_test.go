@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,8 +56,12 @@ func TestCommittedFixture_EveryEventIsAppliedByTheProjection(t *testing.T) {
 
 	assert.Equal(t, len(events), proj.applied)
 	assert.Empty(t, memBus.DeadLettered())
+	// Además de los del fixture, el bus tiene los relevos
+	// chat.membership.changed que publica la proyección por cada member.*.
 	for _, event := range memBus.Published() {
-		assert.Equal(t, "community", event.Producer)
+		if strings.HasPrefix(event.EventType, "community.") {
+			assert.Equal(t, "community", event.Producer)
+		}
 	}
 }
 

@@ -43,7 +43,8 @@ func main() {
 
 	db := client.Database(cfg.MongoDB)
 	if err := repository.EnsureIndexes(ctx, db, repository.IndexSpecs{
-		repository.MessagesCollection: repository.MessagesIndexes(),
+		repository.MessagesCollection:    repository.MessagesIndexes(),
+		repository.MembershipsCollection: repository.MembershipsIndexes(),
 	}); err != nil {
 		logger.Error("mongo ensure indexes failed", "error", err)
 		os.Exit(1)
@@ -83,7 +84,9 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)
 	mux.HandleFunc("/readyz", transport.Readyz(repository.MongoChecker{Client: client}))
-	mux.HandleFunc("/ws", transport.WebSocket(hub, messageSend, logger, cfg.MaxMessageLength))
+	mux.HandleFunc("/ws", transport.WebSocket(hub,
+		transport.NewSubscriptionsOnConnect(projection, logger),
+		messageSend, logger, cfg.MaxMessageLength))
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,

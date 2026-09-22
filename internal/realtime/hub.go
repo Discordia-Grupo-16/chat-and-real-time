@@ -5,39 +5,59 @@ import (
 	"sync"
 )
 
-// Hub es el registro en memoria de conexiones WebSocket abiertas, indexado
-// por el canal al que están suscriptas. Todas las mutaciones del registro
-// corren en una sola goroutine (Run), así que los mapas no necesitan lock
-// propio — cada método exportado solo le manda un mensaje a esa goroutine
-// por un channel.
+// Hub es el registro en memoria de conexiones WebSocket abiertas. Todas las
+// mutaciones del registro corren en una sola goroutine (Run), así que los
+// mapas no necesitan lock propio — cada método exportado solo le manda un
+// mensaje a esa goroutine por un channel.
 //
-// Suscribir una conexión a un canal es un paso aparte de registrarla
-// (Register solo la trackea para heartbeat y shutdown). Hoy nada llama a
-// Subscribe: la proyección de autorización ya existe (SCRUM-137), pero el
-// protocolo todavía no define cómo pide un cliente suscribirse a un canal.
-// El registro ya queda listo para cuando lo defina.
+// Una conexión se suscribe a **servidores**, no a canales: la regla del CP1
+// es que ser miembro de un servidor habilita todos sus canales, así que un
+// MessageCreatedFrame le llega a todas las conexiones de los miembros del
+// servidor y el cliente filtra por channelId. Un canal creado después de
+// conectarse queda cubierto sin hacer nada. Las suscripciones se arman al
+// conectar (ConnectHandler) y se actualizan en vivo cuando cambia una
+// membresía (SubscribeUser / UnsubscribeUser, que dispara el relevo
+// chat.membership.changed del bus).
+//
+// En CP2, con permisos por canal, un miembro puede no ver todos los canales
+// del servidor: ahí el broadcast tiene que filtrar por canal o la
+// suscripción bajar a ese nivel.
 type Hub struct {
 	registerCh   chan *Conn
 	unregisterCh chan *Conn
 	subscribeCh  chan subscription
+	userSubCh    chan userSubscription
+	hasUserCh    chan hasUserQuery
 	broadcastCh  chan broadcastMsg
 	unicastCh    chan unicastMsg
 	shutdownCh   chan chan struct{}
 
 	wg sync.WaitGroup
 
-	conns    map[*Conn]struct{}
-	channels map[string]map[*Conn]struct{}
+	conns   map[*Conn]struct{}
+	servers map[string]map[*Conn]struct{}
+	users   map[string]map[*Conn]struct{}
 }
 
 type subscription struct {
-	channelID string
-	conn      *Conn
+	serverID string
+	conn     *Conn
+}
+
+type userSubscription struct {
+	userID    string
+	serverID  string
+	subscribe bool
+}
+
+type hasUserQuery struct {
+	userID string
+	resp   chan bool
 }
 
 type broadcastMsg struct {
-	channelID string
-	payload   []byte
+	serverID string
+	payload  []byte
 }
 
 type unicastMsg struct {
@@ -52,11 +72,14 @@ func NewHub() *Hub {
 		registerCh:   make(chan *Conn),
 		unregisterCh: make(chan *Conn),
 		subscribeCh:  make(chan subscription),
+		userSubCh:    make(chan userSubscription),
+		hasUserCh:    make(chan hasUserQuery),
 		broadcastCh:  make(chan broadcastMsg),
 		unicastCh:    make(chan unicastMsg),
 		shutdownCh:   make(chan chan struct{}),
 		conns:        make(map[*Conn]struct{}),
-		channels:     make(map[string]map[*Conn]struct{}),
+		servers:      make(map[string]map[*Conn]struct{}),
+		users:        make(map[string]map[*Conn]struct{}),
 	}
 }
 
@@ -72,18 +95,31 @@ func (h *Hub) Run(ctx context.Context) {
 			return
 		case c := <-h.registerCh:
 			h.conns[c] = struct{}{}
+			if c.userID != "" {
+				addTo(h.users, c.userID, c)
+			}
 		case c := <-h.unregisterCh:
 			h.closeConn(c)
 		case sub := <-h.subscribeCh:
-			set, ok := h.channels[sub.channelID]
-			if !ok {
-				set = make(map[*Conn]struct{})
-				h.channels[sub.channelID] = set
+			if sub.conn.closed {
+				// El hub ya la cerró (cliente lento o shutdown) y su send
+				// está cerrado: suscribirla haría que el próximo broadcast
+				// escriba en un channel cerrado y tire el proceso.
+				continue
 			}
-			set[sub.conn] = struct{}{}
-			sub.conn.channels[sub.channelID] = struct{}{}
+			h.subscribe(sub.serverID, sub.conn)
+		case sub := <-h.userSubCh:
+			for c := range h.users[sub.userID] {
+				if sub.subscribe {
+					h.subscribe(sub.serverID, c)
+				} else {
+					h.unsubscribe(sub.serverID, c)
+				}
+			}
+		case q := <-h.hasUserCh:
+			q.resp <- len(h.users[q.userID]) > 0
 		case msg := <-h.broadcastCh:
-			for c := range h.channels[msg.channelID] {
+			for c := range h.servers[msg.serverID] {
 				select {
 				case c.send <- msg.payload:
 				default:
@@ -116,24 +152,51 @@ func (h *Hub) Run(ctx context.Context) {
 	}
 }
 
-// closeConn saca a c del registro y de cada canal al que estaba
-// suscripta, y cierra su send channel para que writePump mande un cierre
-// ordenado. Es seguro llamarla más de una vez para la misma conexión (un
-// unregister que compite con un cierre iniciado por el hub terminan acá
-// los dos).
+func (h *Hub) subscribe(serverID string, c *Conn) {
+	addTo(h.servers, serverID, c)
+	c.servers[serverID] = struct{}{}
+}
+
+func (h *Hub) unsubscribe(serverID string, c *Conn) {
+	removeFrom(h.servers, serverID, c)
+	delete(c.servers, serverID)
+}
+
+// closeConn saca a c del registro, de cada servidor al que estaba
+// suscripta y del índice por usuario, y cierra su send channel para que
+// writePump mande un cierre ordenado. Es seguro llamarla más de una vez
+// para la misma conexión (un unregister que compite con un cierre iniciado
+// por el hub terminan acá los dos).
 func (h *Hub) closeConn(c *Conn) {
 	if _, ok := h.conns[c]; !ok {
 		return
 	}
 	delete(h.conns, c)
-	for id := range c.channels {
-		set := h.channels[id]
-		delete(set, c)
-		if len(set) == 0 {
-			delete(h.channels, id)
-		}
+	for id := range c.servers {
+		removeFrom(h.servers, id, c)
 	}
+	if c.userID != "" {
+		removeFrom(h.users, c.userID, c)
+	}
+	c.closed = true
 	close(c.send)
+}
+
+func addTo(index map[string]map[*Conn]struct{}, key string, c *Conn) {
+	set, ok := index[key]
+	if !ok {
+		set = make(map[*Conn]struct{})
+		index[key] = set
+	}
+	set[c] = struct{}{}
+}
+
+func removeFrom(index map[string]map[*Conn]struct{}, key string, c *Conn) {
+	set := index[key]
+	delete(set, c)
+	if len(set) == 0 {
+		delete(index, key)
+	}
 }
 
 // Register agrega una conexión recién aceptada al hub y la trackea en el
@@ -152,24 +215,45 @@ func (h *Hub) Unregister(c *Conn) {
 	h.unregisterCh <- c
 }
 
-// Subscribe agrega a c al conjunto de conexiones que reciben los
-// Broadcast de channelID.
-func (h *Hub) Subscribe(channelID string, c *Conn) {
-	h.subscribeCh <- subscription{channelID: channelID, conn: c}
+// Subscribe agrega a c al conjunto de conexiones que reciben los Broadcast
+// de serverID. Si el hub ya cerró c, no hace nada.
+func (h *Hub) Subscribe(serverID string, c *Conn) {
+	h.subscribeCh <- subscription{serverID: serverID, conn: c}
+}
+
+// SubscribeUser suscribe a serverID todas las conexiones abiertas de
+// userID en esta instancia (un usuario puede tener varias pestañas). Si no
+// tiene ninguna, no hace nada.
+func (h *Hub) SubscribeUser(userID, serverID string) {
+	h.userSubCh <- userSubscription{userID: userID, serverID: serverID, subscribe: true}
+}
+
+// UnsubscribeUser saca a todas las conexiones de userID de serverID.
+func (h *Hub) UnsubscribeUser(userID, serverID string) {
+	h.userSubCh <- userSubscription{userID: userID, serverID: serverID, subscribe: false}
+}
+
+// HasUser indica si userID tiene al menos una conexión abierta en esta
+// instancia. Es lo que usa el relevo de membresías para no consultar la
+// proyección por usuarios que están conectados a otra instancia.
+func (h *Hub) HasUser(userID string) bool {
+	resp := make(chan bool, 1)
+	h.hasUserCh <- hasUserQuery{userID: userID, resp: resp}
+	return <-resp
 }
 
 // Broadcast encola payload para entregarlo a cada conexión suscripta a
-// channelID en este momento. Una conexión cuyo buffer de salida ya está
+// serverID en este momento. Una conexión cuyo buffer de salida ya está
 // lleno se descarta en vez de dejar que trabe el broadcast.
-func (h *Hub) Broadcast(channelID string, payload []byte) {
-	h.broadcastCh <- broadcastMsg{channelID: channelID, payload: payload}
+func (h *Hub) Broadcast(serverID string, payload []byte) {
+	h.broadcastCh <- broadcastMsg{serverID: serverID, payload: payload}
 }
 
 // SendToConn encola payload para c en particular, no para todos los
-// suscriptos a un canal. Es lo que usa Conn para contestarle un ErrorFrame
-// al socket que mandó un MessageSendFrame inválido: pasa por Run igual que
-// Broadcast, así ninguna goroutine de lectura escribe c.send por su cuenta
-// y compite con el cierre que hace closeConn.
+// suscriptos a un servidor. Es lo que usa Conn para contestarle un
+// ErrorFrame o un ack al socket que mandó un MessageSendFrame: pasa por Run
+// igual que Broadcast, así ninguna goroutine de lectura escribe c.send por
+// su cuenta y compite con el cierre que hace closeConn.
 func (h *Hub) SendToConn(c *Conn, payload []byte) {
 	h.unicastCh <- unicastMsg{conn: c, payload: payload}
 }

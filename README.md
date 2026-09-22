@@ -66,7 +66,7 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
   réplica tiene clientes WebSocket distintos y necesita enterarse de *todos*
   los mensajes. Con una cola compartida el mensaje le llegaría a una sola
   instancia, sin error ni log. Reenvía cada evento como `MessageCreatedFrame`
-  a los clientes suscriptos al canal.
+  a las conexiones suscriptas al servidor del mensaje.
 - El emisor no recibe eco local: espera la vuelta del bus como todos.
 - **Proyección de autorización (CA3):** los eventos de `community`
   (`channel.created`, `channel.deleted`, `member.joined`, `member.left`)
@@ -78,6 +78,15 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
   DLQ (`chat.community-projection.dlq`); un error de Mongo se reintenta.
   `channel.updated` no se consume: nombre y tipo no cambian quién puede
   escribir.
+- **Suscripciones:** una conexión se suscribe a **servidores**, no a canales,
+  sin ningún frame del cliente. Al conectar, `chat` la suscribe a todos los
+  servidores de los que el usuario es miembro activo según la proyección.
+  Cuando se aplica un `member.joined` o `.left`, la instancia que lo aplicó
+  publica el relevo `chat.membership.changed`. Cada instancia lo consume de
+  su propia cola **por instancia**, y la que tiene al usuario conectado
+  relee la proyección y lo suscribe o desuscribe. `MessageCreatedFrame` va a
+  todos los miembros conectados del servidor y el cliente filtra por
+  `channelId`.
 
 `internal/realtime` valida cada `MessageSendFrame` antes de que llegue a
 ningún handler: CA2 (contenido vacío o solo espacios) y CA4 (más de

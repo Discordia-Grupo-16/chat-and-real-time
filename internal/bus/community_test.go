@@ -25,9 +25,11 @@ const (
 
 var occurredAt = time.Date(2026, 9, 21, 12, 0, 0, 0, time.UTC)
 
-// projectionRecorder es una bus.AuthorizationProjection que anota lo que le
-// llega. failures hace fallar las primeras N llamadas con un error
-// transitorio, para ejercitar los reintentos.
+// projectionRecorder es una bus.Projection que anota lo que le llega.
+// failures hace fallar las primeras N llamadas con un error transitorio,
+// para ejercitar los reintentos; stale hace que todo evento se informe como
+// viejo (applied=false). IsActiveMember contesta según la última membresía
+// anotada.
 type projectionRecorder struct {
 	mu          sync.Mutex
 	channels    []domain.Channel
@@ -35,6 +37,7 @@ type projectionRecorder struct {
 	memberships []domain.Membership
 	occurred    []time.Time
 	failures    int
+	stale       bool
 }
 
 var errMongoDown = errors.New("mongo down")
@@ -77,7 +80,18 @@ func (p *projectionRecorder) ApplyMembership(_ context.Context, m domain.Members
 	}
 	p.memberships = append(p.memberships, m)
 	p.occurred = append(p.occurred, at)
-	return true, nil
+	return !p.stale, nil
+}
+
+func (p *projectionRecorder) IsActiveMember(_ context.Context, serverID, userID string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := len(p.memberships) - 1; i >= 0; i-- {
+		if m := p.memberships[i]; m.ServerID == serverID && m.UserID == userID {
+			return m.Status == domain.MembershipActive, nil
+		}
+	}
+	return false, nil
 }
 
 func (p *projectionRecorder) calls() int {

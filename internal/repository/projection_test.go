@@ -199,3 +199,48 @@ func TestProjection_ConcurrentFirstEvents_NewestWins(t *testing.T) {
 		require.False(t, member, "iteración %d: el left es más nuevo y tiene que ganar sin importar quién insertó primero", i)
 	}
 }
+
+func TestProjection_ActiveServers_ReturnsOnlyActiveMembershipsOfTheUser(t *testing.T) {
+	store := projectionForTest(t)
+	userID := uuid.NewString()
+	joined, left, otherUsers := uuid.NewString(), uuid.NewString(), uuid.NewString()
+
+	for _, m := range []domain.Membership{
+		membership(joined, userID, domain.MembershipActive),
+		membership(left, userID, domain.MembershipActive),
+		membership(otherUsers, uuid.NewString(), domain.MembershipActive),
+	} {
+		_, err := store.ApplyMembership(context.Background(), m, t1)
+		require.NoError(t, err)
+	}
+	_, err := store.ApplyMembership(context.Background(), membership(left, userID, domain.MembershipLeft), t2)
+	require.NoError(t, err)
+
+	servers, err := store.ActiveServers(context.Background(), userID)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{joined}, servers)
+}
+
+func TestProjection_ActiveServers_UnknownUser_IsEmpty(t *testing.T) {
+	store := projectionForTest(t)
+
+	servers, err := store.ActiveServers(context.Background(), uuid.NewString())
+
+	require.NoError(t, err)
+	assert.Empty(t, servers)
+}
+
+func TestMembershipsIndexes_AreCreatedIdempotently(t *testing.T) {
+	client, cfg := connectForTest(t)
+	db := client.Database(fmt.Sprintf("%s_test_%d", cfg.MongoDB, time.Now().UnixNano()))
+	t.Cleanup(func() { _ = db.Drop(context.Background()) })
+	specs := repository.IndexSpecs{repository.MembershipsCollection: repository.MembershipsIndexes()}
+
+	require.NoError(t, repository.EnsureIndexes(context.Background(), db, specs))
+	require.NoError(t, repository.EnsureIndexes(context.Background(), db, specs))
+
+	created, err := db.Collection(repository.MembershipsCollection).Indexes().ListSpecifications(context.Background())
+	require.NoError(t, err)
+	assert.Len(t, created, 2, "_id más {userId, status}")
+}

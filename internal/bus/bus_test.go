@@ -52,14 +52,14 @@ type recorder struct {
 }
 
 type call struct {
-	channelID string
-	payload   []byte
+	serverID string
+	payload  []byte
 }
 
-func (r *recorder) Broadcast(channelID string, payload []byte) {
+func (r *recorder) Broadcast(serverID string, payload []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, call{channelID: channelID, payload: payload})
+	r.calls = append(r.calls, call{serverID: serverID, payload: payload})
 }
 
 func (r *recorder) snapshot() []call {
@@ -119,7 +119,7 @@ func TestConsumer_ForwardsMessageCreatedFrameToChannel(t *testing.T) {
 
 	calls := out.snapshot()
 	require.Len(t, calls, 1)
-	assert.Equal(t, channelID, calls[0].channelID)
+	assert.Equal(t, serverID, calls[0].serverID, "el broadcast va por servidor, no por canal")
 
 	var frame map[string]any
 	require.NoError(t, json.Unmarshal(calls[0].payload, &frame))
@@ -166,17 +166,25 @@ func TestConsumer_MalformedPayloadIsDeadLetteredNotBroadcast(t *testing.T) {
 	assert.Len(t, memBus.DeadLettered(), 1)
 }
 
-func TestConsumer_PayloadWithoutChannelIDIsDeadLettered(t *testing.T) {
-	memBus := pubsubtest.New()
-	out := &recorder{}
-	require.NoError(t, bus.SubscribeMessageSent(context.Background(), memBus, out, discardLogger))
+func TestConsumer_PayloadWithoutChannelOrServerIsDeadLettered(t *testing.T) {
+	cases := map[string]map[string]any{
+		"sin channelId": {"serverId": serverID, "content": "hola"},
+		"sin serverId":  {"channelId": channelID, "content": "hola"},
+	}
+	for name, data := range cases {
+		t.Run(name, func(t *testing.T) {
+			memBus := pubsubtest.New()
+			out := &recorder{}
+			require.NoError(t, bus.SubscribeMessageSent(context.Background(), memBus, out, discardLogger))
 
-	event, err := pubsub.NewEnvelope(bus.EventMessageSent, "chat", map[string]any{"content": "hola"})
-	require.NoError(t, err)
-	require.NoError(t, memBus.Publish(context.Background(), event))
+			event, err := pubsub.NewEnvelope(bus.EventMessageSent, "chat", data)
+			require.NoError(t, err)
+			require.NoError(t, memBus.Publish(context.Background(), event))
 
-	assert.Empty(t, out.snapshot())
-	assert.Len(t, memBus.DeadLettered(), 1)
+			assert.Empty(t, out.snapshot())
+			assert.Len(t, memBus.DeadLettered(), 1)
+		})
+	}
 }
 
 // TestFanOut_MessageReachesClientsOnEveryInstance es el criterio de éxito
@@ -190,8 +198,8 @@ func TestFanOut_MessageReachesClientsOnEveryInstance(t *testing.T) {
 	instanceA := newInstance(t, memBus)
 	instanceB := newInstance(t, memBus)
 
-	clientOnA := instanceA.connectSubscribed(t, channelID)
-	clientOnB := instanceB.connectSubscribed(t, channelID)
+	clientOnA := instanceA.connectSubscribed(t, serverID)
+	clientOnB := instanceB.connectSubscribed(t, serverID)
 
 	// Publica la instancia A, como si su cliente hubiera mandado el mensaje.
 	require.NoError(t, bus.NewPublisher(memBus).PublishMessageSent(context.Background(), sampleMessage(), testCorrelationID))
@@ -200,19 +208,19 @@ func TestFanOut_MessageReachesClientsOnEveryInstance(t *testing.T) {
 	assert.Equal(t, "hola", readFrame(t, clientOnB)["content"], "el cliente de la otra instancia también lo tiene que recibir")
 }
 
-func TestFanOut_OnlyClientsSubscribedToTheChannelReceive(t *testing.T) {
+func TestFanOut_OnlyClientsSubscribedToTheServerReceive(t *testing.T) {
 	memBus := pubsubtest.New()
 	instance := newInstance(t, memBus)
 
-	subscribed := instance.connectSubscribed(t, channelID)
-	other := instance.connectSubscribed(t, "otro-canal")
+	subscribed := instance.connectSubscribed(t, serverID)
+	other := instance.connectSubscribed(t, "otro-servidor")
 
 	require.NoError(t, bus.NewPublisher(memBus).PublishMessageSent(context.Background(), sampleMessage(), testCorrelationID))
 
 	assert.Equal(t, "hola", readFrame(t, subscribed)["content"])
 	_ = other.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 	_, _, err := other.ReadMessage()
-	assert.Error(t, err, "un cliente de otro canal no debería recibir nada")
+	assert.Error(t, err, "un cliente de otro servidor no debería recibir nada")
 }
 
 // instance simula una réplica de chat: su propio hub, su servidor WebSocket
@@ -238,7 +246,8 @@ func newInstance(t *testing.T, memBus pubsub.Bus) *instance {
 		if err != nil {
 			return
 		}
-		conn := realtime.NewConn(hub, ws)
+		// Como el gateway: la identidad llega en X-User-Id.
+		conn := realtime.NewConn(hub, ws, realtime.WithUserID(r.Header.Get("X-User-Id")))
 		conns <- conn
 		go conn.Serve()
 	}))
@@ -249,17 +258,34 @@ func newInstance(t *testing.T, memBus pubsub.Bus) *instance {
 	return &instance{hub: hub, wsURL: "ws" + strings.TrimPrefix(srv.URL, "http"), conns: conns}
 }
 
-func (i *instance) connectSubscribed(t *testing.T, channelID string) *websocket.Conn {
+func (i *instance) connectSubscribed(t *testing.T, serverID string) *websocket.Conn {
 	t.Helper()
 
-	client, resp, err := websocket.DefaultDialer.Dial(i.wsURL, nil)
+	client := i.dial(t, nil)
+	i.hub.Subscribe(serverID, <-i.conns)
+	return client
+}
+
+// connectAs abre un cliente como userID, sin suscribirlo a nada, y espera a
+// que el hub lo tenga registrado.
+func (i *instance) connectAs(t *testing.T, userID string) *websocket.Conn {
+	t.Helper()
+
+	client := i.dial(t, http.Header{"X-User-Id": []string{userID}})
+	<-i.conns
+	require.Eventually(t, func() bool { return i.hub.HasUser(userID) }, 2*time.Second, 10*time.Millisecond)
+	return client
+}
+
+func (i *instance) dial(t *testing.T, header http.Header) *websocket.Conn {
+	t.Helper()
+
+	client, resp, err := websocket.DefaultDialer.Dial(i.wsURL, header)
 	if resp != nil {
 		defer func() { _ = resp.Body.Close() }()
 	}
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
-
-	i.hub.Subscribe(channelID, <-i.conns)
 	return client
 }
 

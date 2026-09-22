@@ -60,12 +60,12 @@ func TestHub_BroadcastDeliversOnlyToSubscribers(t *testing.T) {
 
 	memberClient := dial(t, url)
 	memberConn := <-conns
-	hub.Subscribe("channel-1", memberConn)
+	hub.Subscribe("server-1", memberConn)
 
 	strangerClient := dial(t, url)
-	<-conns // registrado pero no suscripto a channel-1
+	<-conns // registrado pero no suscripto a server-1
 
-	hub.Broadcast("channel-1", []byte(`{"type":"message.created"}`))
+	hub.Broadcast("server-1", []byte(`{"type":"message.created"}`))
 
 	_ = memberClient.SetReadDeadline(time.Now().Add(2 * time.Second))
 	_, payload, err := memberClient.ReadMessage()
@@ -77,11 +77,11 @@ func TestHub_BroadcastDeliversOnlyToSubscribers(t *testing.T) {
 	assert.Error(t, err, "un cliente no suscripto no debería recibir el broadcast")
 }
 
-func TestHub_BroadcastToChannelWithNoSubscribers_DoesNotPanic(t *testing.T) {
+func TestHub_BroadcastToServerWithNoSubscribers_DoesNotPanic(t *testing.T) {
 	hub, _, _ := testHub(t)
 
 	assert.NotPanics(t, func() {
-		hub.Broadcast("canal-vacio", []byte("hola"))
+		hub.Broadcast("servidor-vacio", []byte("hola"))
 	})
 }
 
@@ -90,12 +90,12 @@ func TestHub_ClientClose_UnregistersWithoutBlockingFutureBroadcasts(t *testing.T
 
 	client := dial(t, url)
 	conn := <-conns
-	hub.Subscribe("channel-1", conn)
+	hub.Subscribe("server-1", conn)
 
 	require.NoError(t, client.Close())
 
 	assert.Eventually(t, func() bool {
-		hub.Broadcast("channel-1", []byte("x"))
+		hub.Broadcast("server-1", []byte("x"))
 		return true
 	}, time.Second, 10*time.Millisecond)
 }

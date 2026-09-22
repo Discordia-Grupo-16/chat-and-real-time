@@ -11,10 +11,10 @@ import (
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 )
 
-// Broadcaster empuja un payload a los clientes de esta instancia suscriptos
-// a un canal. *realtime.Hub lo implementa.
+// Broadcaster empuja un payload a las conexiones de esta instancia
+// suscriptas a un servidor. *realtime.Hub lo implementa.
 type Broadcaster interface {
-	Broadcast(channelID string, payload []byte)
+	Broadcast(serverID string, payload []byte)
 }
 
 // SubscribeMessageSent registra el consumer de chat.message.sent de esta
@@ -49,8 +49,8 @@ func messageSentHandler(out Broadcaster, logger *slog.Logger) pubsub.Handler {
 			// Un payload que no parsea no se arregla reintentando.
 			return pubsub.Permanent(err)
 		}
-		if msg.ChannelID == "" {
-			return pubsub.Permanent(fmt.Errorf("event %s has no channelId", event.EventID))
+		if msg.ChannelID == "" || msg.ServerID == "" {
+			return pubsub.Permanent(fmt.Errorf("event %s has no channelId or serverId", event.EventID))
 		}
 
 		frame, err := json.Marshal(realtime.MessageCreatedFrame{
@@ -67,7 +67,10 @@ func messageSentHandler(out Broadcaster, logger *slog.Logger) pubsub.Handler {
 			return pubsub.Permanent(fmt.Errorf("encode message.created frame: %w", err))
 		}
 
-		out.Broadcast(msg.ChannelID, frame)
+		// Las conexiones se suscriben por servidor (ver realtime.Hub): el
+		// frame le llega a todos los miembros conectados del servidor y
+		// cada cliente filtra por channelId.
+		out.Broadcast(msg.ServerID, frame)
 		logger.Debug("message fanned out",
 			"eventId", event.EventID,
 			"correlationId", event.CorrelationID,

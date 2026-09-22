@@ -29,6 +29,20 @@ type Replier interface {
 	Error(code, correlationID string)
 }
 
+// ConnectHandler arma las suscripciones iniciales de una conexión recién
+// abierta: en producción, a todos los servidores de los que userID es
+// miembro activo según la proyección (transport.SubscriptionsOnConnect).
+// Corre una vez, después de registrar la conexión y antes de leer frames.
+// Si devuelve error, la conexión se cierra con 1011.
+type ConnectHandler interface {
+	HandleConnect(ctx context.Context, subs Subscriber, userID string) error
+}
+
+// Subscriber suscribe a la conexión que se está abriendo.
+type Subscriber interface {
+	Subscribe(serverID string)
+}
+
 // noopMessageSendHandler es el default de NewConn cuando no se pasa
 // WithMessageSendHandler: la conexión valida y rechaza, pero un mensaje
 // válido no se contesta ni se propaga a nadie. Lo usan los tests del hub
