@@ -1,4 +1,4 @@
-.PHONY: test test-integration test-cover test-race lint docker-build compose-up compose-down fixture-community
+.PHONY: test test-integration test-cover test-race lint docker-build compose-up compose-down
 
 test:
 	go test ./...
@@ -36,10 +36,3 @@ compose-up:
 
 compose-down:
 	docker compose down
-
-# Contingencia de SCRUM-137 mientras community no publique sus eventos:
-# publica al bus el fixture de canales y membresías para que la proyección de
-# autorización tenga datos. Necesita RabbitMQ levantado (docker compose up -d
-# rabbitmq) y un chat corriendo para consumirlos.
-fixture-community:
-	SERVICE_NAME=community-fixture go run ./cmd/community-fixture -file fixtures/community-events.json

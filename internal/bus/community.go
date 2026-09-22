@@ -14,9 +14,10 @@ import (
 )
 
 // Eventos de community que alimentan la proyección local de autorización
-// (SCRUM-137). Los payloads son los del catálogo
-// (discordia-docs/arquitectura/eventos.md), que por ahora son la propuesta
-// de chat: community todavía no los publica.
+// (SCRUM-137). community los publica después de confirmar cada escritura,
+// con los payloads del catálogo (discordia-docs/arquitectura/eventos.md);
+// testdata/community-events.json tiene envelopes reales, capturados del
+// broker.
 //
 // community.channel.updated no se consume: el nombre y el tipo de un canal
 // no cambian quién puede escribir en él (regla del CP1), así que la cola no
@@ -48,7 +49,8 @@ type ChannelCreated struct {
 	Type      string `json:"type"`
 }
 
-// ChannelDeleted es el `data` de community.channel.deleted.
+// ChannelDeleted es el `data` de community.channel.deleted. community manda
+// también el serverId, que chat no necesita: el canal se busca por su id.
 type ChannelDeleted struct {
 	ChannelID string `json:"channelId"`
 }
