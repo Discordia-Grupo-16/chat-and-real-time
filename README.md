@@ -112,23 +112,37 @@ Si Mongo falla (leyendo la proyección o guardando), el emisor recibe
 después del ack, el mensaje queda guardado y el error se loguea con su
 `correlationId`; recuperarlo es SCRUM-46.
 
-### Fixture de community (contingencia de SCRUM-137)
+### Desarrollo con `community`
 
-`community` todavía no publica sus eventos. Mientras tanto, sin datos en la
-proyección todo envío se rechaza con `CHANNEL_NOT_FOUND`. Para desarrollar:
+Los canales y las membresías llegan a la proyección solo por los eventos de
+`community`; sin ellos todo envío se rechaza con `CHANNEL_NOT_FOUND`. En
+local, `chat` y `community` tienen que compartir el broker:
 
 ```bash
 docker compose up -d rabbitmq chat-mongo
-go run ./cmd/server          # en otra terminal
-make fixture-community       # publica fixtures/community-events.json al bus
+go run ./cmd/server          # declara la cola chat.community-projection
 ```
 
-El fixture arma un servidor con `#general` (`5d3c2b1a-0000-4000-8000-000000000011`)
-y `#voz-general`, y dos miembros (`…000000000101` y `…000000000102`, para
-usar como `X-User-Id`). Los eventos salen al broker real con producer
-`community` y entran por el mismo consumer que los verdaderos. Para sumar
-usuarios o canales, se edita el JSON. Cuando `community` publique, el
-fixture y `cmd/community-fixture` se borran.
+`community` se levanta según su README, sin su `rabbitmq` (también publica
+el 5672) y con `RABBITMQ_URL=amqp://guest:guest@localhost:5672/`. Después se
+crea un servidor:
+
+```bash
+curl -X POST localhost:8000/servers/ -F name=demo \
+  -H "X-User-Id: <uuid del usuario>" -H "X-Correlation-Id: <uuid v4>"
+```
+
+La respuesta trae el id de `#general` (`channels[0].id`): con ese
+`X-User-Id` ya se puede conectar a `/ws` y escribir en el canal. Dos cosas
+que muerden:
+
+- **`chat` tiene que haber arrancado antes** contra ese broker, al menos
+  una vez: si la cola todavía no existe, el exchange descarta el evento y
+  no hay forma de recuperarlo. Como la cola es durable, reiniciar `chat`
+  después no pierde nada.
+- **Hay que mandar `X-Correlation-Id`**, como hace el gateway. Sin ese
+  header `community` publica `correlationId: ""`, `pubsub` rechaza el
+  envelope y el evento termina en `chat.community-projection.dlq`.
 
 ## Docker
 

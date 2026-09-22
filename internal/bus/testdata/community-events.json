@@ -1,0 +1,128 @@
+[
+  {
+    "eventId": "5b547005-9f31-4cbf-8260-54b3d253304f",
+    "eventType": "community.server.created",
+    "eventVersion": 1,
+    "occurredAt": "2026-09-22T04:26:28.029176Z",
+    "correlationId": "63fd67b4-0185-4d81-b54f-21029ab40ade",
+    "causationId": "",
+    "producer": "community",
+    "data": {
+      "serverId": "771293de-63de-42c3-afd1-35451f933e26",
+      "name": "contrato",
+      "ownerId": "0f0f0f0f-0000-4000-8000-00000000000a"
+    }
+  },
+  {
+    "eventId": "6937bc65-7e81-45a7-902c-339a31d32ab9",
+    "eventType": "community.member.joined",
+    "eventVersion": 1,
+    "occurredAt": "2026-09-22T04:26:28.049675Z",
+    "correlationId": "63fd67b4-0185-4d81-b54f-21029ab40ade",
+    "causationId": "",
+    "producer": "community",
+    "data": {
+      "serverId": "771293de-63de-42c3-afd1-35451f933e26",
+      "userId": "0f0f0f0f-0000-4000-8000-00000000000a"
+    }
+  },
+  {
+    "eventId": "9a58dac2-1faa-48dc-a15c-737681f5138f",
+    "eventType": "community.channel.created",
+    "eventVersion": 1,
+    "occurredAt": "2026-09-22T04:26:28.078140Z",
+    "correlationId": "63fd67b4-0185-4d81-b54f-21029ab40ade",
+    "causationId": "",
+    "producer": "community",
+    "data": {
+      "channelId": "7ce836ac-37dc-4530-9de0-7e2754def03c",
+      "serverId": "771293de-63de-42c3-afd1-35451f933e26",
+      "name": "general",
+      "type": "text"
+    }
+  },
+  {
+    "eventId": "ff723363-2dc0-4ff0-a7a9-b2ff4feac28f",
+    "eventType": "community.channel.created",
+    "eventVersion": 1,
+    "occurredAt": "2026-09-22T04:26:28.107504Z",
+    "correlationId": "63fd67b4-0185-4d81-b54f-21029ab40ade",
+    "causationId": "",
+    "producer": "community",
+    "data": {
+      "channelId": "d299d105-3877-4ca8-b45d-bdb255c18adb",
+      "serverId": "771293de-63de-42c3-afd1-35451f933e26",
+      "name": "voz-general",
+      "type": "voice"
+    }
+  },
+  {
+    "eventId": "2a867006-9336-4104-b564-162b4fc661e5",
+    "eventType": "community.member.joined",
+    "eventVersion": 1,
+    "occurredAt": "2026-09-22T04:26:28.993154Z",
+    "correlationId": "f287ae58-2436-4e84-9150-6f1a081fc405",
+    "causationId": "",
+    "producer": "community",
+    "data": {
+      "serverId": "771293de-63de-42c3-afd1-35451f933e26",
+      "userId": "0f0f0f0f-0000-4000-8000-00000000000b"
+    }
+  },
+  {
+    "eventId": "5dde2ddd-ae4b-4ad7-a2f9-94bb53c0cc41",
+    "eventType": "community.channel.created",
+    "eventVersion": 1,
+    "occurredAt": "2026-09-22T04:26:29.407735Z",
+    "correlationId": "15ad3efc-11c0-4f3c-bed6-35a2597636c0",
+    "causationId": "",
+    "producer": "community",
+    "data": {
+      "channelId": "3a07e052-a0e7-47c1-a8d7-fadc47b430ce",
+      "serverId": "771293de-63de-42c3-afd1-35451f933e26",
+      "name": "anuncios",
+      "type": "text"
+    }
+  },
+  {
+    "eventId": "a8b36add-1f66-4630-bff1-439ef5b450a1",
+    "eventType": "community.channel.updated",
+    "eventVersion": 1,
+    "occurredAt": "2026-09-22T04:26:29.733636Z",
+    "correlationId": "1165e771-37e0-4ec0-944f-4a2e1718608a",
+    "causationId": "",
+    "producer": "community",
+    "data": {
+      "channelId": "3a07e052-a0e7-47c1-a8d7-fadc47b430ce",
+      "serverId": "771293de-63de-42c3-afd1-35451f933e26",
+      "name": "novedades",
+      "type": "text"
+    }
+  },
+  {
+    "eventId": "b577f4e5-7709-4268-a886-bf3e7689051a",
+    "eventType": "community.channel.deleted",
+    "eventVersion": 1,
+    "occurredAt": "2026-09-22T04:26:30.481032Z",
+    "correlationId": "ca932d9d-7917-45e9-9d82-029720fe6780",
+    "causationId": "",
+    "producer": "community",
+    "data": {
+      "channelId": "3a07e052-a0e7-47c1-a8d7-fadc47b430ce",
+      "serverId": "771293de-63de-42c3-afd1-35451f933e26"
+    }
+  },
+  {
+    "eventId": "f637ac13-05cf-419b-aef9-f4c3e3c2d764",
+    "eventType": "community.member.left",
+    "eventVersion": 1,
+    "occurredAt": "2026-09-22T04:26:31.335396Z",
+    "correlationId": "d129cf55-f707-4306-ba53-2acf455bd7dc",
+    "causationId": "",
+    "producer": "community",
+    "data": {
+      "serverId": "771293de-63de-42c3-afd1-35451f933e26",
+      "userId": "0f0f0f0f-0000-4000-8000-00000000000b"
+    }
+  }
+]
