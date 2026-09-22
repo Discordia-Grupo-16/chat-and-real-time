@@ -12,10 +12,10 @@ import (
 // por un channel.
 //
 // Suscribir una conexión a un canal es un paso aparte de registrarla
-// (Register solo la trackea para heartbeat y shutdown): hoy nada llama a
-// Subscribe todavía, porque saber a qué canales puede entrar una conexión
-// necesita la proyección de autorización que construye SCRUM-137. El
-// registro ya queda listo para esa conexión.
+// (Register solo la trackea para heartbeat y shutdown). Hoy nada llama a
+// Subscribe: la proyección de autorización ya existe (SCRUM-137), pero el
+// protocolo todavía no define cómo pide un cliente suscribirse a un canal.
+// El registro ya queda listo para cuando lo defina.
 type Hub struct {
 	registerCh   chan *Conn
 	unregisterCh chan *Conn

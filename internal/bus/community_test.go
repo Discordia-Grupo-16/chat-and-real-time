@@ -1,0 +1,223 @@
+package bus_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/Discordia-Grupo-16/pubsub"
+	"github.com/Discordia-Grupo-16/pubsub/pubsubtest"
+
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+)
+
+const (
+	testProjectionQueue = "chat.community-projection"
+	userID              = "7e0c4b1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b"
+)
+
+var occurredAt = time.Date(2026, 9, 21, 12, 0, 0, 0, time.UTC)
+
+// projectionRecorder es una bus.AuthorizationProjection que anota lo que le
+// llega. failures hace fallar las primeras N llamadas con un error
+// transitorio, para ejercitar los reintentos.
+type projectionRecorder struct {
+	mu          sync.Mutex
+	channels    []domain.Channel
+	deleted     []string
+	memberships []domain.Membership
+	occurred    []time.Time
+	failures    int
+}
+
+var errMongoDown = errors.New("mongo down")
+
+func (p *projectionRecorder) fail() bool {
+	if p.failures > 0 {
+		p.failures--
+		return true
+	}
+	return false
+}
+
+func (p *projectionRecorder) ApplyChannelCreated(_ context.Context, ch domain.Channel, at time.Time) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fail() {
+		return false, errMongoDown
+	}
+	p.channels = append(p.channels, ch)
+	p.occurred = append(p.occurred, at)
+	return true, nil
+}
+
+func (p *projectionRecorder) ApplyChannelDeleted(_ context.Context, channelID string, at time.Time) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fail() {
+		return false, errMongoDown
+	}
+	p.deleted = append(p.deleted, channelID)
+	p.occurred = append(p.occurred, at)
+	return true, nil
+}
+
+func (p *projectionRecorder) ApplyMembership(_ context.Context, m domain.Membership, at time.Time) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fail() {
+		return false, errMongoDown
+	}
+	p.memberships = append(p.memberships, m)
+	p.occurred = append(p.occurred, at)
+	return true, nil
+}
+
+func (p *projectionRecorder) calls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.channels) + len(p.deleted) + len(p.memberships)
+}
+
+func communityEvent(t *testing.T, eventType string, data any) pubsub.Envelope {
+	t.Helper()
+	event, err := pubsub.NewEnvelope(eventType, "community", data, pubsub.WithOccurredAt(occurredAt))
+	require.NoError(t, err)
+	return event
+}
+
+func subscribedProjection(t *testing.T, memBus *pubsubtest.Bus) *projectionRecorder {
+	t.Helper()
+	proj := &projectionRecorder{}
+	require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, proj, discardLogger))
+	return proj
+}
+
+func TestCommunityProjectionQueue_IsNamedAfterTheService(t *testing.T) {
+	assert.Equal(t, "chat.community-projection", bus.CommunityProjectionQueue("chat"))
+}
+
+func TestCommunityProjection_ChannelCreated_AppliesChannelWithOccurredAt(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := subscribedProjection(t, memBus)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventChannelCreated, bus.ChannelCreated{
+		ChannelID: channelID, ServerID: serverID, Name: "general", Type: "text",
+	})))
+
+	require.Len(t, proj.channels, 1)
+	assert.Equal(t, domain.Channel{ID: channelID, ServerID: serverID, Name: "general", Type: "text"}, proj.channels[0])
+	assert.True(t, occurredAt.Equal(proj.occurred[0]), "lo que ordena la proyección es el occurredAt del evento, no cuándo llegó")
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+func TestCommunityProjection_ChannelDeleted_AppliesDeletion(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := subscribedProjection(t, memBus)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventChannelDeleted, bus.ChannelDeleted{ChannelID: channelID})))
+
+	assert.Equal(t, []string{channelID}, proj.deleted)
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+func TestCommunityProjection_MemberJoinedAndLeft_MapToMembershipStatus(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := subscribedProjection(t, memBus)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID, UserID: userID})))
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberLeft, bus.MemberChanged{ServerID: serverID, UserID: userID})))
+
+	assert.Equal(t, []domain.Membership{
+		{ServerID: serverID, UserID: userID, Status: domain.MembershipActive},
+		{ServerID: serverID, UserID: userID, Status: domain.MembershipLeft},
+	}, proj.memberships)
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+func TestCommunityProjection_UppercaseUUIDs_AreCanonicalized(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := subscribedProjection(t, memBus)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberJoined, bus.MemberChanged{
+		ServerID: strings.ToUpper(serverID), UserID: strings.ToUpper(userID),
+	})))
+
+	require.Len(t, proj.memberships, 1)
+	assert.Equal(t, serverID, proj.memberships[0].ServerID, "el _id de la membresía se arma con el id canónico, igual que la búsqueda")
+	assert.Equal(t, userID, proj.memberships[0].UserID)
+}
+
+func TestCommunityProjection_InvalidPayload_GoesToDeadLetterWithoutRetries(t *testing.T) {
+	cases := map[string]pubsub.Envelope{
+		"channelId que no es uuid":  communityEvent(t, bus.EventChannelCreated, bus.ChannelCreated{ChannelID: "general", ServerID: serverID}),
+		"serverId faltante":         communityEvent(t, bus.EventChannelCreated, bus.ChannelCreated{ChannelID: channelID}),
+		"userId faltante":           communityEvent(t, bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID}),
+		"deleted sin channelId":     communityEvent(t, bus.EventChannelDeleted, bus.ChannelDeleted{}),
+		"serverId que no es string": communityEvent(t, bus.EventMemberLeft, map[string]any{"serverId": 123, "userId": userID}),
+	}
+	for name, event := range cases {
+		t.Run(name, func(t *testing.T) {
+			memBus := pubsubtest.New()
+			memBus.MaxRetries = 3
+			proj := subscribedProjection(t, memBus)
+
+			require.NoError(t, memBus.Publish(context.Background(), event))
+
+			assert.Zero(t, proj.calls(), "un payload inválido no llega a la proyección")
+			assert.Len(t, memBus.DeadLettered(), 1, "reintentarlo no lo arregla: va directo a la DLQ")
+		})
+	}
+}
+
+func TestCommunityProjection_TransientProjectionError_IsRetried(t *testing.T) {
+	memBus := pubsubtest.New()
+	memBus.MaxRetries = 2
+	proj := subscribedProjection(t, memBus)
+	proj.failures = 1
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID, UserID: userID})))
+
+	assert.Len(t, proj.memberships, 1)
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+func TestCommunityProjection_ChannelUpdated_IsNotConsumed(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := subscribedProjection(t, memBus)
+
+	event, err := pubsub.NewEnvelope("community.channel.updated", "community", map[string]string{"channelId": channelID, "name": "renombrado"})
+	require.NoError(t, err)
+	require.NoError(t, memBus.Publish(context.Background(), event))
+
+	assert.Zero(t, proj.calls())
+	assert.Empty(t, memBus.DeadLettered(), "no es un error: la cola ni siquiera está bindeada a ese evento")
+}
+
+func TestCommunityProjection_SharedQueue_EachEventIsAppliedByOneInstance(t *testing.T) {
+	memBus := pubsubtest.New()
+	instanceA := subscribedProjection(t, memBus)
+	instanceB := subscribedProjection(t, memBus)
+
+	for i := 0; i < 4; i++ {
+		require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID, UserID: userID})))
+	}
+
+	assert.Equal(t, 4, instanceA.calls()+instanceB.calls(), "cola compartida: cada evento lo aplica una sola instancia")
+	assert.Equal(t, 2, instanceA.calls())
+	assert.Equal(t, 2, instanceB.calls())
+}
+
+func TestSubscribeCommunityProjection_SubscribeFailureIsReturned(t *testing.T) {
+	err := bus.SubscribeCommunityProjection(context.Background(), failingBus{}, testProjectionQueue, &projectionRecorder{}, discardLogger)
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errBrokerDown)
+}

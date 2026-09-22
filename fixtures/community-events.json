@@ -1,0 +1,34 @@
+[
+  {
+    "eventType": "community.channel.created",
+    "data": {
+      "channelId": "5d3c2b1a-0000-4000-8000-000000000011",
+      "serverId": "5d3c2b1a-0000-4000-8000-000000000001",
+      "name": "general",
+      "type": "text"
+    }
+  },
+  {
+    "eventType": "community.channel.created",
+    "data": {
+      "channelId": "5d3c2b1a-0000-4000-8000-000000000012",
+      "serverId": "5d3c2b1a-0000-4000-8000-000000000001",
+      "name": "voz-general",
+      "type": "voice"
+    }
+  },
+  {
+    "eventType": "community.member.joined",
+    "data": {
+      "serverId": "5d3c2b1a-0000-4000-8000-000000000001",
+      "userId": "5d3c2b1a-0000-4000-8000-000000000101"
+    }
+  },
+  {
+    "eventType": "community.member.joined",
+    "data": {
+      "serverId": "5d3c2b1a-0000-4000-8000-000000000001",
+      "userId": "5d3c2b1a-0000-4000-8000-000000000102"
+    }
+  }
+]

@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -9,6 +10,16 @@ import (
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 )
+
+// Authorization es lo que MessageSendHandler necesita de la proyección
+// local de autorización (SCRUM-137). *repository.ProjectionStore la
+// implementa.
+type Authorization interface {
+	// Channel devuelve domain.ErrChannelNotFound si el canal no existe o
+	// está borrado.
+	Channel(ctx context.Context, channelID string) (domain.Channel, error)
+	IsActiveMember(ctx context.Context, serverID, userID string) (bool, error)
+}
 
 // MessageStore es lo que MessageSendHandler necesita de la persistencia.
 // *repository.MessageStore lo implementa.
@@ -22,41 +33,47 @@ type MessagePublisher interface {
 	PublishMessageSent(ctx context.Context, msg bus.MessageSent, correlationID string) error
 }
 
-// MessageSendHandler es el realtime.MessageSendHandler de producción
-// (SCRUM-135). Para cada MessageSendFrame ya validado: persiste, ackea al
-// emisor y publica chat.message.sent, en ese orden
+// MessageSendHandler es el realtime.MessageSendHandler de producción. Para
+// cada MessageSendFrame que ya pasó CA2/CA4: autoriza (CA3, SCRUM-137),
+// persiste, ackea al emisor y publica chat.message.sent, en ese orden
 // (protocolo-tiempo-real.md, "Ciclo de vida de un MessageSendFrame").
 //
-// No lleva timeout propio: el insert en Mongo está acotado por el CSOT del
-// cliente (MONGO_OPERATION_TIMEOUT) y el publish por el PublishTimeout del
-// cliente de pubsub.
+// No lleva timeout propio: las lecturas y el insert en Mongo están acotados
+// por el CSOT del cliente (MONGO_OPERATION_TIMEOUT) y el publish por el
+// PublishTimeout del cliente de pubsub.
 type MessageSendHandler struct {
+	auth      Authorization
 	store     MessageStore
 	publisher MessagePublisher
 	logger    *slog.Logger
 }
 
-// NewMessageSendHandler arma el handler sobre store y publisher.
-func NewMessageSendHandler(store MessageStore, publisher MessagePublisher, logger *slog.Logger) *MessageSendHandler {
-	return &MessageSendHandler{store: store, publisher: publisher, logger: logger}
+// NewMessageSendHandler arma el handler.
+func NewMessageSendHandler(auth Authorization, store MessageStore, publisher MessagePublisher, logger *slog.Logger) *MessageSendHandler {
+	return &MessageSendHandler{auth: auth, store: store, publisher: publisher, logger: logger}
 }
 
 // HandleMessageSend implementa realtime.MessageSendHandler.
 func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realtime.Replier, userID string, frame realtime.MessageSendFrame, correlationID string) {
+	log := h.logger.With(
+		"correlationId", correlationID,
+		"channelId", frame.ChannelID,
+		"clientMessageId", frame.ClientMessageID,
+	)
+
+	channel, code := h.authorize(ctx, log, frame.ChannelID, userID)
+	if code != "" {
+		reply.Error(code, correlationID)
+		return
+	}
+
 	msg := domain.NewMessage(domain.Message{
-		ChannelID: frame.ChannelID,
-		// ServerID queda vacío hasta SCRUM-137: el frame solo trae
-		// channelId, y el serverId sale de la proyección local de canales.
+		ChannelID:       frame.ChannelID,
+		ServerID:        channel.ServerID,
 		AuthorID:        userID,
 		Content:         frame.Content,
 		ClientMessageID: frame.ClientMessageID,
 	}, time.Now())
-
-	log := h.logger.With(
-		"correlationId", correlationID,
-		"channelId", msg.ChannelID,
-		"clientMessageId", msg.ClientMessageID,
-	)
 
 	// Se persiste ANTES de publicar: si Mongo falla, el mensaje se rechaza
 	// y no sale nada al bus (PLAN-SPRINT-1 §3.4).
@@ -92,6 +109,31 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 	}
 
 	log.Info("message sent", "messageId", stored.ID)
+}
+
+// authorize aplica CA3 contra la proyección local. Regla del CP1: ser
+// miembro activo del servidor dueño del canal habilita a escribir en todos
+// sus canales; roles y permisos por canal son CP2. Devuelve el código de
+// ErrorFrame a contestar, o vacío si el usuario puede escribir.
+func (h *MessageSendHandler) authorize(ctx context.Context, log *slog.Logger, channelID, userID string) (domain.Channel, string) {
+	channel, err := h.auth.Channel(ctx, channelID)
+	if errors.Is(err, domain.ErrChannelNotFound) {
+		return domain.Channel{}, realtime.ErrorCodeChannelNotFound
+	}
+	if err != nil {
+		log.Error("read channel projection failed", "error", err)
+		return domain.Channel{}, realtime.ErrorCodeInternal
+	}
+
+	member, err := h.auth.IsActiveMember(ctx, channel.ServerID, userID)
+	if err != nil {
+		log.Error("read membership projection failed", "serverId", channel.ServerID, "error", err)
+		return domain.Channel{}, realtime.ErrorCodeInternal
+	}
+	if !member {
+		return domain.Channel{}, realtime.ErrorCodeForbidden
+	}
+	return channel, ""
 }
 
 func messageSentEvent(m domain.Message) bus.MessageSent {

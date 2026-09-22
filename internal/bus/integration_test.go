@@ -86,8 +86,11 @@ func deleteTestTopology(url string, cfg pubsub.Config) {
 	if err != nil {
 		return
 	}
-	_, _ = ch.QueueDelete(sharedTestQueue, false, false, false)
-	_, _ = ch.QueueDelete(sharedTestQueue+".dlq", false, false, false)
+	projectionQueue := bus.CommunityProjectionQueue(cfg.ServiceName)
+	for _, queue := range []string{sharedTestQueue, projectionQueue} {
+		_, _ = ch.QueueDelete(queue, false, false, false)
+		_, _ = ch.QueueDelete(queue+".dlq", false, false, false)
+	}
 	_ = ch.ExchangeDelete(cfg.Exchange, false, false)
 	_ = ch.ExchangeDelete(cfg.DeadLetterExchange, false, false)
 }
@@ -155,7 +158,8 @@ func TestIntegration_SharedQueueWouldStarveOneInstance(t *testing.T) {
 }
 
 // TestIntegration_StartConnectsAndSubscribes cubre el camino feliz de Start:
-// con el entorno bien configurado deja un cliente conectado y consumiendo.
+// con el entorno bien configurado deja un cliente conectado y consumiendo
+// por los dos consumers, el de chat.message.sent y el de la proyección.
 func TestIntegration_StartConnectsAndSubscribes(t *testing.T) {
 	cfg := integrationConfig(t)
 	t.Setenv("SERVICE_NAME", "chat-itest")
@@ -166,7 +170,8 @@ func TestIntegration_StartConnectsAndSubscribes(t *testing.T) {
 	// El bus en memoria de newInstance queda sin uso: el consumer de este
 	// test es el que arma bus.Start contra el broker real.
 	instance := newInstance(t, pubsubtest.New())
-	client, err := bus.Start(context.Background(), instance.hub, discardLogger)
+	proj := &projectionRecorder{}
+	client, err := bus.Start(context.Background(), instance.hub, proj, discardLogger)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 
@@ -174,4 +179,11 @@ func TestIntegration_StartConnectsAndSubscribes(t *testing.T) {
 	require.NoError(t, bus.NewPublisher(client).PublishMessageSent(context.Background(), sampleMessage(), testCorrelationID))
 
 	assert.Equal(t, "hola", readFrame(t, ws)["content"])
+
+	joined, err := pubsub.NewEnvelope(bus.EventMemberJoined, "community", bus.MemberChanged{ServerID: serverID, UserID: userID})
+	require.NoError(t, err)
+	require.NoError(t, client.Publish(context.Background(), joined))
+
+	require.Eventually(t, func() bool { return proj.calls() == 1 }, 2*time.Second, 10*time.Millisecond,
+		"el member.joined publicado en el broker real tiene que llegar a la proyección")
 }

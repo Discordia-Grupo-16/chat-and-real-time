@@ -32,8 +32,12 @@ func errorMessage(code string, details *ErrorDetails) string {
 		return "el mensaje no puede estar vacío"
 	case ErrorCodeMessageTooLong:
 		return fmt.Sprintf("el mensaje supera el límite de %d caracteres", details.MaxLength)
+	case ErrorCodeChannelNotFound:
+		return "el canal no existe"
+	case ErrorCodeForbidden:
+		return "no sos miembro del servidor de este canal"
 	case ErrorCodeInternal:
-		return "no se pudo guardar el mensaje, reintentá"
+		return "no se pudo procesar el mensaje, reintentá"
 	default:
 		return code
 	}

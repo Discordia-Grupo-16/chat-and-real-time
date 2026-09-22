@@ -24,12 +24,11 @@ var upgrader = websocket.Upgrader{
 //
 // maxMessageLength es CA4 (config.MaxMessageLength); cada MessageSendFrame
 // se valida contra CA2 (vacío) y CA4 antes de llegar a handler (SCRUM-136).
-// En producción handler es un *MessageSendHandler, que persiste, ackea y
-// publica (SCRUM-135).
+// En producción handler es un *MessageSendHandler, que autoriza contra la
+// proyección (SCRUM-137), persiste, ackea y publica (SCRUM-135).
 //
-// Todavía no suscribe la conexión a ningún canal: qué canales puede recibir
-// un usuario depende de la proyección de autorización de SCRUM-137, que
-// todavía no existe.
+// Todavía no suscribe la conexión a ningún canal: el protocolo no define
+// cómo pide un cliente suscribirse (ver Hub).
 func WebSocket(hub *realtime.Hub, handler realtime.MessageSendHandler, logger *slog.Logger, maxMessageLength int) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		userID := r.Header.Get("X-User-Id")
