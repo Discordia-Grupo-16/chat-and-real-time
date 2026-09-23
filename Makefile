@@ -1,4 +1,5 @@
-.PHONY: test test-integration test-cover test-race lint docker-build compose-up compose-down
+.PHONY: test test-integration test-cover test-race lint docker-build compose-up compose-down \
+	build cover tidy vuln sast fmt-check
 
 test:
 	go test ./...
@@ -36,3 +37,51 @@ compose-up:
 
 compose-down:
 	docker compose down
+
+# --- Targets required by the shared CI workflow (discordia-ci/go-service.yml) ---
+
+# Security tooling is pinned: an analyser that updates itself turns an unrelated
+# push red, and CI must run exactly what a developer can run locally.
+GOSEC_VERSION       := v2.21.4
+GOVULNCHECK_VERSION := v1.1.4
+
+# The assignment requires at least 70% coverage on backend services.
+# CI overrides it with `make cover COVER_MIN=<n>`.
+COVER_MIN ?= 70
+# The race detector needs CGO + a gcc matching the Go toolchain, which breaks on
+# some Windows hosts (see test-cover). CI runs on Linux; turn it off locally
+# with `make cover RACE=`.
+RACE ?= -race
+
+# The contract's formatting check. The owner's golangci-lint config does not
+# enable gofmt, so `lint` alone lets unformatted files through.
+fmt-check:
+	@unformatted=$$(gofmt -l . | grep -v '^$$' || true); \
+		if [ -n "$$unformatted" ]; then echo "not gofmt'd:"; echo "$$unformatted"; exit 1; fi
+
+build:
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/discordia-chat ./cmd/server
+
+# -p 1 serialises the package test binaries: with -coverpkg and packages running
+# in parallel the merged profile comes out incomplete and the total swings
+# between runs on identical code. Coverage is measured over internal/ only:
+# cmd/server is wiring with os.Exit and no logic worth gating.
+# -count=1 bypasses the test result cache: its key includes the env vars a test
+# reads but not whether Mongo is up, so a cached run full of skips could be
+# replayed on a run that does have Mongo.
+cover:
+	go test -p 1 -count=1 $(RACE) -coverpkg=./internal/... -coverprofile=coverage.out ./...
+	@total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/,"",$$3); print $$3}'); \
+		echo "total coverage: $$total% (minimum $(COVER_MIN)%)"; \
+		awk -v got="$$total" -v min="$(COVER_MIN)" 'BEGIN { exit (got+0 >= min+0) ? 0 : 1 }' || \
+		(echo "coverage below the required minimum" && exit 1)
+
+tidy:
+	go mod tidy
+
+vuln:
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+
+sast:
+	go run github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) \
+		-exclude-dir=.github -severity medium ./...
