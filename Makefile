@@ -43,7 +43,7 @@ compose-down:
 
 # Security tooling is pinned: an analyser that updates itself turns an unrelated
 # push red, and CI must run exactly what a developer can run locally.
-GOSEC_VERSION       := v2.21.4
+GOSEC_VERSION       := v2.22.4
 GOVULNCHECK_VERSION := v1.1.4
 
 # The assignment requires at least 70% coverage on backend services.
