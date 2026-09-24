@@ -26,6 +26,13 @@ var upgrader = websocket.Upgrader{
 // onConnect arma las suscripciones iniciales de la conexión (en
 // producción, *SubscriptionsOnConnect: todos los servidores del usuario).
 //
+// El gateway también manda X-Correlation-Id, el id de la request del
+// handshake (SCRUM-141). Se loguea al abrir la conexión para poder cruzar
+// el log del gateway con el de esta instancia. Si falta (conexión directa
+// en desarrollo) se genera uno, porque es observabilidad y no una frontera
+// de seguridad como X-User-Id. No es el correlationId de cada mensaje: ese
+// lo genera Conn por cada MessageSendFrame.
+//
 // maxMessageLength es CA4 (config.MaxMessageLength); cada MessageSendFrame
 // se valida contra CA2 (vacío) y CA4 antes de llegar a handler (SCRUM-136).
 // En producción handler es un *MessageSendHandler, que autoriza contra la
@@ -47,11 +54,17 @@ func WebSocket(hub *realtime.Hub, onConnect realtime.ConnectHandler, handler rea
 		}
 		userID := id.String()
 
+		correlationID := r.Header.Get("X-Correlation-Id")
+		if correlationID == "" {
+			correlationID = uuid.NewString()
+		}
+
 		ws, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
-			logger.Warn("websocket upgrade failed", "error", err)
+			logger.Warn("websocket upgrade failed", "correlationId", correlationID, "error", err)
 			return
 		}
+		logger.Info("websocket connection opened", "correlationId", correlationID, "userId", userID)
 
 		conn := realtime.NewConn(hub, ws,
 			realtime.WithUserID(userID),

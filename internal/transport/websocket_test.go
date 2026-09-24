@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -188,4 +189,54 @@ func TestWebSocket_ContentOverConfiguredLimit_RejectedWithMaxLengthInDetails(t *
 	assert.Equal(t, realtime.ErrorCodeMessageTooLong, frame.Error.Code)
 	require.NotNil(t, frame.Error.Details)
 	assert.Equal(t, 5, frame.Error.Details.MaxLength)
+}
+
+func TestWebSocket_CorrelationIDHeader_IsLoggedOnConnect(t *testing.T) {
+	hub := realtime.NewHub()
+	go hub.Run(context.Background())
+
+	logs := &syncBuffer{}
+	srv := httptest.NewServer(transport.WebSocket(hub, nil, nil,
+		slog.New(slog.NewTextHandler(logs, nil)), testMaxMessageLength))
+	t.Cleanup(srv.Close)
+
+	url := "ws" + strings.TrimPrefix(srv.URL, "http")
+	headers := http.Header{
+		"X-User-Id":        []string{testUserID},
+		"X-Correlation-Id": []string{"5126799a-0938-4706-93ed-b12dbc7e7726"},
+	}
+	conn, resp, err := websocket.DefaultDialer.Dial(url, headers)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	defer func() { _ = resp.Body.Close() }()
+
+	// El log sale después del upgrade, así que puede no estar todavía
+	// cuando el cliente ya terminó el handshake.
+	assert.Eventually(t, func() bool {
+		out := logs.String()
+		return strings.Contains(out, "websocket connection opened") &&
+			strings.Contains(out, "correlationId=5126799a-0938-4706-93ed-b12dbc7e7726")
+	}, 2*time.Second, 10*time.Millisecond)
+}
+
+func TestWebSocket_MissingCorrelationIDHeader_GeneratesOne(t *testing.T) {
+	hub := realtime.NewHub()
+	go hub.Run(context.Background())
+
+	logs := &syncBuffer{}
+	srv := httptest.NewServer(transport.WebSocket(hub, nil, nil,
+		slog.New(slog.NewTextHandler(logs, nil)), testMaxMessageLength))
+	t.Cleanup(srv.Close)
+
+	url := "ws" + strings.TrimPrefix(srv.URL, "http")
+	headers := http.Header{"X-User-Id": []string{testUserID}}
+	conn, resp, err := websocket.DefaultDialer.Dial(url, headers)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	defer func() { _ = resp.Body.Close() }()
+
+	uuidLog := regexp.MustCompile(`websocket connection opened.*correlationId=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+	assert.Eventually(t, func() bool {
+		return uuidLog.MatchString(logs.String())
+	}, 2*time.Second, 10*time.Millisecond, "sin el header debe generarse un UUID para no perder el id en el log")
 }

@@ -17,10 +17,12 @@ func NewPublisher(bus pubsub.Bus) *Publisher {
 	return &Publisher{bus: bus}
 }
 
-// PublishMessageSent publica chat.message.sent. correlationID es el que
-// viaja con el request desde el gateway (X-Correlation-Id); vacío genera uno
-// nuevo, lo que corta la trazabilidad de punta a punta, así que solo debería
-// pasar en tests.
+// PublishMessageSent publica chat.message.sent. correlationID identifica el
+// message.send que originó el evento: lo genera Conn por cada frame (el
+// gateway copia frames sin interpretarlos, así que no puede inyectarlo por
+// mensaje) y viaja en el envelope hasta las otras instancias, que lo
+// loguean al consumir. Vacío hace que pubsub genere uno nuevo, lo que corta
+// esa trazabilidad, así que solo debería pasar en tests.
 //
 // El mensaje tiene que estar persistido antes de llamar acá: si Mongo falla
 // no se publica nada (PLAN-SPRINT-1 §3.4).
