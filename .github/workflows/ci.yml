@@ -1,0 +1,28 @@
+# The pipeline itself lives in discordia-ci; this file only calls it.
+
+name: CI
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    uses: Discordia-Grupo-16/discordia-ci/.github/workflows/go-service.yml@v1
+    with:
+      # Same line as go.mod (toolchain go1.25.13) and the Dockerfile
+      # (golang:1.25-alpine), so `vuln` scans the standard library that ships.
+      go-version: "1.25"
+      coverage-threshold: 70
+      # The repository tests skip themselves without a real Mongo; without it
+      # the persistence layer sits at 0% and the gate still passes.
+      needs-mongo: true
+      # internal/bus integration tests skip themselves without a real broker
+      # (ADR-0003: RabbitMQ). internal/integration starts its own containers.
+      needs-rabbitmq: true
