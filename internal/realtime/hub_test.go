@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,13 @@ func testHub(t *testing.T, opts ...realtime.ConnOption) (hub *realtime.Hub, url 
 	t.Cleanup(cancel)
 	go hub.Run(ctx)
 
+	// srv.Close no cierra los WebSocket hijackeados: se espera a que cada
+	// Serve termine (los clientes ya se cerraron, sus cleanups corren antes)
+	// para que ninguna goroutine lea los timers del heartbeat después del
+	// test, cuando internal_test.go los pisa (data race bajo -race).
+	var serving sync.WaitGroup
+	t.Cleanup(serving.Wait)
+
 	conns := make(chan *realtime.Conn, 8)
 	upgrader := websocket.Upgrader{}
 
@@ -37,7 +45,11 @@ func testHub(t *testing.T, opts ...realtime.ConnOption) (hub *realtime.Hub, url 
 		require.NoError(t, err)
 		conn := realtime.NewConn(hub, ws, opts...)
 		conns <- conn
-		go conn.Serve()
+		serving.Add(1)
+		go func() {
+			defer serving.Done()
+			conn.Serve()
+		}()
 	}))
 	t.Cleanup(srv.Close)
 
@@ -101,10 +113,14 @@ func TestHub_ClientClose_UnregistersWithoutBlockingFutureBroadcasts(t *testing.T
 }
 
 func TestHub_Shutdown_ClosesConnectionsWithGoingAway(t *testing.T) {
-	hub, url, conns := testHub(t)
+	const userID = "0b9a3f57-2a71-4c1e-8f2a-7c1d4b2e9c10"
+	hub, url, conns := testHub(t, realtime.WithUserID(userID))
 
 	client := dial(t, url)
 	<-conns
+	// Shutdown espera con un WaitGroup al que Register le suma; si corre antes
+	// de que Serve registre la conexión, no la ve y la conexión no se cierra.
+	require.Eventually(t, func() bool { return hub.HasUser(userID) }, 2*time.Second, 5*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
