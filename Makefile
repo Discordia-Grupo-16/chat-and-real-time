@@ -3,10 +3,11 @@
 test:
 	go test ./...
 
-# Tests de integración contra un RabbitMQ real (docker compose up -d rabbitmq);
-# sin broker se saltan solos.
+# Tests de integración contra Mongo y RabbitMQ reales (docker compose up -d chat-mongo rabbitmq);
+# sin ellos se saltan solos. internal/integration levanta sus propios contenedores con
+# testcontainers (necesita Docker corriendo, no un broker ya levantado).
 test-integration:
-	go test ./internal/bus/ -run Integration -count=1 -v
+	go test ./... -run Integration -count=1 -v
 
 # Cobertura con reporte por función; el umbral del 70% (DoD) se valida en CI (INF-07).
 # Sin -race: en algunos entornos Windows con mingw/gcc desalineado el race detector
@@ -22,7 +23,7 @@ test-cover:
 # vez de en el host, así funciona igual en cualquier SO de quien lo ejecute y
 # en CI.
 test-race:
-	docker run --rm -v "$(CURDIR)":/src -w /src golang:1.23.2-alpine sh -c \
+	docker run --rm -v "$(CURDIR)":/src -w /src golang:1.25-alpine sh -c \
 		"apk add --no-cache gcc musl-dev >/dev/null && CGO_ENABLED=1 go test -race ./..."
 
 lint:

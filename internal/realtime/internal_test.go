@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,11 +35,23 @@ func startEchoHub(t *testing.T) (hub *Hub, url string) {
 	t.Cleanup(cancel)
 	go hub.Run(ctx)
 
+	// srv.Close no cierra los WebSocket ya hijackeados: sin esperar a que
+	// Serve termine, la goroutine de la conexión sigue leyendo pongWait
+	// mientras el cleanup de withShortHeartbeat lo restaura (data race).
+	// Este cleanup corre después de los de dialClient (LIFO), o sea con el
+	// cliente ya cerrado, y antes del que restaura los timers.
+	var serving sync.WaitGroup
+	t.Cleanup(serving.Wait)
+
 	upgrader := websocket.Upgrader{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws, err := upgrader.Upgrade(w, r, nil)
 		require.NoError(t, err)
-		go NewConn(hub, ws).Serve()
+		serving.Add(1)
+		go func() {
+			defer serving.Done()
+			NewConn(hub, ws).Serve()
+		}()
 	}))
 	t.Cleanup(srv.Close)
 
@@ -130,6 +143,11 @@ func TestHub_Broadcast_DropsConnectionOnceSendBufferIsFull(t *testing.T) {
 	// Este broadcast encuentra el buffer lleno: el hub debería descartar
 	// la conexión (cerrar send) en vez de bloquearse.
 	hub.Broadcast("server-1", []byte("uno de más"))
+	// Los canales del hub no tienen buffer: Broadcast vuelve cuando Run lo
+	// recibió, no cuando terminó de procesarlo. Esta consulta solo se atiende
+	// después, así que al volver el hub ya decidió qué hacer con la conexión
+	// y el drenaje de abajo no le libera lugar al broadcast que sigue en vuelo.
+	hub.HasUser("")
 
 	sendClosed := func() bool {
 		for {
