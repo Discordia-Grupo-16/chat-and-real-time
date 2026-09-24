@@ -28,7 +28,7 @@ test-race:
 		"apk add --no-cache gcc musl-dev >/dev/null && CGO_ENABLED=1 go test -race ./..."
 
 lint:
-	docker run --rm -v "$(CURDIR)":/src -w /src golangci/golangci-lint:v1.61 golangci-lint run
+	docker run --rm -v "$(CURDIR)":/src -w /src golangci/golangci-lint:v2.7.0 golangci-lint run
 
 docker-build:
 	docker build -t discordia-chat:local .

@@ -88,15 +88,15 @@ func TestIntegration_TwoRealInstancesEndToEnd(t *testing.T) {
 
 	// Dos instancias reales del servicio, cada una con su propia conexión a
 	// Mongo y su propia conexión al broker, como dos réplicas en producción.
-	instanceA := newServiceInstance(t, ctx, cfg)
-	instanceB := newServiceInstance(t, ctx, cfg)
+	instanceA := newServiceInstance(ctx, t, cfg)
+	instanceB := newServiceInstance(ctx, t, cfg)
 
 	serverID := uuid.NewString()
 	channelID := uuid.NewString()
 	userA := uuid.NewString()
 	userB := uuid.NewString()
 
-	seedCommunityState(t, ctx, instanceA.busClient, instanceA.projection, serverID, channelID, userA, userB)
+	seedCommunityState(ctx, t, instanceA.busClient, instanceA.projection, serverID, channelID, userA, userB)
 
 	// SubscriptionsOnConnect lee la foto de ActiveServers una sola vez, al
 	// conectar: recién ahora que la proyección tiene el seed aplicado tiene
@@ -136,7 +136,7 @@ func TestIntegration_TwoRealInstancesEndToEnd(t *testing.T) {
 // autorización de instanceA los haya aplicado. Es asíncrono por diseño
 // (SCRUM-137): la cola de la proyección es compartida y el consumer que la
 // procesa puede ser cualquiera de las dos instancias.
-func seedCommunityState(t *testing.T, ctx context.Context, client *pubsub.Client, proj *repository.ProjectionStore, serverID, channelID, userA, userB string) {
+func seedCommunityState(ctx context.Context, t *testing.T, client *pubsub.Client, proj *repository.ProjectionStore, serverID, channelID, userA, userB string) {
 	t.Helper()
 
 	publish := func(eventType string, data any) {
@@ -172,7 +172,7 @@ type serviceInstance struct {
 	wsURL      string
 }
 
-func newServiceInstance(t *testing.T, ctx context.Context, cfg config.Config) *serviceInstance {
+func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *serviceInstance {
 	t.Helper()
 
 	mongoClient, err := repository.Connect(ctx, cfg)
