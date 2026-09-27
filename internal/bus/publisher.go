@@ -1,0 +1,48 @@
+package bus
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/Discordia-Grupo-16/pubsub"
+)
+
+// Publisher publica los eventos de chat al bus.
+type Publisher struct {
+	bus pubsub.Bus
+}
+
+// NewPublisher arma un Publisher sobre bus.
+func NewPublisher(bus pubsub.Bus) *Publisher {
+	return &Publisher{bus: bus}
+}
+
+// PublishMessageSent publica chat.message.sent. correlationID identifica el
+// message.send que originó el evento: lo genera Conn por cada frame (el
+// gateway copia frames sin interpretarlos, así que no puede inyectarlo por
+// mensaje) y viaja en el envelope hasta las otras instancias, que lo
+// loguean al consumir. Vacío hace que pubsub genere uno nuevo, lo que corta
+// esa trazabilidad, así que solo debería pasar en tests.
+//
+// El mensaje tiene que estar persistido antes de llamar acá: si Mongo falla
+// no se publica nada (PLAN-SPRINT-1 §3.4).
+func (p *Publisher) PublishMessageSent(ctx context.Context, msg MessageSent, correlationID string) error {
+	var opts []pubsub.EnvelopeOption
+	if correlationID != "" {
+		opts = append(opts, pubsub.WithCorrelationID(correlationID))
+	}
+	// occurredAt es cuándo se creó el mensaje, no cuándo lo publicamos: es
+	// lo que ordena los eventos del lado de los consumers.
+	if !msg.CreatedAt.IsZero() {
+		opts = append(opts, pubsub.WithOccurredAt(msg.CreatedAt))
+	}
+
+	event, err := pubsub.NewEnvelope(EventMessageSent, Producer, msg, opts...)
+	if err != nil {
+		return fmt.Errorf("build %s: %w", EventMessageSent, err)
+	}
+	if err := p.bus.Publish(ctx, event); err != nil {
+		return fmt.Errorf("publish %s: %w", EventMessageSent, err)
+	}
+	return nil
+}

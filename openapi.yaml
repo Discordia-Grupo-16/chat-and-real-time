@@ -1,0 +1,265 @@
+openapi: 3.0.3
+info:
+  title: discordia-chat API
+  description: >
+    Contrato HTTP y del protocolo WebSocket de tiempo real de discordia-chat.
+    La semántica de los frames (cuándo va cada uno, máquina de estados,
+    códigos de error) está en
+    [`arquitectura/protocolo-tiempo-real.md`](arquitectura/protocolo-tiempo-real.md);
+    este documento solo define el handshake y la forma de cada frame.
+  version: "0.1.0"
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+
+paths:
+  /livez:
+    get:
+      summary: Liveness — el proceso puede contestar HTTP
+      description: >
+        No toca ninguna dependencia (Mongo, broker). Solo confirma que el
+        proceso está vivo, para que el orquestador no lo reinicie por una
+        caída ajena.
+      security: []
+      responses:
+        "200":
+          description: El proceso está vivo.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+
+  /readyz:
+    get:
+      summary: Readiness — el proceso puede recibir tráfico real
+      description: Verifica Mongo y (cuando exista INF-06) el broker.
+      security: []
+      responses:
+        "200":
+          description: Todas las dependencias están OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+        "503":
+          description: Al menos una dependencia falló.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+
+  /ws:
+    get:
+      summary: Upgrade a WebSocket para el protocolo de tiempo real de chat
+      description: >
+        Handshake `GET` con `Upgrade: websocket`. El gateway valida el JWT
+        **antes** de aceptar el upgrade: si es inválido, responde `401` y no
+        hay socket. Con el token válido, el gateway abre su propio WebSocket
+        contra una instancia de `chat` y copia frames en las dos direcciones
+        (ver ADR-0008 en `discordia-docs/adr/`, excepción al ADR-0002 para
+        este proxy). El gateway no interpreta el contenido de los frames.
+
+        Una vez abierto el socket, los frames que viajan por él son
+        `MessageSendFrame` (cliente → servidor) y
+        `MessageAckFrame` / `MessageCreatedFrame` / `ErrorFrame`
+        (servidor → cliente). Ver
+        [`arquitectura/protocolo-tiempo-real.md`](arquitectura/protocolo-tiempo-real.md)
+        para la máquina de estados completa.
+      responses:
+        "101":
+          description: >
+            Switching Protocols. El JWT es válido y el socket queda abierto.
+            A partir de acá la comunicación es por frames WebSocket, no HTTP.
+        "401":
+          description: JWT ausente, inválido o expirado. No se abre el socket.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HttpError"
+        "403":
+          description: >
+            JWT válido pero la cuenta no puede abrir un socket (por ejemplo,
+            usuario suspendido). Distinto de la autorización por canal
+            (CA3), que se resuelve por mensaje una vez el socket ya está
+            abierto, con `ErrorFrame`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HttpError"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    HealthStatus:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]
+        error:
+          type: string
+
+    HttpError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, correlationId]
+          properties:
+            code:
+              type: string
+              example: UNAUTHORIZED
+            message:
+              type: string
+            correlationId:
+              type: string
+              format: uuid
+
+    # --- Frames del protocolo WebSocket ---
+    # No son requests/responses HTTP; se documentan acá como schemas porque
+    # OpenAPI 3.0 no tiene una sección nativa para WebSocket (ver ADR-0008
+    # y protocolo-tiempo-real.md).
+
+    MessageSendFrame:
+      type: object
+      description: Cliente → servidor. Pide enviar un mensaje a un canal.
+      required: [type, channelId, content, clientMessageId]
+      properties:
+        type:
+          type: string
+          enum: [message.send]
+        channelId:
+          type: string
+          format: uuid
+        content:
+          type: string
+          minLength: 1
+          description: >
+            El servidor es la única autoridad sobre el largo máximo
+            (`MAX_MESSAGE_LENGTH`, config de `chat`). El front usa 2000 como
+            referencia para el contador pero no depende de ese número: si se
+            rechaza por largo, `ErrorFrame.error.details.maxLength` trae el
+            valor real.
+        clientMessageId:
+          type: string
+          format: uuid
+          description: >
+            Generado por el cliente. Permite deduplicar un reenvío (índice
+            único `{channelId, clientMessageId}` en Mongo) y correlacionar
+            este envío con su `MessageAckFrame` y su `MessageCreatedFrame`.
+
+    MessageAckFrame:
+      type: object
+      description: >
+        Servidor → emisor (solo al socket que mandó el `MessageSendFrame`).
+        Confirma que el mensaje ya está persistido en Mongo, antes de que
+        vuelva por el bus. Es lo que permite a la UI dejar de mostrar
+        "enviando" sin esperar el round-trip completo del fan-out.
+      required: [type, clientMessageId, messageId, createdAt]
+      properties:
+        type:
+          type: string
+          enum: [message.ack]
+        clientMessageId:
+          type: string
+          format: uuid
+        messageId:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+
+    MessageCreatedFrame:
+      type: object
+      description: >
+        Servidor → todas las conexiones de los miembros del servidor del
+        canal, **incluido el emisor** (no hay eco local: el emisor lo recibe
+        por el mismo camino de bus que todos, ver ADR-0008). Las conexiones
+        se suscriben por servidor, sin ningún frame del cliente: el cliente
+        filtra por `channelId`. Es el frame que pinta el mensaje en la lista
+        de cada cliente. El payload coincide con
+        `data` del evento `chat.message.sent`
+        (`discordia-docs/arquitectura/eventos.md`).
+      required:
+        [
+          type,
+          messageId,
+          channelId,
+          serverId,
+          authorId,
+          content,
+          createdAt,
+          clientMessageId,
+        ]
+      properties:
+        type:
+          type: string
+          enum: [message.created]
+        messageId:
+          type: string
+          format: uuid
+        channelId:
+          type: string
+          format: uuid
+        serverId:
+          type: string
+          format: uuid
+        authorId:
+          type: string
+          format: uuid
+        content:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        clientMessageId:
+          type: string
+          format: uuid
+          description: >
+            Presente siempre, para que el emisor (y solo el emisor) pueda
+            reconciliar este frame contra su propio envío optimista. Los
+            demás clientes lo ignoran.
+
+    ErrorFrame:
+      type: object
+      description: Servidor → emisor. Rechazo de un `MessageSendFrame`.
+      required: [type, error]
+      properties:
+        type:
+          type: string
+          enum: [error]
+        error:
+          type: object
+          required: [code, message, correlationId]
+          properties:
+            code:
+              type: string
+              enum:
+                [
+                  CHANNEL_NOT_FOUND,
+                  FORBIDDEN,
+                  EMPTY_MESSAGE,
+                  MESSAGE_TOO_LONG,
+                  INTERNAL_ERROR,
+                ]
+            message:
+              type: string
+            correlationId:
+              type: string
+              format: uuid
+            details:
+              type: object
+              nullable: true
+              description: >
+                Datos adicionales según `code`. Para `MESSAGE_TOO_LONG`,
+                `{ "maxLength": 2000 }` con el límite real configurado en el
+                servidor.

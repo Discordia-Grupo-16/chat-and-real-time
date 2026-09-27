@@ -20,6 +20,7 @@ func TestLoad_Defaults(t *testing.T) {
 	assert.Equal(t, 5*time.Second, cfg.MongoConnectTimeout)
 	assert.Equal(t, 5*time.Second, cfg.MongoServerSelectionTimeout)
 	assert.Equal(t, 10*time.Second, cfg.MongoOperationTimeout)
+	assert.Equal(t, 2000, cfg.MaxMessageLength)
 }
 
 func TestLoad_OverridesFromEnv(t *testing.T) {
@@ -33,6 +34,7 @@ func TestLoad_OverridesFromEnv(t *testing.T) {
 	t.Setenv("MONGO_CONNECT_TIMEOUT", "2s")
 	t.Setenv("MONGO_SERVER_SELECTION_TIMEOUT", "3s")
 	t.Setenv("MONGO_OPERATION_TIMEOUT", "15s")
+	t.Setenv("MAX_MESSAGE_LENGTH", "500")
 
 	cfg := Load()
 
@@ -46,6 +48,7 @@ func TestLoad_OverridesFromEnv(t *testing.T) {
 	assert.Equal(t, 2*time.Second, cfg.MongoConnectTimeout)
 	assert.Equal(t, 3*time.Second, cfg.MongoServerSelectionTimeout)
 	assert.Equal(t, 15*time.Second, cfg.MongoOperationTimeout)
+	assert.Equal(t, 500, cfg.MaxMessageLength)
 }
 
 func TestLoad_EmptyEnvFallsBackToDefault(t *testing.T) {
@@ -59,9 +62,11 @@ func TestLoad_EmptyEnvFallsBackToDefault(t *testing.T) {
 func TestLoad_InvalidNumericEnvFallsBackToDefault(t *testing.T) {
 	t.Setenv("MONGO_MAX_POOL_SIZE", "not-a-number")
 	t.Setenv("MONGO_CONNECT_TIMEOUT", "not-a-duration")
+	t.Setenv("MAX_MESSAGE_LENGTH", "not-a-number")
 
 	cfg := Load()
 
 	assert.Equal(t, uint64(100), cfg.MongoMaxPoolSize)
 	assert.Equal(t, 5*time.Second, cfg.MongoConnectTimeout)
+	assert.Equal(t, 2000, cfg.MaxMessageLength)
 }

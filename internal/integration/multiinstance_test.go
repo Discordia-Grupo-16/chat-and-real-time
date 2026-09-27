@@ -1,0 +1,240 @@
+// Package integration prueba SCRUM-138 de punta a punta: dos instancias
+// reales de discordia-chat (cada una con su propio hub, su propia conexión
+// al bus y su propio servidor HTTP/WebSocket) contra un MongoDB y un
+// RabbitMQ reales, levantados con testcontainers.
+//
+// internal/bus/integration_test.go ya prueba el fan-out contra un broker
+// real, pero publicando el evento directo con bus.NewPublisher: no pasa por
+// el protocolo. Este test entra por donde entra un cliente de verdad —un
+// MessageSendFrame por WebSocket— y sale por donde sale: autorización
+// contra la proyección (SCRUM-137), persistencia en Mongo (SCRUM-135), ack
+// al emisor y chat.message.sent de vuelta a las dos instancias.
+//
+// Se salta solo si no hay un Docker alcanzable (SkipIfProviderIsNotHealthy),
+// igual que los tests de internal/bus/ se saltan sin un RabbitMQ real.
+package integration
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+	tcmongodb "github.com/testcontainers/testcontainers-go/modules/mongodb"
+	tcrabbitmq "github.com/testcontainers/testcontainers-go/modules/rabbitmq"
+
+	"github.com/Discordia-Grupo-16/pubsub"
+
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/config"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/repository"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/transport"
+)
+
+var discardLogger = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+// TestIntegration_TwoRealInstancesEndToEnd es el criterio de éxito del
+// sprint (PLAN-SPRINT-1 §9), automatizado: crear canal → enviar un mensaje
+// por WebSocket a una instancia → verlo aparecer en tiempo real en un
+// segundo cliente conectado a OTRA instancia, con Mongo y RabbitMQ reales
+// de por medio.
+func TestIntegration_TwoRealInstancesEndToEnd(t *testing.T) {
+	testcontainers.SkipIfProviderIsNotHealthy(t)
+
+	ctx := context.Background()
+	suffix := uuid.NewString()[:8]
+
+	mongoContainer, err := tcmongodb.Run(ctx, "mongo:7")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mongoContainer.Terminate(ctx) })
+
+	rabbitContainer, err := tcrabbitmq.Run(ctx, "rabbitmq:4-management")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rabbitContainer.Terminate(ctx) })
+
+	mongoURI, err := mongoContainer.ConnectionString(ctx)
+	require.NoError(t, err)
+	amqpURL, err := rabbitContainer.AmqpURL(ctx)
+	require.NoError(t, err)
+
+	// bus.Start lee la config del broker del entorno del proceso
+	// (pubsub.LoadConfig). Un exchange propio por corrida para no pisar a
+	// quien corra esto en paralelo.
+	t.Setenv("SERVICE_NAME", "chat")
+	t.Setenv("RABBITMQ_URL", amqpURL)
+	t.Setenv("RABBITMQ_EXCHANGE", "discordia.events.chat-itest-"+suffix)
+	t.Setenv("RABBITMQ_DEAD_LETTER_EXCHANGE", "discordia.events.chat-itest-"+suffix+".dlx")
+
+	cfg := config.Config{
+		MongoURI:                    mongoURI,
+		MongoDB:                     "discordia_chat_itest_" + suffix,
+		MongoMaxPoolSize:            20,
+		MongoConnectTimeout:         10 * time.Second,
+		MongoServerSelectionTimeout: 10 * time.Second,
+		MongoOperationTimeout:       10 * time.Second,
+		MaxMessageLength:            2000,
+	}
+
+	// Dos instancias reales del servicio, cada una con su propia conexión a
+	// Mongo y su propia conexión al broker, como dos réplicas en producción.
+	instanceA := newServiceInstance(ctx, t, cfg)
+	instanceB := newServiceInstance(ctx, t, cfg)
+
+	serverID := uuid.NewString()
+	channelID := uuid.NewString()
+	userA := uuid.NewString()
+	userB := uuid.NewString()
+
+	seedCommunityState(ctx, t, instanceA.busClient, instanceA.projection, serverID, channelID, userA, userB)
+
+	// SubscriptionsOnConnect lee la foto de ActiveServers una sola vez, al
+	// conectar: recién ahora que la proyección tiene el seed aplicado tiene
+	// sentido abrir los sockets.
+	wsA := instanceA.connectAs(t, userA)
+	wsB := instanceB.connectAs(t, userB)
+
+	clientMessageID := uuid.NewString()
+	require.NoError(t, wsA.WriteJSON(realtime.MessageSendFrame{
+		Type:            realtime.FrameTypeMessageSend,
+		ChannelID:       channelID,
+		Content:         "hola desde la instancia A",
+		ClientMessageID: clientMessageID,
+	}))
+
+	// El ack vuelve directo, por el mismo socket, antes de que el mensaje
+	// complete la vuelta por el bus (PLAN-SPRINT-1 §3.5: el emisor tampoco
+	// tiene eco local, así que le llega el mismo message.created que a B).
+	ack := readFrame(t, wsA)
+	assert.Equal(t, realtime.FrameTypeMessageAck, ack["type"])
+	assert.Equal(t, clientMessageID, ack["clientMessageId"])
+
+	createdOnA := readFrame(t, wsA)
+	assert.Equal(t, realtime.FrameTypeMessageCreated, createdOnA["type"])
+	assert.Equal(t, "hola desde la instancia A", createdOnA["content"])
+
+	createdOnB := readFrame(t, wsB)
+	assert.Equal(t, realtime.FrameTypeMessageCreated, createdOnB["type"])
+	assert.Equal(t, "hola desde la instancia A", createdOnB["content"],
+		"el cliente conectado a la otra instancia también tiene que recibir el mensaje")
+	assert.Equal(t, createdOnA["messageId"], createdOnB["messageId"],
+		"las dos instancias tienen que ver el mismo mensaje persistido en Mongo")
+}
+
+// seedCommunityState publica los eventos reales de community (canal creado,
+// dos miembros unidos) contra el broker y espera a que la proyección de
+// autorización de instanceA los haya aplicado. Es asíncrono por diseño
+// (SCRUM-137): la cola de la proyección es compartida y el consumer que la
+// procesa puede ser cualquiera de las dos instancias.
+func seedCommunityState(ctx context.Context, t *testing.T, client *pubsub.Client, proj *repository.ProjectionStore, serverID, channelID, userA, userB string) {
+	t.Helper()
+
+	publish := func(eventType string, data any) {
+		event, err := pubsub.NewEnvelope(eventType, "community", data)
+		require.NoError(t, err)
+		require.NoError(t, client.Publish(ctx, event))
+	}
+
+	publish(bus.EventChannelCreated, bus.ChannelCreated{ChannelID: channelID, ServerID: serverID, Name: "general", Type: "text"})
+	publish(bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID, UserID: userA})
+	publish(bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID, UserID: userB})
+
+	require.Eventually(t, func() bool {
+		if _, err := proj.Channel(ctx, channelID); err != nil {
+			return false
+		}
+		activeA, err := proj.IsActiveMember(ctx, serverID, userA)
+		if err != nil || !activeA {
+			return false
+		}
+		activeB, err := proj.IsActiveMember(ctx, serverID, userB)
+		return err == nil && activeB
+	}, 5*time.Second, 50*time.Millisecond, "la proyección de autorización no aplicó el seed de community a tiempo")
+}
+
+// serviceInstance arma la misma cadena que cmd/server/main.go: Mongo,
+// proyección, hub, bus y el mux HTTP con /ws. Es lo mínimo necesario para
+// que un MessageSendFrame real recorra todo el camino.
+type serviceInstance struct {
+	hub        *realtime.Hub
+	busClient  *pubsub.Client
+	projection *repository.ProjectionStore
+	wsURL      string
+}
+
+func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *serviceInstance {
+	t.Helper()
+
+	mongoClient, err := repository.Connect(ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mongoClient.Disconnect(context.Background()) })
+
+	db := mongoClient.Database(cfg.MongoDB)
+	require.NoError(t, repository.EnsureIndexes(ctx, db, repository.IndexSpecs{
+		repository.MessagesCollection:    repository.MessagesIndexes(),
+		repository.MembershipsCollection: repository.MembershipsIndexes(),
+	}))
+
+	projection := repository.NewProjectionStore(db)
+	messages := repository.NewMessageStore(db)
+
+	hub := realtime.NewHub()
+	hubCtx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go hub.Run(hubCtx)
+
+	busClient, err := bus.Start(ctx, hub, projection, discardLogger)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = busClient.Close() })
+
+	sendHandler := transport.NewMessageSendHandler(projection, messages, bus.NewPublisher(busClient), discardLogger)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", transport.WebSocket(hub,
+		transport.NewSubscriptionsOnConnect(projection, discardLogger),
+		sendHandler, discardLogger, cfg.MaxMessageLength))
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	return &serviceInstance{
+		hub:        hub,
+		busClient:  busClient,
+		projection: projection,
+		wsURL:      "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws",
+	}
+}
+
+func (s *serviceInstance) connectAs(t *testing.T, userID string) *websocket.Conn {
+	t.Helper()
+
+	conn, resp, err := websocket.DefaultDialer.Dial(s.wsURL, http.Header{"X-User-Id": []string{userID}})
+	if resp != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+func readFrame(t *testing.T, conn *websocket.Conn) map[string]any {
+	t.Helper()
+
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, payload, err := conn.ReadMessage()
+	require.NoError(t, err)
+
+	var frame map[string]any
+	require.NoError(t, json.Unmarshal(payload, &frame))
+	return frame
+}

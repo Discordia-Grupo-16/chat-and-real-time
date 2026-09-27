@@ -1,22 +1,38 @@
+version: "2"
+
 run:
   timeout: 3m
 
+# misspell queda afuera: los comentarios del repo son en español y el
+# diccionario del linter es de inglés, así que solo produce falsos
+# positivos (p. ej. "cuánto" como error tipográfico de "not").
 linters:
-  disable-all: true
+  default: none
   enable:
+    - bodyclose
     - errcheck
+    - gosec
     - govet
     - ineffassign
+    - revive
     - staticcheck
     - unused
-    - gosimple
-    - bodyclose
-    - gosec
-    - revive
-  # misspell queda afuera: los comentarios del repo son en español y el
-  # diccionario del linter es de inglés, así que solo produce falsos
-  # positivos (p. ej. "cuánto" como error tipográfico de "not").
-
-issues:
-  exclude-dirs:
-    - bin
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    paths:
+      - bin
+      - third_party$
+      - builtin$
+      - examples$
+formatters:
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

@@ -10,14 +10,16 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/config"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/repository"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/transport"
 )
 
-// shutdownTimeout acota cuánto se espera a que terminen los requests en
-// vuelo antes de cerrar igual. Más adelante también da margen para cerrar
-// las conexiones WebSocket del hub de forma ordenada.
+// shutdownTimeout acota cuánto se espera a que terminen los requests HTTP
+// en vuelo y a que el hub de WebSocket cierre sus conexiones de forma
+// ordenada antes de cerrar igual.
 const shutdownTimeout = 10 * time.Second
 
 func main() {
@@ -41,16 +43,50 @@ func main() {
 
 	db := client.Database(cfg.MongoDB)
 	if err := repository.EnsureIndexes(ctx, db, repository.IndexSpecs{
-		repository.MessagesCollection: repository.MessagesIndexes(),
+		repository.MessagesCollection:    repository.MessagesIndexes(),
+		repository.MembershipsCollection: repository.MembershipsIndexes(),
 	}); err != nil {
 		logger.Error("mongo ensure indexes failed", "error", err)
 		os.Exit(1)
 	}
 	logger.Info("mongo ready", "database", cfg.MongoDB)
 
+	projection := repository.NewProjectionStore(db)
+
+	hub := realtime.NewHub()
+	go hub.Run(ctx)
+
+	// Cada instancia consume chat.message.sent de su propia cola y se lo
+	// empuja a los clientes que tiene conectados; los eventos de community
+	// llegan por una cola compartida y alimentan la proyección de
+	// autorización.
+	busClient, err := bus.Start(ctx, hub, projection, logger)
+	if err != nil {
+		logger.Error("bus start failed", "error", err)
+		os.Exit(1)
+	}
+	defer func() {
+		if err := busClient.Close(); err != nil {
+			logger.Error("bus close failed", "error", err)
+		}
+	}()
+
+	// El camino de envío: autoriza contra la proyección, persiste en Mongo,
+	// ackea al emisor y publica chat.message.sent, que vuelve a esta y a las
+	// demás instancias por el consumer de arriba.
+	messageSend := transport.NewMessageSendHandler(
+		projection,
+		repository.NewMessageStore(db),
+		bus.NewPublisher(busClient),
+		logger,
+	)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)
 	mux.HandleFunc("/readyz", transport.Readyz(repository.MongoChecker{Client: client}))
+	mux.HandleFunc("/ws", transport.WebSocket(hub,
+		transport.NewSubscriptionsOnConnect(projection, logger),
+		messageSend, logger, cfg.MaxMessageLength))
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -85,6 +121,17 @@ func main() {
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			logger.Error("http server shutdown failed", "error", err)
 		}
+
+		// Primero se corta el consumo del bus: así no llegan broadcasts
+		// nuevos mientras el hub cierra sus conexiones.
+		if err := busClient.Close(); err != nil {
+			logger.Error("bus close failed", "error", err)
+		}
+
+		// server.Shutdown no alcanza a las conexiones WebSocket: quedaron
+		// hijacked apenas se aceptó el upgrade, así que el hub las cierra
+		// por su cuenta (1001, going away) en vez de dejarlas colgadas.
+		hub.Shutdown(shutdownCtx)
 	}
 
 	logger.Info("discordia-chat stopped")

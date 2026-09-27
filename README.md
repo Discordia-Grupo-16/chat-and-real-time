@@ -9,7 +9,9 @@ WebSocket).
 - MongoDB para persistencia (`internal/repository`).
 - RabbitMQ como bus de eventos (`internal/bus`) — ver
   [`discordia-docs/arquitectura/eventos.md`](https://github.com/Discordia-Grupo-16/discordia-docs/blob/dev/arquitectura/eventos.md).
-- Hub de WebSocket para tiempo real (`internal/realtime`).
+- Hub de WebSocket para tiempo real (`internal/realtime`) — contrato en
+  [`openapi.yaml`](openapi.yaml), semántica de los frames en
+  [`arquitectura/protocolo-tiempo-real.md`](arquitectura/protocolo-tiempo-real.md).
 - Config 100% por variables de entorno (`internal/config`, ver
   `.env.example`).
 - Logging con `slog` (JSON).
@@ -33,13 +35,114 @@ go run ./cmd/server
 | `MONGO_CONNECT_TIMEOUT` | `5s` | Timeout de la conexión TCP inicial |
 | `MONGO_SERVER_SELECTION_TIMEOUT` | `5s` | Timeout para que el driver encuentre un servidor apto |
 | `MONGO_OPERATION_TIMEOUT` | `10s` | Timeout por defecto de cada operación (CSOT) |
+| `SERVICE_NAME` | *(obligatoria)* | Nombre del servicio ante el bus (`chat`): nombra la conexión en la management UI de RabbitMQ y la cola compartida de la proyección (`<SERVICE_NAME>.community-projection`). Todas las instancias tienen que usar el mismo valor |
+| `RABBITMQ_URL` | `amqp://localhost:5672/` | Conexión a RabbitMQ, credenciales incluidas |
+| `MAX_MESSAGE_LENGTH` | `2000` | CA4: largo máximo de un mensaje, en caracteres. Única autoridad; el front lo usa solo como referencia para el contador |
+
+El resto de la configuración del bus (`RABBITMQ_EXCHANGE`, `PUBSUB_PREFETCH`,
+`PUBSUB_MAX_RETRIES`, backoffs y timeouts) la lee el cliente compartido
+[`pubsub`](https://github.com/Discordia-Grupo-16/pubsub#configuración) con
+sus propios defaults; un valor mal escrito hace fallar el arranque.
+
+Para correrlo hace falta un RabbitMQ: `docker compose up -d rabbitmq mongo`.
 
 ```bash
 make test         # go test ./...
 make test-cover   # cobertura; umbral 70% validado en CI
+make test-integration  # tests contra un RabbitMQ real (docker compose up -d rabbitmq)
 make test-race    # -race dentro de un container Linux (necesita Docker)
 make lint         # golangci-lint dentro de un container (necesita Docker)
 ```
+
+## Bus de eventos
+
+`internal/bus` es el puente con RabbitMQ, sobre el cliente compartido
+`pubsub` (INF-06):
+
+- **Publisher:** `Publisher.PublishMessageSent` publica `chat.message.sent`
+  una vez que el mensaje está persistido.
+- **Consumer:** cada instancia consume `chat.message.sent` de una cola
+  **por instancia** (`exclusive` + `auto-delete`), no compartida: cada
+  réplica tiene clientes WebSocket distintos y necesita enterarse de *todos*
+  los mensajes. Con una cola compartida el mensaje le llegaría a una sola
+  instancia, sin error ni log. Reenvía cada evento como `MessageCreatedFrame`
+  a las conexiones suscriptas al servidor del mensaje.
+- El emisor no recibe eco local: espera la vuelta del bus como todos.
+- **Proyección de autorización (CA3):** los eventos de `community`
+  (`channel.created`, `channel.deleted`, `member.joined`, `member.left`)
+  llegan por una cola **compartida** (`chat.community-projection`): cada
+  evento lo aplica una sola instancia sobre las colecciones `channels` y
+  `memberships`. Cada documento guarda `lastEventAt` y un evento se aplica
+  solo si su `occurredAt` es más nuevo, así que los repetidos y los que
+  llegan fuera de orden no pisan nada. Un payload inválido va directo a la
+  DLQ (`chat.community-projection.dlq`); un error de Mongo se reintenta.
+  `channel.updated` no se consume: nombre y tipo no cambian quién puede
+  escribir.
+- **Suscripciones:** una conexión se suscribe a **servidores**, no a canales,
+  sin ningún frame del cliente. Al conectar, `chat` la suscribe a todos los
+  servidores de los que el usuario es miembro activo según la proyección.
+  Cuando se aplica un `member.joined` o `.left`, la instancia que lo aplicó
+  publica el relevo `chat.membership.changed`. Cada instancia lo consume de
+  su propia cola **por instancia**, y la que tiene al usuario conectado
+  relee la proyección y lo suscribe o desuscribe. `MessageCreatedFrame` va a
+  todos los miembros conectados del servidor y el cliente filtra por
+  `channelId`.
+
+`internal/realtime` valida cada `MessageSendFrame` antes de que llegue a
+ningún handler: CA2 (contenido vacío o solo espacios) y CA4 (más de
+`MAX_MESSAGE_LENGTH` caracteres, contados en runes, no en bytes). Un
+mensaje que no pasa se contesta con `ErrorFrame` por el mismo socket,
+síncrono, nunca por el bus. Uno que sí pasa llega a
+`transport.MessageSendHandler`, que:
+
+1. **Autoriza** contra la proyección: canal inexistente o borrado →
+   `CHANNEL_NOT_FOUND`; el emisor no es miembro activo del servidor del
+   canal → `FORBIDDEN`. Regla del CP1: ser miembro del servidor habilita a
+   escribir en todos sus canales. El `serverId` del mensaje sale de acá.
+2. **Persiste** en la colección `messages` (`internal/repository`). El índice
+   único `{channelId, clientMessageId}` hace idempotente el reenvío: si el
+   cliente reintenta con el mismo `clientMessageId`, no se inserta nada y se
+   usa el mensaje original.
+3. **Ackea** al emisor con `MessageAckFrame` (`messageId` y `createdAt` del
+   mensaje guardado; en un reenvío, los del original).
+4. **Publica** `chat.message.sent`. Un reenvío no vuelve a publicar.
+
+Si Mongo falla (leyendo la proyección o guardando), el emisor recibe
+`ErrorFrame` con `INTERNAL_ERROR` y no se publica nada. Si el publish falla
+después del ack, el mensaje queda guardado y el error se loguea con su
+`correlationId`; recuperarlo es SCRUM-46.
+
+### Desarrollo con `community`
+
+Los canales y las membresías llegan a la proyección solo por los eventos de
+`community`; sin ellos todo envío se rechaza con `CHANNEL_NOT_FOUND`. En
+local, `chat` y `community` tienen que compartir el broker:
+
+```bash
+docker compose up -d rabbitmq chat-mongo
+go run ./cmd/server          # declara la cola chat.community-projection
+```
+
+`community` se levanta según su README, sin su `rabbitmq` (también publica
+el 5672) y con `RABBITMQ_URL=amqp://guest:guest@localhost:5672/`. Después se
+crea un servidor:
+
+```bash
+curl -X POST localhost:8000/servers/ -F name=demo \
+  -H "X-User-Id: <uuid del usuario>" -H "X-Correlation-Id: <uuid v4>"
+```
+
+La respuesta trae el id de `#general` (`channels[0].id`): con ese
+`X-User-Id` ya se puede conectar a `/ws` y escribir en el canal. Dos cosas
+que muerden:
+
+- **`chat` tiene que haber arrancado antes** contra ese broker, al menos
+  una vez: si la cola todavía no existe, el exchange descarta el evento y
+  no hay forma de recuperarlo. Como la cola es durable, reiniciar `chat`
+  después no pierde nada.
+- **Hay que mandar `X-Correlation-Id`**, como hace el gateway. Sin ese
+  header `community` publica `correlationId: ""`, `pubsub` rechaza el
+  envelope y el evento termina en `chat.community-projection.dlq`.
 
 ## Docker
 
@@ -57,8 +160,8 @@ contra `/livez`.
 make compose-up     # o: docker compose up --build
 ```
 
-Levanta `chat` + `mongo` (con volumen persistente y healthcheck propio); el
-servicio espera a que Mongo esté healthy antes de arrancar. Es el fragmento
+Levanta `chat` + `mongo` + `rabbitmq` (con volumen persistente y healthcheck propio); el
+servicio espera a que Mongo y RabbitMQ estén healthy antes de arrancar. Es el fragmento
 de compose de este repo — cuando exista el `docker-compose` compartido del
 grupo (TP-107), el servicio `chat` y su `mongo` salen de acá.
 

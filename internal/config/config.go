@@ -32,6 +32,13 @@ type Config struct {
 	MongoConnectTimeout         time.Duration
 	MongoServerSelectionTimeout time.Duration
 	MongoOperationTimeout       time.Duration
+
+	// MaxMessageLength es CA4: el largo máximo de un mensaje, en runes, no
+	// en bytes (un emoji o una tilde no puede costarle al usuario más de un
+	// caracter de su límite). El servidor es la única autoridad sobre este
+	// número — el front lo usa solo como referencia para el contador
+	// (PLAN-SPRINT-1 §3.7).
+	MaxMessageLength int
 }
 
 // Load lee la configuración desde el entorno del proceso.
@@ -49,6 +56,8 @@ func Load() Config {
 		MongoConnectTimeout:         getEnvDuration("MONGO_CONNECT_TIMEOUT", 5*time.Second),
 		MongoServerSelectionTimeout: getEnvDuration("MONGO_SERVER_SELECTION_TIMEOUT", 5*time.Second),
 		MongoOperationTimeout:       getEnvDuration("MONGO_OPERATION_TIMEOUT", 10*time.Second),
+
+		MaxMessageLength: getEnvInt("MAX_MESSAGE_LENGTH", 2000),
 	}
 }
 
@@ -65,6 +74,18 @@ func getEnvUint64(key string, fallback uint64) uint64 {
 		return fallback
 	}
 	n, err := strconv.ParseUint(v, 10, 64)
+	if err != nil {
+		return fallback
+	}
+	return n
+}
+
+func getEnvInt(key string, fallback int) int {
+	v, ok := os.LookupEnv(key)
+	if !ok || v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
 	if err != nil {
 		return fallback
 	}
