@@ -5,7 +5,7 @@ go 1.25.0
 toolchain go1.25.13
 
 require (
-	github.com/Discordia-Grupo-16/pubsub v0.0.0-20260914022000-0b984b0ddcea
+	github.com/Discordia-Grupo-16/pubsub v0.0.0-20261002144135-879c0d16e0b7
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/rabbitmq/amqp091-go v1.14.0
