@@ -46,6 +46,16 @@ func newTestMessage(channelID, clientMessageID, content string) domain.Message {
 	}, time.Now())
 }
 
+func newTestMessageAt(channelID, clientMessageID, content string, at time.Time) domain.Message {
+	return domain.NewMessage(domain.Message{
+		ChannelID:       channelID,
+		ServerID:        "0b9a3f57-2a71-4c1e-8f2a-7c1d4b2e9c10",
+		AuthorID:        "a3d5f8e2-9b0c-4f4e-b1a7-5d2c8e6f3b44",
+		Content:         content,
+		ClientMessageID: clientMessageID,
+	}, at)
+}
+
 func TestMessageStore_Create_InsertsNewMessage(t *testing.T) {
 	store, db := messageStoreForTest(t)
 	msg := newTestMessage(uuid.NewString(), uuid.NewString(), "hola")
@@ -112,4 +122,127 @@ func TestMessageStore_Create_FailsWhenMongoIsGone(t *testing.T) {
 
 	assert.Error(t, err)
 	assert.False(t, created)
+}
+
+func TestMessageStore_GetHistory_ReturnsMessagesInAscendingOrder(t *testing.T) {
+	store, _ := messageStoreForTest(t)
+	ch := uuid.NewString()
+	base := time.Now().UTC().Truncate(time.Millisecond)
+
+	m1, _, _ := store.Create(context.Background(), newTestMessageAt(ch, uuid.NewString(), "one", base.Add(-2*time.Second)))
+	m2, _, _ := store.Create(context.Background(), newTestMessageAt(ch, uuid.NewString(), "two", base.Add(-time.Second)))
+	m3, _, _ := store.Create(context.Background(), newTestMessageAt(ch, uuid.NewString(), "three", base))
+
+	msgs, hasMore, err := store.GetHistory(context.Background(), ch, nil, 10)
+
+	require.NoError(t, err)
+	assert.False(t, hasMore)
+	require.Len(t, msgs, 3)
+	assert.Equal(t, m1.ID, msgs[0].ID)
+	assert.Equal(t, m2.ID, msgs[1].ID)
+	assert.Equal(t, m3.ID, msgs[2].ID)
+}
+
+func TestMessageStore_GetHistory_HasMoreWhenExceedsLimit(t *testing.T) {
+	store, _ := messageStoreForTest(t)
+	ch := uuid.NewString()
+	base := time.Now().UTC().Truncate(time.Millisecond)
+
+	for i := range 6 {
+		_, _, err := store.Create(context.Background(), newTestMessageAt(ch, uuid.NewString(), fmt.Sprintf("msg-%d", i), base.Add(time.Duration(i)*time.Second)))
+		require.NoError(t, err)
+	}
+
+	msgs, hasMore, err := store.GetHistory(context.Background(), ch, nil, 5)
+
+	require.NoError(t, err)
+	assert.True(t, hasMore)
+	assert.Len(t, msgs, 5)
+	// Devuelve los 5 más recientes en orden ascendente.
+	assert.Equal(t, "msg-1", msgs[0].Content)
+	assert.Equal(t, "msg-5", msgs[4].Content)
+}
+
+func TestMessageStore_GetHistory_WithBeforeID_ReturnsPreviousPage(t *testing.T) {
+	store, _ := messageStoreForTest(t)
+	ch := uuid.NewString()
+	base := time.Now().UTC().Truncate(time.Millisecond)
+
+	var inserted []domain.Message
+	for i := range 5 {
+		m, _, err := store.Create(context.Background(), newTestMessageAt(ch, uuid.NewString(), fmt.Sprintf("msg-%d", i), base.Add(time.Duration(i)*time.Second)))
+		require.NoError(t, err)
+		inserted = append(inserted, m)
+	}
+
+	anchor := inserted[2].ID
+	got, hasMore, err := store.GetHistory(context.Background(), ch, &anchor, 10)
+
+	require.NoError(t, err)
+	assert.False(t, hasMore)
+	require.Len(t, got, 2)
+	assert.Equal(t, inserted[0].ID, got[0].ID)
+	assert.Equal(t, inserted[1].ID, got[1].ID)
+}
+
+func TestMessageStore_GetHistory_EmptyChannel_ReturnsEmpty(t *testing.T) {
+	store, _ := messageStoreForTest(t)
+
+	msgs, hasMore, err := store.GetHistory(context.Background(), uuid.NewString(), nil, 50)
+
+	require.NoError(t, err)
+	assert.False(t, hasMore)
+	assert.Empty(t, msgs)
+}
+
+func TestMessageStore_GetHistory_UnknownBeforeID_ReturnsEmpty(t *testing.T) {
+	store, _ := messageStoreForTest(t)
+	ch := uuid.NewString()
+	_, _, _ = store.Create(context.Background(), newTestMessage(ch, uuid.NewString(), "hola"))
+
+	unknown := uuid.NewString()
+	msgs, hasMore, err := store.GetHistory(context.Background(), ch, &unknown, 10)
+
+	require.NoError(t, err)
+	assert.False(t, hasMore)
+	assert.Empty(t, msgs)
+}
+
+func TestMessageStore_GetAfter_ReturnsMissedMessagesInAscendingOrder(t *testing.T) {
+	store, _ := messageStoreForTest(t)
+	ch := uuid.NewString()
+	base := time.Now().UTC().Truncate(time.Millisecond)
+
+	anchor, _, _ := store.Create(context.Background(), newTestMessageAt(ch, uuid.NewString(), "anchor", base.Add(-2*time.Second)))
+	_, _, _ = store.Create(context.Background(), newTestMessageAt(ch, uuid.NewString(), "missed-1", base.Add(-time.Second)))
+	_, _, _ = store.Create(context.Background(), newTestMessageAt(ch, uuid.NewString(), "missed-2", base))
+
+	got, err := store.GetAfter(context.Background(), ch, anchor.ID)
+
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.Equal(t, "missed-1", got[0].Content)
+	assert.Equal(t, "missed-2", got[1].Content)
+}
+
+func TestMessageStore_GetAfter_UnknownID_ReturnsNil(t *testing.T) {
+	store, _ := messageStoreForTest(t)
+	ch := uuid.NewString()
+	_, _, _ = store.Create(context.Background(), newTestMessage(ch, uuid.NewString(), "hola"))
+
+	got, err := store.GetAfter(context.Background(), ch, uuid.NewString())
+
+	require.NoError(t, err)
+	assert.Nil(t, got)
+}
+
+func TestMessageStore_GetAfter_NoMessagesAfterLatest_ReturnsEmpty(t *testing.T) {
+	store, _ := messageStoreForTest(t)
+	ch := uuid.NewString()
+	last, _, _ := store.Create(context.Background(), newTestMessage(ch, uuid.NewString(), "ultimo"))
+
+	got, err := store.GetAfter(context.Background(), ch, last.ID)
+
+	require.NoError(t, err)
+	assert.Empty(t, got)
 }
