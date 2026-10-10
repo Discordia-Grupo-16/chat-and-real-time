@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/problem"
 )
 
 const (
@@ -19,32 +20,32 @@ const (
 	maxHistoryLimit     = 100
 )
 
-// MessageHistoryStore es lo que el handler de historial necesita de la
-// persistencia. *repository.MessageStore lo implementa.
+// MessageHistoryStore is what the history handler needs from persistence.
+// *repository.MessageStore implements this.
 type MessageHistoryStore interface {
 	GetHistory(ctx context.Context, channelID string, beforeID *string, limit int) ([]domain.Message, bool, error)
-	GetAfter(ctx context.Context, channelID, afterID string) ([]domain.Message, error)
+	GetAfter(ctx context.Context, channelID, afterID string) ([]domain.Message, bool, error)
 }
 
-// Messages maneja GET /api/v1/channels/{channelId}/messages.
+// Messages handles GET /api/v1/channels/{channelId}/messages.
 //
-// Sin query params: devuelve los últimos defaultHistoryLimit mensajes del canal.
-// ?before=<messageId>: devuelve mensajes anteriores a ese id (scroll hacia arriba).
-// ?after=<messageId>: devuelve mensajes posteriores a ese id (resync al reconectar).
-// ?limit=N: sobreescribe el límite (máx maxHistoryLimit, solo aplica a before/sin params).
+// Without query params: returns the last defaultHistoryLimit messages.
+// ?before=<messageId>: messages before that cursor (scroll up pagination).
+// ?after=<messageId>: messages after that cursor (reconnect resync). Returns 404 if the anchor does not exist in the channel.
+// ?limit=N: overrides the limit (max maxHistoryLimit, only applies to before/no-params).
 //
-// Requiere X-User-Id (inyectado por el gateway). El usuario debe ser miembro
-// activo del servidor dueño del canal.
+// Requires X-User-Id injected by the gateway. The user must be an active member
+// of the server that owns the channel.
 func Messages(auth Authorization, store MessageHistoryStore, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		raw := r.Header.Get("X-User-Id")
 		if raw == "" {
-			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "missing X-User-Id")
+			problem.Unauthorized(w, r, "missing X-User-Id")
 			return
 		}
 		id, err := uuid.Parse(raw)
 		if err != nil {
-			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "invalid X-User-Id")
+			problem.Unauthorized(w, r, "invalid X-User-Id")
 			return
 		}
 		userID := id.String()
@@ -53,42 +54,58 @@ func Messages(auth Authorization, store MessageHistoryStore, logger *slog.Logger
 
 		channel, err := auth.Channel(r.Context(), channelID)
 		if errors.Is(err, domain.ErrChannelNotFound) {
-			writeError(w, http.StatusNotFound, "CHANNEL_NOT_FOUND", "channel not found")
+			problem.NotFound(w, r, "channel not found")
 			return
 		}
 		if err != nil {
 			logger.Error("read channel projection failed", "channelId", channelID, "error", err)
-			writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error")
+			problem.Internal(w, r)
 			return
 		}
 
 		member, err := auth.IsActiveMember(r.Context(), channel.ServerID, userID)
 		if err != nil {
 			logger.Error("read membership projection failed", "serverId", channel.ServerID, "error", err)
-			writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error")
+			problem.Internal(w, r)
 			return
 		}
 		if !member {
-			writeError(w, http.StatusForbidden, "FORBIDDEN", "not a member of this server")
+			problem.Forbidden(w, r, "not a member of this server")
 			return
 		}
 
 		q := r.URL.Query()
 
 		if afterID := q.Get("after"); afterID != "" {
-			msgs, err := store.GetAfter(r.Context(), channelID, afterID)
-			if err != nil {
-				logger.Error("get after failed", "channelId", channelID, "error", err)
-				writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error")
+			if _, err := uuid.Parse(afterID); err != nil {
+				problem.BadRequest(w, r, "after must be a valid UUID")
 				return
 			}
-			writeJSON(w, historyResponse{Messages: toResponseSlice(msgs), HasMore: false})
+			msgs, hasMore, err := store.GetAfter(r.Context(), channelID, afterID)
+			if errors.Is(err, domain.ErrAfterAnchorNotFound) {
+				problem.NotFound(w, r, "after anchor not found in this channel")
+				return
+			}
+			if err != nil {
+				logger.Error("get after failed", "channelId", channelID, "error", err)
+				problem.Internal(w, r)
+				return
+			}
+			writeJSON(w, historyResponse{Data: toResponseSlice(msgs), HasMore: hasMore})
 			return
 		}
 
+		if rawLimit := q.Get("limit"); rawLimit != "" {
+			n, err := strconv.Atoi(rawLimit)
+			if err != nil || n <= 0 {
+				problem.BadRequest(w, r, "limit must be a positive integer")
+				return
+			}
+		}
+
 		limit := defaultHistoryLimit
-		if raw := q.Get("limit"); raw != "" {
-			if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+		if rawLimit := q.Get("limit"); rawLimit != "" {
+			if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 {
 				if n > maxHistoryLimit {
 					n = maxHistoryLimit
 				}
@@ -98,16 +115,20 @@ func Messages(auth Authorization, store MessageHistoryStore, logger *slog.Logger
 
 		var beforeID *string
 		if b := q.Get("before"); b != "" {
+			if _, err := uuid.Parse(b); err != nil {
+				problem.BadRequest(w, r, "before must be a valid UUID")
+				return
+			}
 			beforeID = &b
 		}
 
 		msgs, hasMore, err := store.GetHistory(r.Context(), channelID, beforeID, limit)
 		if err != nil {
 			logger.Error("get history failed", "channelId", channelID, "error", err)
-			writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error")
+			problem.Internal(w, r)
 			return
 		}
-		writeJSON(w, historyResponse{Messages: toResponseSlice(msgs), HasMore: hasMore})
+		writeJSON(w, historyResponse{Data: toResponseSlice(msgs), HasMore: hasMore})
 	}
 }
 
@@ -122,8 +143,8 @@ type messageResponse struct {
 }
 
 type historyResponse struct {
-	Messages []messageResponse `json:"messages"`
-	HasMore  bool              `json:"hasMore"`
+	Data    []messageResponse `json:"data"`
+	HasMore bool              `json:"hasMore"`
 }
 
 func toResponseSlice(msgs []domain.Message) []messageResponse {
@@ -147,15 +168,4 @@ func writeJSON(w http.ResponseWriter, v any) {
 	if err := json.NewEncoder(w).Encode(v); err != nil {
 		slog.Error("write json response failed", "error", err)
 	}
-}
-
-func writeError(w http.ResponseWriter, status int, code, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"error": map[string]string{
-			"code":    code,
-			"message": message,
-		},
-	})
 }

@@ -16,7 +16,11 @@ const MessagesCollection = "messages"
 func MessagesIndexes() []mongo.IndexModel {
 	return []mongo.IndexModel{
 		{
-			Keys: bson.D{{Key: "channelId", Value: 1}, {Key: "createdAt", Value: 1}},
+			Keys: bson.D{
+				{Key: "channelId", Value: 1},
+				{Key: "createdAt", Value: 1},
+				{Key: "_id", Value: 1},
+			},
 		},
 		{
 			Keys:    bson.D{{Key: "channelId", Value: 1}, {Key: "clientMessageId", Value: 1}},
