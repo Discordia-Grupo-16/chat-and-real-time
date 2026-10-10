@@ -49,6 +49,90 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
 
+  /channels/{channelId}/messages:
+    get:
+      summary: Get message history for a channel
+      description: >
+        Returns messages for the channel in ascending order (oldest first).
+        Without query params: returns the last 50 messages (carga inicial).
+        ?before=<messageId>: messages older than that cursor (scroll-up pagination).
+        ?after=<messageId>: messages newer than that cursor (reconnect resync).
+          Returns 404 if the anchor message does not exist in this channel.
+        ?limit=N: overrides the page size (max 100, only applies to before/no-params).
+      parameters:
+        - name: channelId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Cursor for backwards pagination (scroll up). Messages older than this ID.
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Cursor for reconnection resync. Messages newer than this ID. Returns 404 if the anchor is not found in the channel.
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+          description: Page size override. Only applies to before/no-params requests. Capped at 100.
+      responses:
+        "200":
+          description: Messages retrieved successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, hasMore]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Message"
+                  hasMore:
+                    type: boolean
+                    description: >
+                      True when there are more messages available beyond the returned page.
+                      For ?after requests, true means the client must paginate further to
+                      catch up completely.
+        "400":
+          description: Invalid query parameters (bad UUID, non-positive limit).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "401":
+          description: Missing or invalid X-User-Id header.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "403":
+          description: The user is not an active member of the server that owns the channel.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: Channel not found, or ?after anchor ID does not exist in this channel.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+
   /ws:
     get:
       summary: Upgrade a WebSocket para el protocolo de tiempo real de chat
@@ -96,6 +180,51 @@ components:
       bearerFormat: JWT
 
   schemas:
+    ProblemDetails:
+      type: object
+      required: [type, title, status, detail, instance]
+      properties:
+        type:
+          type: string
+          example: about:blank
+        title:
+          type: string
+          example: Bad Request
+        status:
+          type: integer
+          example: 400
+        detail:
+          type: string
+          example: before must be a valid UUID
+        instance:
+          type: string
+          example: /api/v1/channels/abc/messages
+
+    Message:
+      type: object
+      required: [messageId, channelId, serverId, authorId, content, createdAt, clientMessageId]
+      properties:
+        messageId:
+          type: string
+          format: uuid
+        channelId:
+          type: string
+          format: uuid
+        serverId:
+          type: string
+          format: uuid
+        authorId:
+          type: string
+          format: uuid
+        content:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        clientMessageId:
+          type: string
+          format: uuid
+
     HealthStatus:
       type: object
       required: [status]

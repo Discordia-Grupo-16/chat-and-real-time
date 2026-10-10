@@ -197,11 +197,13 @@ miembro activo del servidor dueño del canal.
 Respuesta:
 
 ```json
-{ "messages": [ { "messageId": "...", "channelId": "...", "authorId": "...", "content": "...", "createdAt": "..." } ], "hasMore": true }
+{ "data": [ { "messageId": "...", "channelId": "...", "serverId": "...", "authorId": "...", "content": "...", "createdAt": "...", "clientMessageId": "..." } ], "hasMore": true }
 ```
 
-`hasMore: true` indica que hay mensajes más viejos disponibles. `?after`
-siempre devuelve `hasMore: false`.
+`hasMore: true` para carga inicial/`?before` indica que hay mensajes más
+viejos disponibles. Para `?after`, `hasMore: true` indica que la desconexión
+fue larga y hay más mensajes por recuperar: el cliente debe seguir paginando
+con `?after=<último messageId recibido>` hasta que `hasMore` sea `false`.
 
 ### Carga inicial del canal
 
@@ -217,14 +219,18 @@ mensajes que llegaron durante la desconexión se insertan al final de la
 lista. Si `afterID` no existe en el canal (id obsoleto) el servidor
 devuelve lista vacía sin error.
 
-El cliente desduplicа por `messageId` antes de insertar, por lo que si un
+El cliente deduplica por `messageId` antes de insertar, por lo que si un
 `MessageCreatedFrame` llega por WebSocket al mismo tiempo que la respuesta
 HTTP no aparece dos veces.
 
+Si el servidor devuelve 404 para `?after` (anchor obsoleto o perteneciente a
+otro canal), el cliente descarta el historial local del canal y recarga desde
+cero con una llamada sin params.
+
 ## Fuera de alcance del CP2
 
-- Roles y permisos por canal (CA3 de CP1 es "miembro del servidor puede
-  escribir en todos sus canales"; permisos granulares son CP2 pero aún
-  pendiente de integración con el bitmask de `community`).
+- Permisos granulares por canal (VIEW_CHANNEL bitmask): deuda conocida,
+  pendiente de integración con community (SCRUM-61). Hoy la autorización
+  comprueba únicamente que el usuario sea miembro activo del servidor.
 - AsyncAPI para unificar este documento con el catálogo de eventos —
-  mejora de CP2, no lo pide la consigna.
+  mejora pendiente, no requerida por la consigna.

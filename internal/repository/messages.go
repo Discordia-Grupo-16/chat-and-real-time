@@ -95,7 +95,10 @@ func (s *MessageStore) GetHistory(ctx context.Context, channelID string, beforeI
 
 	if beforeID != nil {
 		var anchor messageDoc
-		if err := s.coll.FindOne(ctx, bson.D{{Key: "_id", Value: *beforeID}}).Decode(&anchor); err != nil {
+		if err := s.coll.FindOne(ctx, bson.D{
+			{Key: "_id", Value: *beforeID},
+			{Key: "channelId", Value: channelID},
+		}).Decode(&anchor); err != nil {
 			if errors.Is(err, mongo.ErrNoDocuments) {
 				return nil, false, nil
 			}
@@ -145,11 +148,11 @@ func (s *MessageStore) GetHistory(ctx context.Context, channelID string, beforeI
 }
 
 // GetAfter devuelve los mensajes del canal posteriores al mensaje con afterID,
-// en orden ascendente. Lo usa el cliente al reconectar: manda el último
-// messageId que recibió y recupera lo que se perdió durante la desconexión.
-// Si afterID no existe en el canal, devuelve slice vacío (sin error): el
-// cliente simplemente no perdió nada o tiene un id obsoleto.
-func (s *MessageStore) GetAfter(ctx context.Context, channelID, afterID string) ([]domain.Message, error) {
+// en orden ascendente, y hasMore=true si hay más mensajes disponibles después
+// de los devueltos. Lo usa el cliente al reconectar: manda el último messageId
+// que recibió y recupera lo que se perdió durante la desconexión.
+// Si afterID no existe en el canal, devuelve domain.ErrAfterAnchorNotFound.
+func (s *MessageStore) GetAfter(ctx context.Context, channelID, afterID string) ([]domain.Message, bool, error) {
 	var anchor messageDoc
 	err := s.coll.FindOne(ctx, bson.D{
 		{Key: "_id", Value: afterID},
@@ -157,9 +160,9 @@ func (s *MessageStore) GetAfter(ctx context.Context, channelID, afterID string) 
 	}).Decode(&anchor)
 	if err != nil {
 		if errors.Is(err, mongo.ErrNoDocuments) {
-			return nil, nil
+			return nil, false, domain.ErrAfterAnchorNotFound
 		}
-		return nil, fmt.Errorf("find after anchor: %w", err)
+		return nil, false, fmt.Errorf("find after anchor: %w", err)
 	}
 
 	filter := bson.D{
@@ -173,26 +176,32 @@ func (s *MessageStore) GetAfter(ctx context.Context, channelID, afterID string) 
 		}},
 	}
 
+	const afterLimit = 200
 	opts := options.Find().
 		SetSort(bson.D{{Key: "createdAt", Value: 1}, {Key: "_id", Value: 1}}).
-		SetLimit(200)
+		SetLimit(int64(afterLimit + 1))
 
 	cur, err := s.coll.Find(ctx, filter, opts)
 	if err != nil {
-		return nil, fmt.Errorf("find after: %w", err)
+		return nil, false, fmt.Errorf("find after: %w", err)
 	}
 	defer cur.Close(ctx)
 
 	var docs []messageDoc
 	if err := cur.All(ctx, &docs); err != nil {
-		return nil, fmt.Errorf("decode after: %w", err)
+		return nil, false, fmt.Errorf("decode after: %w", err)
+	}
+
+	hasMore := len(docs) > afterLimit
+	if hasMore {
+		docs = docs[:afterLimit]
 	}
 
 	msgs := make([]domain.Message, len(docs))
 	for i, d := range docs {
 		msgs[i] = toMessage(d)
 	}
-	return msgs, nil
+	return msgs, hasMore, nil
 }
 
 func toMessage(d messageDoc) domain.Message {

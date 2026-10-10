@@ -217,9 +217,10 @@ func TestMessageStore_GetAfter_ReturnsMissedMessagesInAscendingOrder(t *testing.
 	_, _, _ = store.Create(context.Background(), newTestMessageAt(ch, uuid.NewString(), "missed-1", base.Add(-time.Second)))
 	_, _, _ = store.Create(context.Background(), newTestMessageAt(ch, uuid.NewString(), "missed-2", base))
 
-	got, err := store.GetAfter(context.Background(), ch, anchor.ID)
+	got, hasMore, err := store.GetAfter(context.Background(), ch, anchor.ID)
 
 	require.NoError(t, err)
+	assert.False(t, hasMore)
 	require.Len(t, got, 2)
 	assert.Equal(t, "missed-1", got[0].Content)
 	assert.Equal(t, "missed-2", got[1].Content)
@@ -230,9 +231,9 @@ func TestMessageStore_GetAfter_UnknownID_ReturnsNil(t *testing.T) {
 	ch := uuid.NewString()
 	_, _, _ = store.Create(context.Background(), newTestMessage(ch, uuid.NewString(), "hola"))
 
-	got, err := store.GetAfter(context.Background(), ch, uuid.NewString())
+	got, _, err := store.GetAfter(context.Background(), ch, uuid.NewString())
 
-	require.NoError(t, err)
+	assert.ErrorIs(t, err, domain.ErrAfterAnchorNotFound)
 	assert.Nil(t, got)
 }
 
@@ -241,8 +242,33 @@ func TestMessageStore_GetAfter_NoMessagesAfterLatest_ReturnsEmpty(t *testing.T) 
 	ch := uuid.NewString()
 	last, _, _ := store.Create(context.Background(), newTestMessage(ch, uuid.NewString(), "ultimo"))
 
-	got, err := store.GetAfter(context.Background(), ch, last.ID)
+	got, hasMore, err := store.GetAfter(context.Background(), ch, last.ID)
 
 	require.NoError(t, err)
+	assert.False(t, hasMore)
 	assert.Empty(t, got)
+}
+
+func TestMessageStore_GetHistory_WithEqualCreatedAt_CursorFallsBackToID(t *testing.T) {
+	store, _ := messageStoreForTest(t)
+	ch := uuid.NewString()
+	sameTime := time.Now().UTC().Truncate(time.Millisecond)
+
+	for i := range 3 {
+		_, _, err := store.Create(context.Background(), newTestMessageAt(ch, uuid.NewString(), fmt.Sprintf("msg-%d", i), sameTime))
+		require.NoError(t, err)
+	}
+
+	// Get initial history to discover the sort order (by _id when createdAt is equal).
+	all, _, err := store.GetHistory(context.Background(), ch, nil, 10)
+	require.NoError(t, err)
+	require.Len(t, all, 3)
+
+	// Use the last message (largest _id in sort order) as the before anchor.
+	anchor := all[2].ID
+	got, _, err := store.GetHistory(context.Background(), ch, &anchor, 10)
+	require.NoError(t, err)
+	require.Len(t, got, 2, "cursor with equal createdAt must fall back to _id ordering")
+	assert.Equal(t, all[0].ID, got[0].ID)
+	assert.Equal(t, all[1].ID, got[1].ID)
 }

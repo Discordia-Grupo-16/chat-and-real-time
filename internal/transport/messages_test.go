@@ -16,24 +16,45 @@ import (
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/transport"
 )
 
-// memHistoryStore implementa transport.MessageHistoryStore en memoria.
+// memHistoryStore implements transport.MessageHistoryStore in memory.
 type memHistoryStore struct {
-	history []domain.Message
-	hasMore bool
-	after   []domain.Message
-	err     error
+	history      []domain.Message
+	hasMore      bool
+	after        []domain.Message
+	afterHasMore bool
+	afterMissing bool // simulates ErrAfterAnchorNotFound
+	err          error
 }
 
 func (s *memHistoryStore) GetHistory(_ context.Context, _ string, _ *string, _ int) ([]domain.Message, bool, error) {
 	return s.history, s.hasMore, s.err
 }
 
-func (s *memHistoryStore) GetAfter(_ context.Context, _, _ string) ([]domain.Message, error) {
-	return s.after, s.err
+func (s *memHistoryStore) GetAfter(_ context.Context, _, _ string) ([]domain.Message, bool, error) {
+	if s.afterMissing {
+		return nil, false, domain.ErrAfterAnchorNotFound
+	}
+	return s.after, s.afterHasMore, s.err
 }
 
-// historyServer levanta un httptest.Server con el handler Messages registrado
-// en la ruta que usa el chat service (sin prefijo /api/v1, que el gateway ya strippeó).
+// recordingHistoryStore wraps memHistoryStore and captures the args passed to GetHistory.
+type recordingHistoryStore struct {
+	memHistoryStore
+	calledWithBeforeID *string
+	calledWithLimit    int
+}
+
+func (s *recordingHistoryStore) GetHistory(ctx context.Context, channelID string, beforeID *string, limit int) ([]domain.Message, bool, error) {
+	s.calledWithBeforeID = beforeID
+	s.calledWithLimit = limit
+	return s.memHistoryStore.GetHistory(ctx, channelID, beforeID, limit)
+}
+
+func (s *recordingHistoryStore) GetAfter(ctx context.Context, channelID, afterID string) ([]domain.Message, bool, error) {
+	return s.memHistoryStore.GetAfter(ctx, channelID, afterID)
+}
+
+// historyServer spins up an httptest.Server with the Messages handler registered.
 func historyServer(auth transport.Authorization, store transport.MessageHistoryStore) *httptest.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /channels/{channelId}/messages", transport.Messages(auth, store, discardLogger()))
@@ -74,16 +95,16 @@ func TestMessages_HappyPath_ReturnsHistory(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	var body struct {
-		Messages []struct {
+		Data []struct {
 			MessageID string `json:"messageId"`
 			Content   string `json:"content"`
-		} `json:"messages"`
+		} `json:"data"`
 		HasMore bool `json:"hasMore"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 	assert.False(t, body.HasMore)
-	require.Len(t, body.Messages, 1)
-	assert.Equal(t, "hola", body.Messages[0].Content)
+	require.Len(t, body.Data, 1)
+	assert.Equal(t, "hola", body.Data[0].Content)
 }
 
 func TestMessages_HasMore_IsForwardedToClient(t *testing.T) {
@@ -102,24 +123,113 @@ func TestMessages_HasMore_IsForwardedToClient(t *testing.T) {
 }
 
 func TestMessages_WithAfterParam_ReturnsResyncMessages(t *testing.T) {
+	afterID := "22222222-0000-4000-8000-000000000002"
 	store := &memHistoryStore{after: []domain.Message{testMessage("perdido")}}
 	srv := historyServer(memberOfTestChannel(), store)
 	defer srv.Close()
 
-	resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages?after=some-id", testUserID)
+	resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages?after="+afterID, testUserID)
 	defer resp.Body.Close()
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	var body struct {
-		Messages []struct {
+		Data []struct {
 			Content string `json:"content"`
-		} `json:"messages"`
+		} `json:"data"`
 		HasMore bool `json:"hasMore"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
-	assert.False(t, body.HasMore, "after siempre devuelve hasMore=false")
-	require.Len(t, body.Messages, 1)
-	assert.Equal(t, "perdido", body.Messages[0].Content)
+	assert.False(t, body.HasMore)
+	require.Len(t, body.Data, 1)
+	assert.Equal(t, "perdido", body.Data[0].Content)
+}
+
+func TestMessages_AfterHasMore_IsForwarded(t *testing.T) {
+	afterID := "22222222-0000-4000-8000-000000000002"
+	store := &memHistoryStore{after: []domain.Message{testMessage("perdido")}, afterHasMore: true}
+	srv := historyServer(memberOfTestChannel(), store)
+	defer srv.Close()
+
+	resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages?after="+afterID, testUserID)
+	defer resp.Body.Close()
+
+	var body struct {
+		HasMore bool `json:"hasMore"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	assert.True(t, body.HasMore, "hasMore from GetAfter must be forwarded to the client")
+}
+
+func TestMessages_AfterUnknownAnchor_ReturnsNotFound(t *testing.T) {
+	afterID := "22222222-0000-4000-8000-000000000002"
+	store := &memHistoryStore{afterMissing: true}
+	srv := historyServer(memberOfTestChannel(), store)
+	defer srv.Close()
+
+	resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages?after="+afterID, testUserID)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+}
+
+func TestMessages_InvalidAfterUUID_ReturnsBadRequest(t *testing.T) {
+	store := &memHistoryStore{}
+	srv := historyServer(memberOfTestChannel(), store)
+	defer srv.Close()
+
+	resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages?after=not-a-uuid", testUserID)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+func TestMessages_InvalidBeforeUUID_ReturnsBadRequest(t *testing.T) {
+	store := &memHistoryStore{}
+	srv := historyServer(memberOfTestChannel(), store)
+	defer srv.Close()
+
+	resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages?before=not-a-uuid", testUserID)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+func TestMessages_InvalidLimit_ReturnsBadRequest(t *testing.T) {
+	store := &memHistoryStore{}
+	srv := historyServer(memberOfTestChannel(), store)
+	defer srv.Close()
+
+	for _, bad := range []string{"abc", "-1", "0"} {
+		resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages?limit="+bad, testUserID)
+		resp.Body.Close()
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "limit=%s should be 400", bad)
+	}
+}
+
+func TestMessages_LimitClamp_CapsAt100(t *testing.T) {
+	rec := &recordingHistoryStore{memHistoryStore: memHistoryStore{}}
+	srv := historyServer(memberOfTestChannel(), rec)
+	defer srv.Close()
+
+	resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages?limit=999", testUserID)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, 100, rec.calledWithLimit)
+}
+
+func TestMessages_BeforeIDPassedToStore(t *testing.T) {
+	beforeID := "11111111-0000-4000-8000-000000000001"
+	rec := &recordingHistoryStore{memHistoryStore: memHistoryStore{history: []domain.Message{testMessage("hola")}}}
+	srv := historyServer(memberOfTestChannel(), rec)
+	defer srv.Close()
+
+	resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages?before="+beforeID, testUserID)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NotNil(t, rec.calledWithBeforeID)
+	assert.Equal(t, beforeID, *rec.calledWithBeforeID)
 }
 
 func TestMessages_MissingUserID_ReturnsUnauthorized(t *testing.T) {
