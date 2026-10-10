@@ -16,9 +16,9 @@ jobs:
   ci:
     uses: Discordia-Grupo-16/discordia-ci/.github/workflows/go-service.yml@v1
     with:
-      # Same line as go.mod (toolchain go1.25.13) and the Dockerfile
-      # (golang:1.25-alpine), so `vuln` scans the standard library that ships.
-      go-version: "1.25"
+      # Same line as go.mod (toolchain go1.26.9) and the Dockerfile
+      # (golang:1.26-alpine), so `vuln` scans the standard library that ships.
+      go-version: "1.26"
       coverage-threshold: 70
       # The repository tests skip themselves without a real Mongo; without it
       # the persistence layer sits at 0% and the gate still passes.
