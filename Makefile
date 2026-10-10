@@ -24,7 +24,7 @@ test-cover:
 # vez de en el host, así funciona igual en cualquier SO de quien lo ejecute y
 # en CI.
 test-race:
-	docker run --rm -v "$(CURDIR)":/src -w /src golang:1.25-alpine sh -c \
+	docker run --rm -v "$(CURDIR)":/src -w /src golang:1.26-alpine sh -c \
 		"apk add --no-cache gcc musl-dev >/dev/null && CGO_ENABLED=1 go test -race ./..."
 
 lint:
