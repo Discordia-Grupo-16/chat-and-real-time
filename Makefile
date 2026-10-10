@@ -28,7 +28,7 @@ test-race:
 		"apk add --no-cache gcc musl-dev >/dev/null && CGO_ENABLED=1 go test -race ./..."
 
 lint:
-	docker run --rm -v "$(CURDIR)":/src -w /src golangci/golangci-lint:v2.7.0 golangci-lint run
+	docker run --rm -v "$(CURDIR)":/src -w /src golangci/golangci-lint:$(GOLANGCI_LINT_VERSION) golangci-lint run
 
 docker-build:
 	docker build -t discordia-chat:local .
@@ -43,8 +43,9 @@ compose-down:
 
 # Security tooling is pinned: an analyser that updates itself turns an unrelated
 # push red, and CI must run exactly what a developer can run locally.
-GOSEC_VERSION       := v2.29.0
-GOVULNCHECK_VERSION := v1.3.0
+GOLANGCI_LINT_VERSION := v2.9.0
+GOSEC_VERSION         := v2.29.0
+GOVULNCHECK_VERSION   := v1.3.0
 
 # The assignment requires at least 70% coverage on backend services.
 # CI overrides it with `make cover COVER_MIN=<n>`.
