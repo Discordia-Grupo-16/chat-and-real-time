@@ -169,6 +169,7 @@ type serviceInstance struct {
 	hub        *realtime.Hub
 	busClient  *pubsub.Client
 	projection *repository.ProjectionStore
+	messages   *repository.MessageStore
 	wsURL      string
 }
 
@@ -211,6 +212,7 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 		hub:        hub,
 		busClient:  busClient,
 		projection: projection,
+		messages:   messages,
 		wsURL:      "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws",
 	}
 }
@@ -237,4 +239,102 @@ func readFrame(t *testing.T, conn *websocket.Conn) map[string]any {
 	var frame map[string]any
 	require.NoError(t, json.Unmarshal(payload, &frame))
 	return frame
+}
+
+// TestIntegration_AbruptDisconnect_SystemRemainsStableAndMessageIsPersisted
+// prueba §5.3 del protocolo: cortar la conexión WebSocket en mitad de la
+// sesión (sin close frame, como si cayera la red) no traba el hub ni impide
+// que otros clientes sigan enviando mensajes; el mensaje enviado después de
+// la desconexión queda en Mongo y el cliente reconectado puede recuperarlo
+// via ?after=<último messageId conocido>.
+func TestIntegration_AbruptDisconnect_SystemRemainsStableAndMessageIsPersisted(t *testing.T) {
+	testcontainers.SkipIfProviderIsNotHealthy(t)
+
+	ctx := context.Background()
+	suffix := uuid.NewString()[:8]
+
+	mongoContainer, err := tcmongodb.Run(ctx, "mongo:7")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mongoContainer.Terminate(ctx) })
+
+	rabbitContainer, err := tcrabbitmq.Run(ctx, "rabbitmq:4-management")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rabbitContainer.Terminate(ctx) })
+
+	mongoURI, err := mongoContainer.ConnectionString(ctx)
+	require.NoError(t, err)
+	amqpURL, err := rabbitContainer.AmqpURL(ctx)
+	require.NoError(t, err)
+
+	t.Setenv("SERVICE_NAME", "chat")
+	t.Setenv("RABBITMQ_URL", amqpURL)
+	t.Setenv("RABBITMQ_EXCHANGE", "discordia.events.chat-itest-"+suffix)
+	t.Setenv("RABBITMQ_DEAD_LETTER_EXCHANGE", "discordia.events.chat-itest-"+suffix+".dlx")
+
+	cfg := config.Config{
+		MongoURI:                    mongoURI,
+		MongoDB:                     "discordia_chat_itest_" + suffix,
+		MongoMaxPoolSize:            20,
+		MongoConnectTimeout:         10 * time.Second,
+		MongoServerSelectionTimeout: 10 * time.Second,
+		MongoOperationTimeout:       10 * time.Second,
+		MaxMessageLength:            2000,
+	}
+
+	instance := newServiceInstance(ctx, t, cfg)
+
+	serverID := uuid.NewString()
+	channelID := uuid.NewString()
+	userA := uuid.NewString()
+	userB := uuid.NewString()
+
+	seedCommunityState(ctx, t, instance.busClient, instance.projection, serverID, channelID, userA, userB)
+
+	wsA := instance.connectAs(t, userA)
+	wsB := instance.connectAs(t, userB)
+
+	// Primer mensaje: confirma que B está suscripto y recibe normalmente.
+	msg1ID := uuid.NewString()
+	require.NoError(t, wsA.WriteJSON(realtime.MessageSendFrame{
+		Type:            realtime.FrameTypeMessageSend,
+		ChannelID:       channelID,
+		Content:         "primer mensaje",
+		ClientMessageID: msg1ID,
+	}))
+	ack1 := readFrame(t, wsA)
+	assert.Equal(t, realtime.FrameTypeMessageAck, ack1["type"])
+	readFrame(t, wsA) // message.created para A
+	readFrame(t, wsB) // message.created para B — confirma que está suscripto
+
+	// B se desconecta de forma abrupta: cierra la conexión TCP sin enviar un
+	// close frame WebSocket, como lo haría una caída de red.
+	require.NoError(t, wsB.Close())
+
+	require.Eventually(t, func() bool {
+		return !instance.hub.HasUser(userB)
+	}, 5*time.Second, 50*time.Millisecond,
+		"el hub debe limpiar el slot de userB cuando la conexión se cierra")
+
+	// A envía un segundo mensaje con B desconectado: el hub no debe trabarse
+	// ni entrar en pánico intentando entregar al slot vacío de B.
+	msg2ID := uuid.NewString()
+	require.NoError(t, wsA.WriteJSON(realtime.MessageSendFrame{
+		Type:            realtime.FrameTypeMessageSend,
+		ChannelID:       channelID,
+		Content:         "segundo mensaje, B desconectado",
+		ClientMessageID: msg2ID,
+	}))
+
+	ack2 := readFrame(t, wsA)
+	assert.Equal(t, realtime.FrameTypeMessageAck, ack2["type"])
+	assert.Equal(t, msg2ID, ack2["clientMessageId"])
+
+	created2 := readFrame(t, wsA)
+	assert.Equal(t, realtime.FrameTypeMessageCreated, created2["type"])
+
+	// Ambos mensajes están en Mongo: cuando B reconecte puede recuperar el
+	// segundo via GET /api/v1/channels/{channelId}/messages?after=<msg1ID>.
+	msgs, _, err := instance.messages.GetHistory(ctx, channelID, nil, 10)
+	require.NoError(t, err)
+	assert.Len(t, msgs, 2, "ambos mensajes deben quedar persistidos en Mongo")
 }
