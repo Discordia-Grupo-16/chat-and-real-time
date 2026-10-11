@@ -213,19 +213,27 @@ anteriores usando `?before=<messageId>` del mensaje más viejo visible.
 
 ### Reconexión sin pérdida
 
-Cuando el cliente detecta la transición `RECONNECTING → OPEN`, por cada
-canal que tenía mensajes en memoria pide `?after=<último messageId>`. Los
-mensajes que llegaron durante la desconexión se insertan al final de la
-lista. Si `afterID` no existe en el canal (id obsoleto) el servidor
-devuelve lista vacía sin error.
+En cada transición a `OPEN` (no solo desde `RECONNECTING`: cubre también el
+resume en mobile y la brecha entre la carga HTTP inicial y la apertura del
+socket), por cada canal con historial ya cargado el cliente pide
+`?after=<último messageId>`. Si el canal tenía historial cargado pero sin
+mensajes, recarga la carga inicial (llamada sin params).
+
+Los mensajes que llegaron durante la desconexión se insertan al final de la
+lista. Si `?after` devuelve `hasMore: true` el cliente sigue paginando hasta
+agotarlo (máximo 20 páginas por resync para evitar loops). Un
+`AbortController` por ciclo de `open` cancela el resync si el socket se
+cierra de nuevo antes de completarlo.
 
 El cliente deduplica por `messageId` antes de insertar, por lo que si un
 `MessageCreatedFrame` llega por WebSocket al mismo tiempo que la respuesta
-HTTP no aparece dos veces.
+HTTP no aparece dos veces. Los mensajes se ordenan por `(createdAt, messageId)`
+al insertar para mantener el orden correcto cuando un mensaje en vivo llega
+antes que la respuesta del resync.
 
-Si el servidor devuelve 404 para `?after` (anchor obsoleto o perteneciente a
-otro canal), el cliente descarta el historial local del canal y recarga desde
-cero con una llamada sin params.
+Si el servidor devuelve 404 (anchor obsoleto o de otro canal) el cliente
+descarta el historial local del canal y recarga desde cero con una llamada
+sin params.
 
 ## Fuera de alcance del CP2
 
