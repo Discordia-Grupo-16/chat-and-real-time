@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -82,11 +83,81 @@ type UserSuspended struct {
 	OccurredAt time.Time // el del envelope
 }
 
+// revocationLeeway es cuánto antes de la firma nueva corta la revocación de
+// los tokens de la sala anterior, para que el token recién firmado no quede
+// alcanzado aunque los relojes de chat y LiveKit difieran un poco.
+const revocationLeeway = time.Second
+
 // IssueToken autoriza a userID en channelID y le firma un token para la sala
 // del canal (CA1 y CA2 de SCRUM-51, Unirse a canal de voz de servidor). Si
-// tenía otra sala, lo saca de ella (CA3 de SCRUM-51).
-func (s *Service) IssueToken(_ context.Context, _, _, _ string) (domain.VoiceToken, error) {
-	return domain.VoiceToken{}, errNotImplemented
+// tenía otra sala, lo saca de ella (CA3 de SCRUM-51); si eso falla, lo
+// registra con correlationID y entrega el token igual, para no bloquear la
+// unión.
+//
+// Devuelve domain.ErrVoiceUnavailable, domain.ErrChannelNotFound,
+// access.ErrForbidden, domain.ErrNotVoiceChannel o un error de
+// infraestructura.
+func (s *Service) IssueToken(ctx context.Context, userID, channelID, correlationID string) (domain.VoiceToken, error) {
+	if !s.isVoiceEnabled() {
+		return domain.VoiceToken{}, domain.ErrVoiceUnavailable
+	}
+
+	// TODO(SCRUM-61): pedir VIEW_CHANNEL y CONNECT en el canal cuando chat
+	// tenga los permisos en la proyección.
+	channel, err := access.AuthorizeChannel(ctx, s.auth, channelID, userID)
+	if err != nil {
+		return domain.VoiceToken{}, err
+	}
+	if channel.Type != domain.ChannelTypeVoice {
+		return domain.VoiceToken{}, domain.ErrNotVoiceChannel
+	}
+
+	now := s.now().UTC()
+	previous, err := s.sessions.Swap(ctx, domain.VoiceSession{
+		UserID:    userID,
+		ChannelID: channel.ID,
+		ServerID:  channel.ServerID,
+		JoinedAt:  now,
+	})
+	if err != nil {
+		return domain.VoiceToken{}, fmt.Errorf("swap voice session: %w", err)
+	}
+	if previous != nil && previous.ChannelID != channel.ID {
+		s.evictFromPreviousRoom(ctx, *previous, now, correlationID)
+	}
+
+	token, err := s.signer.Sign(userID, channel.ID)
+	if err != nil {
+		return domain.VoiceToken{}, fmt.Errorf("sign voice token: %w", err)
+	}
+	return token, nil
+}
+
+// evictFromPreviousRoom saca al usuario de la sala anterior. Un fallo se
+// registra y no se devuelve: la unión nueva sigue igual.
+func (s *Service) evictFromPreviousRoom(ctx context.Context, previous domain.VoiceSession, now time.Time, correlationID string) {
+	ctx, cancel := context.WithTimeout(ctx, s.apiTimeout)
+	defer cancel()
+
+	err := s.rooms.Evict(ctx, Eviction{
+		RoomName:     previous.ChannelID,
+		Identity:     previous.UserID,
+		Reason:       domain.VoiceDisconnectReasonOtherDevice,
+		RevokeBefore: now.Add(-revocationLeeway),
+	})
+	if err != nil {
+		s.logger.WarnContext(ctx, "evict from previous voice room failed",
+			"correlationId", correlationID,
+			"userId", previous.UserID,
+			"channelId", previous.ChannelID,
+			"error", err,
+		)
+	}
+}
+
+// isVoiceEnabled dice si se configuró LiveKit con WithLiveKit.
+func (s *Service) isVoiceEnabled() bool {
+	return s.signer != nil && s.rooms != nil
 }
 
 // OnMemberLeft corta la llamada de quien dejó el servidor.
