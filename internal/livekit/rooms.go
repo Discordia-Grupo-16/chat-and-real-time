@@ -2,9 +2,14 @@ package livekit
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
+	"github.com/livekit/protocol/livekit"
 	lksdk "github.com/livekit/server-sdk-go/v2"
+	"github.com/twitchtv/twirp"
 
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/voice"
 )
 
@@ -25,12 +30,43 @@ func NewRoomAdmin(apiURL, apiKey, apiSecret string) *RoomAdmin {
 // Evict escribe el motivo en el atributo del participante y después lo saca
 // de la sala, revocando sus tokens anteriores a e.RevokeBefore. Si el
 // participante o la sala ya no existen, devuelve nil.
-func (a *RoomAdmin) Evict(_ context.Context, _ voice.Eviction) error {
-	return errNotImplemented
+//
+// RemoveParticipant se llama aunque la actualización no encuentre al
+// participante: en LiveKit Cloud también revoca el token de quien ya se fue.
+func (a *RoomAdmin) Evict(ctx context.Context, e voice.Eviction) error {
+	_, err := a.client.UpdateParticipant(ctx, &livekit.UpdateParticipantRequest{
+		Room:       e.RoomName,
+		Identity:   e.Identity,
+		Attributes: map[string]string{domain.VoiceDisconnectReasonAttribute: string(e.Reason)},
+	})
+	if err != nil && !isNotFound(err) {
+		return fmt.Errorf("livekit: update participant: %w", err)
+	}
+
+	_, err = a.client.RemoveParticipant(ctx, &livekit.RoomParticipantIdentity{
+		Room:          e.RoomName,
+		Identity:      e.Identity,
+		RevokeTokenTs: e.RevokeBefore.Unix(),
+	})
+	if err != nil && !isNotFound(err) {
+		return fmt.Errorf("livekit: remove participant: %w", err)
+	}
+	return nil
 }
 
 // DeleteRoom borra la sala y corta a todos sus participantes. Si la sala ya
 // no existe, devuelve nil.
-func (a *RoomAdmin) DeleteRoom(_ context.Context, _ string) error {
-	return errNotImplemented
+func (a *RoomAdmin) DeleteRoom(ctx context.Context, roomName string) error {
+	_, err := a.client.DeleteRoom(ctx, &livekit.DeleteRoomRequest{Room: roomName})
+	if err != nil && !isNotFound(err) {
+		return fmt.Errorf("livekit: delete room: %w", err)
+	}
+	return nil
+}
+
+// isNotFound dice si LiveKit respondió que la sala o el participante no
+// existen.
+func isNotFound(err error) bool {
+	twirpErr, ok := errors.AsType[twirp.Error](err)
+	return ok && twirpErr.Code() == twirp.NotFound
 }
