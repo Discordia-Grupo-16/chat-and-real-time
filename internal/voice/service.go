@@ -2,7 +2,6 @@ package voice
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -10,10 +9,6 @@ import (
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/access"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 )
-
-// errNotImplemented es provisorio, hasta que se implementen los métodos con
-// los nombres de los parámetros que hoy van en blanco.
-var errNotImplemented = errors.New("voice: not implemented")
 
 // Service emite tokens de voz y corta llamadas por pérdida de acceso.
 type Service struct {
@@ -160,17 +155,77 @@ func (s *Service) isVoiceEnabled() bool {
 	return s.signer != nil && s.rooms != nil
 }
 
-// OnMemberLeft corta la llamada de quien dejó el servidor.
-func (s *Service) OnMemberLeft(_ context.Context, _ MemberLeft) error {
-	return errNotImplemented
+// OnMemberLeft corta la llamada de quien dejó el servidor, si su sesión de
+// voz es de ese servidor y empezó antes del evento. Un error de LiveKit se
+// devuelve, para que el evento se reintente.
+func (s *Service) OnMemberLeft(ctx context.Context, e MemberLeft) error {
+	return s.cutSession(ctx, e.UserID, e.OccurredAt, e.Reason, func(session domain.VoiceSession) bool {
+		return session.ServerID == e.ServerID
+	})
 }
 
-// OnChannelDeleted corta a todos los participantes del canal borrado.
-func (s *Service) OnChannelDeleted(_ context.Context, _ string) error {
-	return errNotImplemented
+// OnChannelDeleted corta a todos los participantes del canal borrado y borra
+// sus sesiones. Un error de LiveKit se devuelve, para que el evento se
+// reintente.
+func (s *Service) OnChannelDeleted(ctx context.Context, channelID string) error {
+	if !s.isVoiceEnabled() {
+		return nil
+	}
+
+	roomCtx, cancel := context.WithTimeout(ctx, s.apiTimeout)
+	defer cancel()
+	if err := s.rooms.DeleteRoom(roomCtx, channelID); err != nil {
+		return fmt.Errorf("delete voice room: %w", err)
+	}
+	if err := s.sessions.DeleteByChannel(ctx, channelID); err != nil {
+		return fmt.Errorf("delete voice sessions of channel: %w", err)
+	}
+	return nil
 }
 
-// OnUserSuspended corta la llamada de la cuenta suspendida.
-func (s *Service) OnUserSuspended(_ context.Context, _ UserSuspended) error {
-	return errNotImplemented
+// OnUserSuspended corta la llamada de la cuenta suspendida, si empezó antes
+// del evento. Un error de LiveKit se devuelve, para que el evento se
+// reintente.
+func (s *Service) OnUserSuspended(ctx context.Context, e UserSuspended) error {
+	return s.cutSession(ctx, e.UserID, e.OccurredAt, domain.VoiceDisconnectReasonSuspended, nil)
+}
+
+// cutSession saca a userID de su sala con reason y borra su sesión. Solo
+// corta una sesión que empezó antes de occurredAt y que cumple matches (nil
+// acepta cualquiera): así un evento atrasado no corta una unión nueva, y un
+// evento repetido no encuentra nada que cortar.
+func (s *Service) cutSession(
+	ctx context.Context,
+	userID string,
+	occurredAt time.Time,
+	reason domain.VoiceDisconnectReason,
+	matches func(domain.VoiceSession) bool,
+) error {
+	if !s.isVoiceEnabled() {
+		return nil
+	}
+
+	session, err := s.sessions.Get(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("get voice session: %w", err)
+	}
+	if session == nil || !session.JoinedAt.Before(occurredAt) || (matches != nil && !matches(*session)) {
+		return nil
+	}
+
+	roomCtx, cancel := context.WithTimeout(ctx, s.apiTimeout)
+	defer cancel()
+	err = s.rooms.Evict(roomCtx, Eviction{
+		RoomName:     session.ChannelID,
+		Identity:     userID,
+		Reason:       reason,
+		RevokeBefore: s.now().UTC(),
+	})
+	if err != nil {
+		return fmt.Errorf("evict from voice room: %w", err)
+	}
+	if err := s.sessions.DeleteIfUnchanged(ctx, *session); err != nil {
+		return fmt.Errorf("delete voice session: %w", err)
+	}
+	return nil
 }
