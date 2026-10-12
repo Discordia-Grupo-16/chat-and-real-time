@@ -150,6 +150,35 @@ que muerden:
   header `community` publica `correlationId: ""`, `pubsub` rechaza el
   envelope y el evento termina en `chat.community-projection.dlq`.
 
+## Canal de voz
+
+`POST /channels/{channelId}/voice-tokens` autoriza al usuario de `X-User-Id`
+en el canal y le devuelve un token para la sala de LiveKit del canal
+(SCRUM-51, [ADR-0005](https://github.com/Discordia-Grupo-16/discordia-docs/blob/develop/adr/0005-tecnologia-del-canal-de-voz.md)).
+El audio no pasa por `chat`: el cliente se conecta directo a LiveKit con ese
+token. El contrato está en `discordia-docs/arquitectura/contratos/chat.yaml`.
+
+| Variable | Secreta | Para qué |
+|---|---|---|
+| `LIVEKIT_URL` | No | URL de LiveKit que recibe el cliente |
+| `LIVEKIT_API_URL` | No | URL que usa `chat` para la API de salas; si falta, `LIVEKIT_URL` |
+| `LIVEKIT_API_KEY` | Sí en la nube | Clave de la API. En local, `devkey` del modo dev |
+| `LIVEKIT_API_SECRET` | Sí en la nube | Firma los tokens. En local, `secret` del modo dev |
+| `VOICE_TOKEN_TTL` | No | Vida del token (default `10m`) |
+| `LIVEKIT_API_TIMEOUT` | No | Timeout de cada llamada a la API de salas (default `3s`) |
+
+En la nube, la clave y el secreto van como secretos del entorno
+([ADR-0007](https://github.com/Discordia-Grupo-16/discordia-docs/blob/develop/adr/0007-gestion-de-secretos.md)),
+nunca en el repo.
+
+**Sin configuración:** si falta `LIVEKIT_URL`, `LIVEKIT_API_KEY` o
+`LIVEKIT_API_SECRET`, `chat` arranca igual, loguea un warning y el endpoint
+responde `503` ("La voz no está disponible"). Así el CI y quien no trabaja en
+voz no necesitan LiveKit.
+
+La sesión de voz de cada usuario se guarda en la colección `voiceSessions`
+(una por usuario): unirse a otro canal saca al usuario del anterior.
+
 ## Docker
 
 ```bash

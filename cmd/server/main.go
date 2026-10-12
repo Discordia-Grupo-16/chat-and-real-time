@@ -12,9 +12,11 @@ import (
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/config"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/livekit"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/repository"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/transport"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/voice"
 )
 
 // shutdownTimeout acota cuánto se espera a que terminen los requests HTTP
@@ -43,8 +45,9 @@ func main() {
 
 	db := client.Database(cfg.MongoDB)
 	if err := repository.EnsureIndexes(ctx, db, repository.IndexSpecs{
-		repository.MessagesCollection:    repository.MessagesIndexes(),
-		repository.MembershipsCollection: repository.MembershipsIndexes(),
+		repository.MessagesCollection:      repository.MessagesIndexes(),
+		repository.MembershipsCollection:   repository.MembershipsIndexes(),
+		repository.VoiceSessionsCollection: repository.VoiceSessionsIndexes(),
 	}); err != nil {
 		logger.Error("mongo ensure indexes failed", "error", err)
 		os.Exit(1)
@@ -81,12 +84,27 @@ func main() {
 		logger,
 	)
 
+	// La voz es opcional por entorno: sin LiveKit configurado, chat arranca
+	// igual y el endpoint del token responde 503.
+	voiceOpts := []voice.Option{voice.WithLogger(logger)}
+	if cfg.VoiceEnabled() {
+		voiceOpts = append(voiceOpts, voice.WithLiveKit(
+			livekit.NewSigner(cfg.LiveKitAPIKey, cfg.LiveKitAPISecret, cfg.LiveKitURL, cfg.VoiceTokenTTL),
+			livekit.NewRoomAdmin(cfg.LiveKitAPIURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret),
+			cfg.LiveKitAPITimeout,
+		))
+	} else {
+		logger.Warn("voice disabled: LIVEKIT_URL, LIVEKIT_API_KEY or LIVEKIT_API_SECRET missing")
+	}
+	voiceService := voice.New(projection, repository.NewVoiceSessionStore(db), voiceOpts...)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)
 	mux.HandleFunc("/readyz", transport.Readyz(repository.MongoChecker{Client: client}))
 	mux.HandleFunc("/ws", transport.WebSocket(hub,
 		transport.NewSubscriptionsOnConnect(projection, logger),
 		messageSend, logger, cfg.MaxMessageLength))
+	mux.HandleFunc("POST /channels/{channelId}/voice-tokens", transport.VoiceToken(voiceService, logger))
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
