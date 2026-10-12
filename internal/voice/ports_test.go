@@ -139,10 +139,11 @@ type evictCall struct {
 
 // fakeRooms es un RoomAdmin que registra las llamadas.
 type fakeRooms struct {
-	mu       sync.Mutex
-	evicts   []evictCall
-	deleted  []string
-	evictErr error
+	mu        sync.Mutex
+	evicts    []evictCall
+	deleted   []string
+	evictErr  error
+	deleteErr error
 }
 
 func (f *fakeRooms) Evict(ctx context.Context, e Eviction) error {
@@ -157,5 +158,5 @@ func (f *fakeRooms) DeleteRoom(_ context.Context, roomName string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleted = append(f.deleted, roomName)
-	return nil
+	return f.deleteErr
 }

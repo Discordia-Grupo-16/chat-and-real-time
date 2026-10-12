@@ -260,3 +260,191 @@ func TestService_IssueToken(t *testing.T) {
 		})
 	}
 }
+
+// cutFixture arma un Service con LiveKit y una sesión de voz del usuario en
+// voiceChannelID, registrada en joinedAt.
+func newCutFixture(joinedAt time.Time) *issueFixture {
+	f := newIssueFixture()
+	f.sessions.byUser[userID] = domain.VoiceSession{
+		UserID:    userID,
+		ChannelID: voiceChannelID,
+		ServerID:  serverID,
+		JoinedAt:  joinedAt,
+	}
+	return f
+}
+
+func TestService_OnMemberLeft(t *testing.T) {
+	t.Parallel()
+
+	occurredAt := signedAt.Add(-time.Minute)
+	before := occurredAt.Add(-time.Hour)
+	tests := []struct {
+		name          string
+		joinedAt      time.Time
+		noSession     bool
+		event         MemberLeft
+		evictErr      error
+		expectedErr   error
+		expectEvicted bool
+	}{
+		{
+			name:          "se fue solo",
+			joinedAt:      before,
+			event:         MemberLeft{ServerID: serverID, UserID: userID, Reason: domain.VoiceDisconnectReasonLeftServer, OccurredAt: occurredAt},
+			expectEvicted: true,
+		},
+		{
+			name:          "lo expulsaron",
+			joinedAt:      before,
+			event:         MemberLeft{ServerID: serverID, UserID: userID, Reason: domain.VoiceDisconnectReasonKicked, OccurredAt: occurredAt},
+			expectEvicted: true,
+		},
+		{
+			name:          "lo banearon",
+			joinedAt:      before,
+			event:         MemberLeft{ServerID: serverID, UserID: userID, Reason: domain.VoiceDisconnectReasonBanned, OccurredAt: occurredAt},
+			expectEvicted: true,
+		},
+		{
+			name:     "sesión de otro servidor",
+			joinedAt: before,
+			event:    MemberLeft{ServerID: "otro-servidor", UserID: userID, Reason: domain.VoiceDisconnectReasonLeftServer, OccurredAt: occurredAt},
+		},
+		{
+			name:     "sesión posterior al evento",
+			joinedAt: occurredAt.Add(time.Second),
+			event:    MemberLeft{ServerID: serverID, UserID: userID, Reason: domain.VoiceDisconnectReasonLeftServer, OccurredAt: occurredAt},
+		},
+		{
+			name:      "sin sesión",
+			noSession: true,
+			event:     MemberLeft{ServerID: serverID, UserID: userID, Reason: domain.VoiceDisconnectReasonLeftServer, OccurredAt: occurredAt},
+		},
+		{
+			name:          "livekit falla y se devuelve el error para reintentar",
+			joinedAt:      before,
+			event:         MemberLeft{ServerID: serverID, UserID: userID, Reason: domain.VoiceDisconnectReasonLeftServer, OccurredAt: occurredAt},
+			evictErr:      errLiveKitDown,
+			expectedErr:   errLiveKitDown,
+			expectEvicted: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newCutFixture(tt.joinedAt)
+			if tt.noSession {
+				delete(f.sessions.byUser, userID)
+			}
+			f.rooms.evictErr = tt.evictErr
+
+			err := f.service(true).OnMemberLeft(context.Background(), tt.event)
+
+			if tt.expectedErr != nil {
+				require.ErrorIs(t, err, tt.expectedErr)
+			} else {
+				require.NoError(t, err)
+			}
+			if !tt.expectEvicted {
+				assert.Empty(t, f.rooms.evicts)
+				assert.Empty(t, f.sessions.deleted)
+				return
+			}
+			require.Len(t, f.rooms.evicts, 1)
+			assert.Equal(t, Eviction{
+				RoomName:     voiceChannelID,
+				Identity:     userID,
+				Reason:       tt.event.Reason,
+				RevokeBefore: signedAt,
+			}, f.rooms.evicts[0].eviction, "la revocación usa el reloj del servicio, no el occurredAt")
+			assert.True(t, f.rooms.evicts[0].hasDeadline)
+			if tt.expectedErr != nil {
+				assert.Empty(t, f.sessions.deleted, "si livekit falla, la sesión queda para el reintento")
+				return
+			}
+			require.Len(t, f.sessions.deleted, 1)
+			assert.Equal(t, voiceChannelID, f.sessions.deleted[0].ChannelID)
+		})
+	}
+}
+
+func TestService_OnMemberLeftIsIdempotent(t *testing.T) {
+	t.Parallel()
+	f := newCutFixture(signedAt.Add(-time.Hour))
+	service := f.service(true)
+	event := MemberLeft{ServerID: serverID, UserID: userID, Reason: domain.VoiceDisconnectReasonLeftServer, OccurredAt: signedAt}
+
+	require.NoError(t, service.OnMemberLeft(context.Background(), event))
+	require.NoError(t, service.OnMemberLeft(context.Background(), event))
+
+	assert.Len(t, f.rooms.evicts, 1)
+}
+
+func TestService_OnChannelDeleted(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		deleteErr   error
+		expectedErr error
+	}{
+		{name: "borra la sala y las sesiones"},
+		{name: "livekit falla y se devuelve el error para reintentar", deleteErr: errLiveKitDown, expectedErr: errLiveKitDown},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newCutFixture(signedAt.Add(-time.Hour))
+			f.rooms.deleteErr = tt.deleteErr
+
+			err := f.service(true).OnChannelDeleted(context.Background(), voiceChannelID)
+
+			assert.Equal(t, []string{voiceChannelID}, f.rooms.deleted)
+			if tt.expectedErr != nil {
+				require.ErrorIs(t, err, tt.expectedErr)
+				assert.Empty(t, f.sessions.channels)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []string{voiceChannelID}, f.sessions.channels)
+			assert.NotContains(t, f.sessions.byUser, userID)
+		})
+	}
+}
+
+func TestService_OnUserSuspended(t *testing.T) {
+	t.Parallel()
+
+	occurredAt := signedAt.Add(-time.Minute)
+	tests := []struct {
+		name          string
+		joinedAt      time.Time
+		expectEvicted bool
+	}{
+		{name: "sesión anterior a la suspensión", joinedAt: occurredAt.Add(-time.Hour), expectEvicted: true},
+		{name: "sesión posterior a la suspensión", joinedAt: occurredAt.Add(time.Second)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newCutFixture(tt.joinedAt)
+
+			err := f.service(true).OnUserSuspended(context.Background(), UserSuspended{UserID: userID, OccurredAt: occurredAt})
+
+			require.NoError(t, err)
+			if !tt.expectEvicted {
+				assert.Empty(t, f.rooms.evicts)
+				return
+			}
+			require.Len(t, f.rooms.evicts, 1)
+			assert.Equal(t, Eviction{
+				RoomName:     voiceChannelID,
+				Identity:     userID,
+				Reason:       domain.VoiceDisconnectReasonSuspended,
+				RevokeBefore: signedAt,
+			}, f.rooms.evicts[0].eviction)
+			assert.Len(t, f.sessions.deleted, 1)
+		})
+	}
+}
