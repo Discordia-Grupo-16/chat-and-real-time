@@ -1,0 +1,262 @@
+package voice
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/access"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+)
+
+const (
+	userID         = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+	serverID       = "0f4e1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
+	voiceChannelID = "9f1c0b6e-2a4d-4c1e-9b7a-1d2e3f4a5b6c"
+	otherVoiceID   = "7d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a"
+	textChannelID  = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f"
+	correlationID  = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"
+	apiTimeout     = 3 * time.Second
+)
+
+var (
+	signedAt       = time.Date(2026, 10, 12, 12, 0, 0, 0, time.UTC)
+	errStoreDown   = errors.New("store down")
+	errSignerDown  = errors.New("signer down")
+	errLiveKitDown = errors.New("livekit down")
+)
+
+// issueFixture agrupa los fakes de un caso de TestService_IssueToken.
+type issueFixture struct {
+	projection *fakeProjection
+	sessions   *fakeSessions
+	signer     *fakeSigner
+	rooms      *fakeRooms
+	logs       *bytes.Buffer
+}
+
+func newIssueFixture() *issueFixture {
+	return &issueFixture{
+		projection: &fakeProjection{
+			channels: map[string]domain.Channel{
+				voiceChannelID: {ID: voiceChannelID, ServerID: serverID, Name: "general", Type: domain.ChannelTypeVoice},
+				otherVoiceID:   {ID: otherVoiceID, ServerID: serverID, Name: "juegos", Type: domain.ChannelTypeVoice},
+				textChannelID:  {ID: textChannelID, ServerID: serverID, Name: "anuncios", Type: "text"},
+			},
+			members: map[string]bool{serverID + "/" + userID: true},
+		},
+		sessions: newFakeSessions(),
+		signer:   &fakeSigner{},
+		rooms:    &fakeRooms{},
+		logs:     &bytes.Buffer{},
+	}
+}
+
+func (f *issueFixture) service(withLiveKit bool) *Service {
+	opts := []Option{
+		WithClock(func() time.Time { return signedAt }),
+		WithLogger(slog.New(slog.NewJSONHandler(f.logs, nil))),
+	}
+	if withLiveKit {
+		opts = append(opts, WithLiveKit(f.signer, f.rooms, apiTimeout))
+	}
+	return New(f.projection, f.sessions, opts...)
+}
+
+// logRecords devuelve las líneas de log, decodificadas.
+func (f *issueFixture) logRecords(t *testing.T) []map[string]any {
+	t.Helper()
+	records := []map[string]any{}
+	for _, line := range strings.Split(strings.TrimSpace(f.logs.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		record := map[string]any{}
+		require.NoError(t, json.Unmarshal([]byte(line), &record))
+		records = append(records, record)
+	}
+	return records
+}
+
+// withPreviousSession registra una sala anterior del usuario.
+func (f *issueFixture) withPreviousSession(channelID string) {
+	f.sessions.byUser[userID] = domain.VoiceSession{
+		UserID:    userID,
+		ChannelID: channelID,
+		ServerID:  serverID,
+		JoinedAt:  signedAt.Add(-time.Hour),
+	}
+}
+
+func TestService_IssueToken(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		prepare     func(*issueFixture)
+		noLiveKit   bool
+		channelID   string
+		expectedErr error
+		verify      func(*testing.T, *issueFixture, domain.VoiceToken)
+	}{
+		{
+			name:        "voz deshabilitada",
+			noLiveKit:   true,
+			channelID:   voiceChannelID,
+			expectedErr: domain.ErrVoiceUnavailable,
+			verify: func(t *testing.T, f *issueFixture, _ domain.VoiceToken) {
+				assert.Empty(t, f.sessions.swapped)
+			},
+		},
+		{
+			name:        "canal inexistente",
+			channelID:   "canal-inexistente",
+			expectedErr: domain.ErrChannelNotFound,
+		},
+		{
+			name: "no miembro",
+			prepare: func(f *issueFixture) {
+				f.projection.members = map[string]bool{}
+				f.withPreviousSession(otherVoiceID)
+			},
+			channelID:   voiceChannelID,
+			expectedErr: access.ErrForbidden,
+			verify: func(t *testing.T, f *issueFixture, _ domain.VoiceToken) {
+				assert.Empty(t, f.sessions.swapped)
+				assert.Empty(t, f.rooms.evicts)
+				assert.Empty(t, f.signer.calls)
+			},
+		},
+		{
+			name:        "canal de texto",
+			channelID:   textChannelID,
+			expectedErr: domain.ErrNotVoiceChannel,
+			verify: func(t *testing.T, f *issueFixture, _ domain.VoiceToken) {
+				assert.Empty(t, f.sessions.swapped)
+			},
+		},
+		{
+			name:      "sin sala anterior",
+			channelID: voiceChannelID,
+			verify: func(t *testing.T, f *issueFixture, token domain.VoiceToken) {
+				assert.Equal(t, "token-"+userID+"-"+voiceChannelID, token.Token)
+				assert.Equal(t, voiceChannelID, token.RoomName)
+				assert.Equal(t, []domain.VoiceSession{{
+					UserID:    userID,
+					ChannelID: voiceChannelID,
+					ServerID:  serverID,
+					JoinedAt:  signedAt,
+				}}, f.sessions.swapped)
+				assert.Equal(t, []signCall{{userID: userID, roomName: voiceChannelID}}, f.signer.calls)
+				assert.Empty(t, f.rooms.evicts)
+			},
+		},
+		{
+			name:      "misma sala anterior",
+			prepare:   func(f *issueFixture) { f.withPreviousSession(voiceChannelID) },
+			channelID: voiceChannelID,
+			verify: func(t *testing.T, f *issueFixture, token domain.VoiceToken) {
+				assert.Equal(t, voiceChannelID, token.RoomName)
+				assert.Empty(t, f.rooms.evicts)
+			},
+		},
+		{
+			name:      "otra sala anterior",
+			prepare:   func(f *issueFixture) { f.withPreviousSession(otherVoiceID) },
+			channelID: voiceChannelID,
+			verify: func(t *testing.T, f *issueFixture, token domain.VoiceToken) {
+				assert.Equal(t, voiceChannelID, token.RoomName)
+				require.Len(t, f.rooms.evicts, 1)
+				assert.Equal(t, Eviction{
+					RoomName:     otherVoiceID,
+					Identity:     userID,
+					Reason:       domain.VoiceDisconnectReasonOtherDevice,
+					RevokeBefore: signedAt.Add(-time.Second),
+				}, f.rooms.evicts[0].eviction)
+			},
+		},
+		{
+			name: "la expulsión falla y el token sale igual",
+			prepare: func(f *issueFixture) {
+				f.withPreviousSession(otherVoiceID)
+				f.rooms.evictErr = errLiveKitDown
+			},
+			channelID: voiceChannelID,
+			verify: func(t *testing.T, f *issueFixture, token domain.VoiceToken) {
+				assert.Equal(t, voiceChannelID, token.RoomName)
+				assert.Len(t, f.rooms.evicts, 1)
+			},
+		},
+		{
+			name: "la expulsión fallida se registra con el correlationId",
+			prepare: func(f *issueFixture) {
+				f.withPreviousSession(otherVoiceID)
+				f.rooms.evictErr = errLiveKitDown
+			},
+			channelID: voiceChannelID,
+			verify: func(t *testing.T, f *issueFixture, _ domain.VoiceToken) {
+				records := f.logRecords(t)
+				require.Len(t, records, 1)
+				assert.Equal(t, "WARN", records[0]["level"])
+				assert.Equal(t, correlationID, records[0]["correlationId"])
+				assert.Equal(t, userID, records[0]["userId"])
+				assert.Equal(t, otherVoiceID, records[0]["channelId"])
+			},
+		},
+		{
+			name:      "la expulsión recibe el timeout configurado",
+			prepare:   func(f *issueFixture) { f.withPreviousSession(otherVoiceID) },
+			channelID: voiceChannelID,
+			verify: func(t *testing.T, f *issueFixture, _ domain.VoiceToken) {
+				require.Len(t, f.rooms.evicts, 1)
+				call := f.rooms.evicts[0]
+				require.True(t, call.hasDeadline)
+				assert.WithinDuration(t, time.Now().Add(apiTimeout), call.deadline, time.Second)
+			},
+		},
+		{
+			name:        "falla el registro de la sesión",
+			prepare:     func(f *issueFixture) { f.sessions.swapErr = errStoreDown },
+			channelID:   voiceChannelID,
+			expectedErr: errStoreDown,
+			verify: func(t *testing.T, f *issueFixture, _ domain.VoiceToken) {
+				assert.Empty(t, f.signer.calls)
+			},
+		},
+		{
+			name:        "falla la firma",
+			prepare:     func(f *issueFixture) { f.signer.err = errSignerDown },
+			channelID:   voiceChannelID,
+			expectedErr: errSignerDown,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newIssueFixture()
+			if tt.prepare != nil {
+				tt.prepare(f)
+			}
+
+			token, err := f.service(!tt.noLiveKit).IssueToken(context.Background(), userID, tt.channelID, correlationID)
+
+			if tt.expectedErr != nil {
+				require.ErrorIs(t, err, tt.expectedErr)
+				assert.Equal(t, domain.VoiceToken{}, token)
+			} else {
+				require.NoError(t, err)
+			}
+			if tt.verify != nil {
+				tt.verify(t, f, token)
+			}
+		})
+	}
+}
