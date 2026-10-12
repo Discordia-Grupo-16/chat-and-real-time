@@ -1,0 +1,128 @@
+package access
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+)
+
+const (
+	channelID = "9f1c0b6e-2a4d-4c1e-9b7a-1d2e3f4a5b6c"
+	serverID  = "0f4e1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
+	userID    = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+)
+
+var errMongoDown = errors.New("mongo down")
+
+// fakeProjection es una Projection en memoria. channelErr y memberErr
+// simulan una falla de lectura.
+type fakeProjection struct {
+	channels   map[string]domain.Channel
+	members    map[string]bool // serverID + "/" + userID
+	channelErr error
+	memberErr  error
+}
+
+func (f *fakeProjection) Channel(_ context.Context, id string) (domain.Channel, error) {
+	if f.channelErr != nil {
+		return domain.Channel{}, f.channelErr
+	}
+	c, ok := f.channels[id]
+	if !ok {
+		return domain.Channel{}, domain.ErrChannelNotFound
+	}
+	return c, nil
+}
+
+func (f *fakeProjection) IsActiveMember(_ context.Context, server, user string) (bool, error) {
+	if f.memberErr != nil {
+		return false, f.memberErr
+	}
+	return f.members[server+"/"+user], nil
+}
+
+func newProjection() *fakeProjection {
+	return &fakeProjection{
+		channels: map[string]domain.Channel{
+			channelID: {ID: channelID, ServerID: serverID, Name: "general", Type: "voice"},
+		},
+		members: map[string]bool{serverID + "/" + userID: true},
+	}
+}
+
+func TestAuthorizeChannel(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		prepare         func(*fakeProjection)
+		channelID       string
+		userID          string
+		expectedChannel domain.Channel
+		expectedErr     error
+	}{
+		{
+			name:            "miembro obtiene el canal",
+			channelID:       channelID,
+			userID:          userID,
+			expectedChannel: domain.Channel{ID: channelID, ServerID: serverID, Name: "general", Type: "voice"},
+		},
+		{
+			name:        "canal inexistente",
+			channelID:   "otro-canal",
+			userID:      userID,
+			expectedErr: domain.ErrChannelNotFound,
+		},
+		{
+			name:        "no miembro",
+			channelID:   channelID,
+			userID:      "otro-usuario",
+			expectedErr: ErrForbidden,
+		},
+		{
+			name:        "canal inexistente gana sobre no miembro",
+			prepare:     func(p *fakeProjection) { p.members = map[string]bool{} },
+			channelID:   "otro-canal",
+			userID:      userID,
+			expectedErr: domain.ErrChannelNotFound,
+		},
+		{
+			name:        "falla la lectura del canal",
+			prepare:     func(p *fakeProjection) { p.channelErr = errMongoDown },
+			channelID:   channelID,
+			userID:      userID,
+			expectedErr: errMongoDown,
+		},
+		{
+			name:        "falla la lectura de la membresía",
+			prepare:     func(p *fakeProjection) { p.memberErr = errMongoDown },
+			channelID:   channelID,
+			userID:      userID,
+			expectedErr: errMongoDown,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			p := newProjection()
+			if tt.prepare != nil {
+				tt.prepare(p)
+			}
+
+			channel, err := AuthorizeChannel(context.Background(), p, tt.channelID, tt.userID)
+
+			if tt.expectedErr != nil {
+				require.ErrorIs(t, err, tt.expectedErr)
+				assert.Equal(t, domain.Channel{}, channel)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.expectedChannel, channel)
+		})
+	}
+}
