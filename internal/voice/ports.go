@@ -1,0 +1,60 @@
+// Package voice emite los tokens del canal de voz y corta las llamadas de
+// quien pierde el acceso (SCRUM-51). El audio no pasa por chat: va directo
+// del cliente a LiveKit (ADR-0005).
+package voice
+
+import (
+	"context"
+	"time"
+
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+)
+
+// TokenSigner firma el token de acceso a una sala de LiveKit.
+type TokenSigner interface {
+	Sign(userID, roomName string) (domain.VoiceToken, error)
+}
+
+// Eviction es una salida forzada de una sala.
+type Eviction struct {
+	RoomName string
+	Identity string
+	Reason   domain.VoiceDisconnectReason
+	// RevokeBefore es el corte de revocación del token en LiveKit Cloud:
+	// los tokens emitidos antes dejan de servir.
+	RevokeBefore time.Time
+}
+
+// RoomAdmin es la API de salas de LiveKit.
+type RoomAdmin interface {
+	// Evict escribe el motivo en el atributo y después saca al participante.
+	// "No encontrado" devuelve nil.
+	Evict(ctx context.Context, e Eviction) error
+	// DeleteRoom corta a todos los participantes. "No encontrado" devuelve nil.
+	DeleteRoom(ctx context.Context, roomName string) error
+}
+
+// SessionSwapper registra la sala nueva de un usuario.
+type SessionSwapper interface {
+	// Swap guarda s y devuelve la sesión anterior del usuario, o nil si no
+	// había. Atómica.
+	Swap(ctx context.Context, s domain.VoiceSession) (previous *domain.VoiceSession, err error)
+}
+
+// SessionTracker lee y limpia sesiones para los cortes por pérdida de acceso.
+type SessionTracker interface {
+	// Get devuelve nil si el usuario no tiene sesión.
+	Get(ctx context.Context, userID string) (*domain.VoiceSession, error)
+	// DeleteIfUnchanged borra la sesión solo si sigue siendo la misma sala y
+	// el mismo JoinedAt.
+	DeleteIfUnchanged(ctx context.Context, s domain.VoiceSession) error
+	// DeleteByChannel borra las sesiones de un canal borrado.
+	DeleteByChannel(ctx context.Context, channelID string) error
+}
+
+// SessionStore guarda la última sala firmada de cada usuario.
+// *repository.VoiceSessionStore la implementa.
+type SessionStore interface {
+	SessionSwapper
+	SessionTracker
+}
