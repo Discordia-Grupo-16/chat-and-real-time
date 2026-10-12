@@ -2,20 +2,18 @@ package bus
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/Discordia-Grupo-16/pubsub"
 
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/voice"
 )
 
 // EventUserSuspended lo publica identity al suspender una cuenta
 // (discordia-docs/arquitectura/eventos.md).
 const EventUserSuspended = "identity.user.suspended"
-
-// errNotImplemented es provisorio, hasta que se implemente el consumidor.
-var errNotImplemented = errors.New("bus: not implemented")
 
 // VoiceAccessQueue nombra la cola COMPARTIDA que corta las llamadas de voz de
 // quien pierde el acceso: sacar a alguien de una sala de LiveKit es una sola
@@ -60,6 +58,96 @@ type VoiceAccessCutter interface {
 
 // SubscribeVoiceAccess registra el consumidor de cortes de voz sobre la cola
 // compartida queue (ver VoiceAccessQueue). No bloquea.
-func SubscribeVoiceAccess(_ context.Context, _ pubsub.Bus, _ string, _ VoiceAccessCutter, _ *slog.Logger) error {
-	return errNotImplemented
+//
+// Un payload inválido va directo a la DLQ; un error del cutter (por ejemplo,
+// LiveKit caído) se reintenta con el backoff de pubsub.
+func SubscribeVoiceAccess(ctx context.Context, bus pubsub.Bus, queue string, cutter VoiceAccessCutter, logger *slog.Logger) error {
+	spec := pubsub.Subscription{
+		Queue:       pubsub.SharedQueue(queue),
+		BindingKeys: []string{EventMemberLeft, EventChannelDeleted, EventUserSuspended},
+	}
+	if err := bus.Subscribe(ctx, spec, voiceAccessHandler(cutter, logger)); err != nil {
+		return fmt.Errorf("subscribe to voice access events: %w", err)
+	}
+	return nil
+}
+
+func voiceAccessHandler(cutter VoiceAccessCutter, logger *slog.Logger) pubsub.Handler {
+	return func(ctx context.Context, event pubsub.Envelope) error {
+		if err := cutVoiceAccess(ctx, cutter, event); err != nil {
+			return err
+		}
+		logger.DebugContext(ctx, "voice access event processed",
+			"eventType", event.EventType,
+			"eventId", event.EventID,
+			"correlationId", event.CorrelationID,
+		)
+		return nil
+	}
+}
+
+func cutVoiceAccess(ctx context.Context, cutter VoiceAccessCutter, event pubsub.Envelope) error {
+	switch event.EventType {
+	case EventMemberLeft:
+		var data MemberLeft
+		if err := event.UnmarshalData(&data); err != nil {
+			return pubsub.Permanent(err)
+		}
+		serverID, err := canonicalID(event, "serverId", data.ServerID)
+		if err != nil {
+			return err
+		}
+		userID, err := canonicalID(event, "userId", data.UserID)
+		if err != nil {
+			return err
+		}
+		return cutter.OnMemberLeft(ctx, voice.MemberLeft{
+			ServerID:   serverID,
+			UserID:     userID,
+			Reason:     memberLeftReason(data.Reason),
+			OccurredAt: event.OccurredAt,
+		})
+
+	case EventChannelDeleted:
+		var data ChannelDeleted
+		if err := event.UnmarshalData(&data); err != nil {
+			return pubsub.Permanent(err)
+		}
+		channelID, err := canonicalID(event, "channelId", data.ChannelID)
+		if err != nil {
+			return err
+		}
+		return cutter.OnChannelDeleted(ctx, channelID)
+
+	case EventUserSuspended:
+		var data UserSuspended
+		if err := event.UnmarshalData(&data); err != nil {
+			return pubsub.Permanent(err)
+		}
+		userID, err := canonicalID(event, "userId", data.UserID)
+		if err != nil {
+			return err
+		}
+		return cutter.OnUserSuspended(ctx, voice.UserSuspended{UserID: userID, OccurredAt: event.OccurredAt})
+
+	default:
+		// La cola solo está bindeada a los eventos de arriba.
+		return pubsub.Permanent(fmt.Errorf("unexpected event type %s", event.EventType))
+	}
+}
+
+// memberLeftReason traduce el reason de community.member.left al motivo que
+// ve el usuario. Ausente o desconocido vale "se fue del servidor".
+func memberLeftReason(reason *string) domain.VoiceDisconnectReason {
+	if reason == nil {
+		return domain.VoiceDisconnectReasonLeftServer
+	}
+	switch *reason {
+	case "kicked":
+		return domain.VoiceDisconnectReasonKicked
+	case "banned":
+		return domain.VoiceDisconnectReasonBanned
+	default:
+		return domain.VoiceDisconnectReasonLeftServer
+	}
 }

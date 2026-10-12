@@ -23,12 +23,15 @@ type Projection interface {
 }
 
 // Start conecta al broker con la configuración del entorno (SERVICE_NAME,
-// RABBITMQ_URL, ver README) y deja corriendo los tres consumers de chat:
+// RABBITMQ_URL, ver README) y deja corriendo los consumers de chat:
 //   - chat.message.sent, cola por instancia: fan-out a las conexiones de hub.
 //   - Los eventos de community, cola compartida: alimentan proj y relevan
 //     cada cambio de membresía como chat.membership.changed.
 //   - chat.membership.changed, cola por instancia: actualiza las
 //     suscripciones de hub.
+//   - chat.voice-access, cola compartida: corta las llamadas de voz de quien
+//     pierde el acceso. Solo si voiceCutter no es nil; sin la voz
+//     configurada no se registra, así la cola no se declara ni junta eventos.
 //
 // Falla si el broker no está disponible: un servicio de tiempo real que
 // arranca sin bus no entrega nada, y conviene enterarse al arrancar y no con
@@ -36,7 +39,7 @@ type Projection interface {
 //
 // Devuelve el cliente para que el caller lo cierre en el shutdown y para
 // armar el Publisher sobre él.
-func Start(ctx context.Context, hub Hub, proj Projection, logger *slog.Logger) (*pubsub.Client, error) {
+func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAccessCutter, logger *slog.Logger) (*pubsub.Client, error) {
 	cfg, err := pubsub.LoadConfig()
 	if err != nil {
 		return nil, fmt.Errorf("load pubsub config: %w", err)
@@ -58,6 +61,12 @@ func Start(ctx context.Context, hub Hub, proj Projection, logger *slog.Logger) (
 	if err := SubscribeMembershipChanged(ctx, client, hub, proj, logger); err != nil {
 		_ = client.Close()
 		return nil, err
+	}
+	if voiceCutter != nil {
+		if err := SubscribeVoiceAccess(ctx, client, VoiceAccessQueue(cfg.ServiceName), voiceCutter, logger); err != nil {
+			_ = client.Close()
+			return nil, err
+		}
 	}
 
 	logger.Info("bus ready", "exchange", cfg.Exchange)
