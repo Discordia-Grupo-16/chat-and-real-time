@@ -204,6 +204,23 @@ grupo (TP-107), el servicio `chat` y su `mongo` salen de acá.
 make compose-down   # baja los contenedores (no borra el volumen de Mongo)
 ```
 
+También levanta `livekit`, un LiveKit OSS en modo dev (`--dev`, claves
+públicas `devkey`/`secret`), y `chat` lo usa para el canal de voz: el token
+sale con `url` = `ws://localhost:7880`. Publica 7880/tcp (señalización y API
+de salas), 7881/tcp y 7882/udp (audio).
+
+**Probar la voz desde un teléfono.** `localhost` solo sirve en esta máquina.
+Para que el teléfono se conecte, hay dos opciones:
+
+- **Misma red (Wi-Fi):** reemplazá `localhost` y `127.0.0.1` por la IP de esta
+  máquina en la red (por ejemplo `192.168.0.10`) en `LIVEKIT_URL` y en el
+  `--node-ip` del servicio `livekit`, y dejá pasar 7880, 7881 y 7882/udp en
+  el firewall. La app mobile apunta a esa IP; un navegador de otra máquina
+  necesita HTTPS para usar el micrófono.
+- **Proyecto propio de LiveKit Cloud (plan gratuito):** poné en `chat-service`
+  la URL `wss://` y las claves del proyecto en vez de las de dev. No hace
+  falta tocar la red, pero el uso cuenta para el free tier.
+
 ## Herramientas de Generación de código con IA (CLAUDE)
 
 ### Plugins de la comunidad

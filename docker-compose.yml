@@ -18,9 +18,32 @@ services:
       LOG_LEVEL: info
       SERVICE_NAME: chat
       RABBITMQ_URL: amqp://rabbitmq:5672/
+      # Canal de voz contra el LiveKit local de abajo. LIVEKIT_URL es la que
+      # recibe el navegador (por eso localhost); LIVEKIT_API_URL, la que usa
+      # chat desde su contenedor. devkey/secret son las claves públicas del
+      # modo dev de LiveKit, no secretos.
+      LIVEKIT_URL: ws://localhost:7880
+      LIVEKIT_API_URL: http://livekit:7880
+      LIVEKIT_API_KEY: devkey
+      LIVEKIT_API_SECRET: secret
     depends_on:
       chat-mongo:
         condition: service_healthy
+      livekit:
+        condition: service_started
+    restart: unless-stopped
+
+  # LiveKit OSS en modo dev (ADR-0005): mismo servidor y misma API que
+  # LiveKit Cloud, sin cuenta. --bind 0.0.0.0 lo deja alcanzable desde los
+  # otros contenedores; --node-ip 127.0.0.1 hace que el navegador de esta
+  # máquina reciba localhost como dirección del audio.
+  livekit:
+    image: livekit/livekit-server:v1.13.9
+    command: ["--dev", "--bind", "0.0.0.0", "--node-ip", "127.0.0.1"]
+    ports:
+      - "7880:7880"     # señalización y API de salas
+      - "7881:7881"     # WebRTC sobre TCP
+      - "7882:7882/udp" # WebRTC sobre UDP
     restart: unless-stopped
 
   chat-mongo:
