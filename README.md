@@ -5,7 +5,7 @@ WebSocket).
 
 ## Stack
 
-- Go 1.23, `testify` para tests.
+- Go 1.26.9, `testify` para tests.
 - MongoDB para persistencia (`internal/repository`).
 - RabbitMQ como bus de eventos (`internal/bus`) — ver
   [`discordia-docs/arquitectura/eventos.md`](https://github.com/Discordia-Grupo-16/discordia-docs/blob/dev/arquitectura/eventos.md).
@@ -150,7 +150,7 @@ que muerden:
 make docker-build   # o: docker build -t discordia-chat:local .
 ```
 
-Imagen multi-stage (`golang:1.23.2-alpine` para compilar, `alpine:3.20` para
+Imagen multi-stage (`golang:1.26-alpine` para compilar, `alpine:3.20` para
 correr), binario estático (`CGO_ENABLED=0`), usuario no root y `HEALTHCHECK`
 contra `/livez`.
 
