@@ -38,6 +38,12 @@ go run ./cmd/server
 | `SERVICE_NAME` | *(obligatoria)* | Nombre del servicio ante el bus (`chat`): nombra la conexión en la management UI de RabbitMQ y la cola compartida de la proyección (`<SERVICE_NAME>.community-projection`). Todas las instancias tienen que usar el mismo valor |
 | `RABBITMQ_URL` | `amqp://localhost:5672/` | Conexión a RabbitMQ, credenciales incluidas |
 | `MAX_MESSAGE_LENGTH` | `2000` | CA4: largo máximo de un mensaje, en caracteres. Única autoridad; el front lo usa solo como referencia para el contador |
+| `LIVEKIT_URL` | *(vacía)* | URL de LiveKit que recibe el cliente para la voz (ADR-0005). Sin ella, sin key o sin secret, la voz queda deshabilitada y el token responde 503 |
+| `LIVEKIT_API_URL` | `LIVEKIT_URL` | URL que usa `chat` para la API de salas de LiveKit (en Docker, el nombre del contenedor) |
+| `LIVEKIT_API_KEY` | *(vacía)* | Clave de la API de LiveKit. En local, `devkey` del modo dev; en la nube, secreto (ADR-0007) |
+| `LIVEKIT_API_SECRET` | *(vacía)* | Secreto de la API de LiveKit. En local, `secret` del modo dev; en la nube, secreto (ADR-0007) |
+| `VOICE_TOKEN_TTL` | `10m` | Vida del token de voz. Solo limita la conexión inicial; una llamada conectada no se corta al vencer |
+| `LIVEKIT_API_TIMEOUT` | `3s` | Timeout de cada llamada de `chat` a la API de salas |
 
 El resto de la configuración del bus (`RABBITMQ_EXCHANGE`, `PUBSUB_PREFETCH`,
 `PUBSUB_MAX_RETRIES`, backoffs y timeouts) la lee el cliente compartido

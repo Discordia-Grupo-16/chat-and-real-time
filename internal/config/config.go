@@ -39,10 +39,31 @@ type Config struct {
 	// número — el front lo usa solo como referencia para el contador
 	// (PLAN-SPRINT-1 §3.7).
 	MaxMessageLength int
+
+	// Canal de voz (SCRUM-51, ADR-0005). Sin URL, key o secret la voz queda
+	// deshabilitada (ver VoiceEnabled): el servicio arranca igual y el
+	// endpoint del token responde 503.
+	//
+	// LiveKitURL es la URL pública que recibe el cliente para conectarse.
+	// LiveKitAPIURL es la que usa chat para la API de salas; en Docker suele
+	// ser el nombre del contenedor, y si falta se usa LiveKitURL.
+	// LiveKitAPIKey y LiveKitAPISecret son secretos (ADR-0007).
+	LiveKitURL       string
+	LiveKitAPIURL    string
+	LiveKitAPIKey    string
+	LiveKitAPISecret string
+
+	// VoiceTokenTTL es la vida del token de LiveKit. Solo limita la conexión
+	// inicial: una llamada ya conectada no se corta al vencer.
+	// LiveKitAPITimeout limita cada llamada de chat a la API de salas.
+	VoiceTokenTTL     time.Duration
+	LiveKitAPITimeout time.Duration
 }
 
 // Load lee la configuración desde el entorno del proceso.
 func Load() Config {
+	liveKitURL := getEnv("LIVEKIT_URL", "")
+
 	return Config{
 		Env:      getEnv("APP_ENV", "development"),
 		Port:     getEnv("PORT", "8080"),
@@ -58,7 +79,20 @@ func Load() Config {
 		MongoOperationTimeout:       getEnvDuration("MONGO_OPERATION_TIMEOUT", 10*time.Second),
 
 		MaxMessageLength: getEnvInt("MAX_MESSAGE_LENGTH", 2000),
+
+		LiveKitURL:       liveKitURL,
+		LiveKitAPIURL:    getEnv("LIVEKIT_API_URL", liveKitURL),
+		LiveKitAPIKey:    getEnv("LIVEKIT_API_KEY", ""),
+		LiveKitAPISecret: getEnv("LIVEKIT_API_SECRET", ""),
+
+		VoiceTokenTTL:     getEnvDuration("VOICE_TOKEN_TTL", 10*time.Minute),
+		LiveKitAPITimeout: getEnvDuration("LIVEKIT_API_TIMEOUT", 3*time.Second),
 	}
+}
+
+// VoiceEnabled dice si hay configuración suficiente para el canal de voz.
+func (c Config) VoiceEnabled() bool {
+	return c.LiveKitURL != "" && c.LiveKitAPIKey != "" && c.LiveKitAPISecret != ""
 }
 
 func getEnv(key, fallback string) string {
