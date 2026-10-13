@@ -88,12 +88,98 @@ paths:
               schema:
                 $ref: "#/components/schemas/HttpError"
 
+  /channels/{channelId}/voice-tokens:
+    post:
+      summary: Emitir un token para unirse a un canal de voz
+      description: >
+        SCRUM-51. Valida contra la proyección local que el canal exista, que
+        el usuario sea miembro activo del servidor y que el canal sea de voz,
+        en ese orden (404, 403, 422). Si pasa, firma un token de LiveKit de
+        vida corta que solo permite publicar el micrófono en la sala del
+        canal (ADR-0005). Sin body. Si el usuario tenía otra sala firmada,
+        `chat` lo saca de ella con el motivo `other_device`
+        (ver VoiceDisconnectReason).
+      operationId: createVoiceToken
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ChannelId'
+      responses:
+        '200':
+          description: Token emitido.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/VoiceToken'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: El usuario no es miembro activo del servidor del canal.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: El canal no existe o fue borrado.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: El canal existe pero no es de voz.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: La voz no está configurada en este entorno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
+
+  parameters:
+    XUserId:
+      in: header
+      name: X-User-Id
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: >
+        Id del usuario autenticado, propagado por el API Gateway a partir
+        del JWT ya validado (ver JwtClaims en identity.yaml). Usado tanto
+        para autorizar el historial de mensajes como para el handshake de
+        upgrade a WebSocket; el gateway valida el JWT antes de completar el
+        upgrade (RNF — Autorización para unirse a un canal).
+    ChannelId:
+      in: path
+      name: channelId
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Debe referenciar un Channel existente en `community`.
 
   schemas:
     HealthStatus:
@@ -263,3 +349,58 @@ components:
                 Datos adicionales según `code`. Para `MESSAGE_TOO_LONG`,
                 `{ "maxLength": 2000 }` con el límite real configurado en el
                 servidor.
+
+    VoiceToken:
+      type: object
+      description: Credencial para conectarse a la sala de LiveKit del canal de voz (ADR-0005).
+      required: [token, url, roomName, expiresAt]
+      properties:
+        token:
+          type: string
+          description: JWT de acceso firmado para LiveKit. Solo permite publicar el micrófono.
+        url:
+          type: string
+          description: URL `wss://` de LiveKit a la que se conecta el cliente.
+        roomName:
+          type: string
+          description: Nombre de la sala; es igual al `channelId`.
+        expiresAt:
+          type: string
+          format: date-time
+          description: Vencimiento del token, en UTC. Solo limita la conexión inicial; una llamada ya conectada no se corta al vencer.
+
+    VoiceDisconnectReason:
+      type: string
+      description: >
+        Motivo de una salida forzada de un canal de voz. No viaja por HTTP:
+        antes de sacar al participante, `chat` lo escribe en el atributo
+        `disconnectReason` del participante de LiveKit, y el cliente lo lee
+        de su participante local al recibir la desconexión. Si el atributo
+        no está, el cliente muestra un texto genérico según el motivo de
+        desconexión de LiveKit. `channel_deleted` no se escribe como
+        atributo: el cliente lo deduce porque LiveKit informa que la sala se
+        borró (ROOM_DELETED).
+      enum:
+        - other_device
+        - left_server
+        - kicked
+        - banned
+        - suspended
+        - permissions_revoked
+        - channel_deleted
+
+    ErrorResponse:
+      type: object
+      required: [type, title, status, detail, instance]
+      properties:
+        type:
+          type: string
+          enum: [about:blank]
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string

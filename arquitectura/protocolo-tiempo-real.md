@@ -174,6 +174,44 @@ que se lee de Mongo, son iguales.
 | `MESSAGE_TOO_LONG` | `content` excede `MAX_MESSAGE_LENGTH` (CA4). | Reintentable recortando a `details.maxLength`. |
 | `INTERNAL_ERROR` | Falla leyendo la proyección o persistiendo en Mongo. | Reintentable (mismo `clientMessageId`, ver idempotencia). |
 
+## Voz
+
+El canal de voz no usa este WebSocket (SCRUM-51, ADR-0005). El cliente pide un
+token con `POST /channels/{channelId}/voice-tokens` (ver `openapi.yaml`) y se
+conecta directo a LiveKit; el audio no pasa por `chat`.
+
+### Motivo de una salida forzada
+
+Cuando `chat` saca a alguien de una sala, primero escribe el motivo en el
+atributo `disconnectReason` del participante en LiveKit y después lo saca. Al
+recibir la desconexión, el cliente lee ese atributo de su participante local y
+le muestra al usuario por qué salió.
+
+| `disconnectReason` | Cuándo lo escribe `chat` |
+| --- | --- |
+| `other_device` | El usuario se unió a otro canal de voz, o al mismo desde otro dispositivo. |
+| `left_server` | Dejó el servidor (`community.member.left` sin `reason`, con `left` o con un valor desconocido). |
+| `kicked` | Lo expulsaron (`community.member.left` con `reason: kicked`). |
+| `banned` | Lo banearon (`community.member.left` con `reason: banned`). |
+| `suspended` | El staff suspendió su cuenta (`identity.user.suspended`). |
+| `permissions_revoked` | Perdió `VIEW_CHANNEL` o `CONNECT` en el canal (con los permisos de SCRUM-61). |
+| `channel_deleted` | El canal se borró. **No se escribe**: `chat` borra la sala y el cliente lo deduce porque LiveKit informa `ROOM_DELETED`. |
+
+**Respaldo.** Si el atributo no está (por ejemplo, porque la escritura falló
+o porque el participante ya se había ido), el cliente usa la causa de
+desconexión de LiveKit (`DisconnectReason`): `DUPLICATE_IDENTITY` equivale a
+`other_device`, `ROOM_DELETED` a `channel_deleted`, y
+`PARTICIPANT_REMOVED` sin atributo muestra un texto genérico de salida.
+
+### Motivos que pone el cliente
+
+Estos no los escribe `chat`; los usa el cliente para cortes propios:
+
+| Motivo | Cuándo |
+| --- | --- |
+| `connection_lost` | Se perdió la conexión y la reconexión del SDK no la recuperó. |
+| `app_backgrounded` | Mobile: la app pasó a segundo plano y cortó la llamada. |
+
 ## Fuera de alcance del CP1
 
 - Recuperar mensajes emitidos durante una desconexión (SCRUM-46, CP2).
