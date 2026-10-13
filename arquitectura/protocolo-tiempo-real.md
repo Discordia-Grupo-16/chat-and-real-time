@@ -90,11 +90,14 @@ frame de suscripción: lo resuelve el servidor.
   que el usuario es miembro activo según su proyección local. Así recibe los
   mensajes (y puede mostrar no leídos) de todos sus servidores desde el
   primer momento.
-- **Cuando cambia una membresía** después de conectarse, la instancia que
-  aplica `community.member.joined` o `.left` a la proyección publica el
-  relevo interno `chat.membership.changed`. Todas las instancias lo reciben
-  por su cola por instancia, y la que tiene al usuario conectado relee la
-  proyección y lo suscribe o desuscribe de ese servidor.
+- **Cuando cambia el acceso** después de conectarse, la instancia que aplica
+  `community.member.joined`, `.left` o `.permissions-changed` a la proyección
+  publica el relevo interno `chat.membership.changed`. Todas las instancias lo
+  reciben por su cola por instancia, y la que tiene al usuario conectado relee
+  la proyección y lo suscribe o desuscribe de ese servidor.
+- **Estar suscrito pide membresía activa y `VIEW_CHANNEL`** (ADR-0011). A
+  quien le quitan ese permiso se lo desuscribe aunque siga siendo miembro, y
+  si lo recupera se lo vuelve a suscribir, sin reconectar.
 - **Un `MessageCreatedFrame`** le llega a todas las conexiones de los
   miembros del servidor del canal. El cliente filtra por `channelId`. Un
   canal creado después de conectarse no necesita nada: el usuario ya está
@@ -114,9 +117,19 @@ nada.
 - Una baja que decide otro (el dueño borra el servidor, o un ban de `mod`
   en CP2) desuscribe en vivo solo si llega un `member.left` a la proyección.
   Los bans van a entrar por el mismo relevo.
-- Con **permisos por canal** (Roles y Permisos, CP2), un miembro puede no
-  ver todos los canales de su servidor: ahí el broadcast tiene que filtrar
-  por canal, o la suscripción bajar a ese nivel.
+- Con **permisos por canal** (SCRUM-66, ADR-0012, diferido al CP3), un miembro
+  puede no ver todos los canales de su servidor: ahí el broadcast tiene que
+  filtrar por canal, o la suscripción bajar a ese nivel. Con los permisos por
+  servidor del ADR-0011 no hace falta, porque la unidad del permiso y la de la
+  suscripción coinciden: o se ven todos los canales del servidor o ninguno.
+- **Ventana entre el cambio de permisos y el relevo.** Mientras el relevo
+  viaja, alguien que acaba de perder `VIEW_CHANNEL` puede recibir un mensaje
+  más. Es el mismo costo que ya se acepta cuando un miembro se va.
+- **Una membresía proyectada antes de que existieran los permisos no tiene
+  bitmask**, y sin bitmask no hay acceso: el usuario no se suscribe ni puede
+  escribir hasta que llegue cualquier `permissions-changed` de ese servidor.
+  Al desplegar este cambio sobre una proyección vieja hay que borrar el
+  volumen de Mongo de `chat` o reeditar un rol en cada servidor.
 
 ## Ciclo de vida de un `MessageSendFrame`
 
@@ -131,6 +144,10 @@ nada.
      si no, `CHANNEL_NOT_FOUND`.
    - El emisor es miembro activo del servidor dueño del canal (proyección
      local de autorización, CA3) → si no, `FORBIDDEN`.
+   - El emisor tiene `SEND_MESSAGES` en ese servidor según el bitmask que
+     publicó `community` (ADR-0011) → si no, `FORBIDDEN`. Se chequea acá y
+     no solo en la interfaz: esconder la caja de mensaje evita el error, no
+     la acción.
 3. Si todo pasa: persiste en Mongo (índice único
    `{channelId, clientMessageId}` — un reenvío con el mismo
    `clientMessageId` no duplica, ver idempotencia más abajo).
