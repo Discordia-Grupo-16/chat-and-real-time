@@ -40,10 +40,12 @@ func sendFrame(content string) realtime.MessageSendFrame {
 // memAuth es una transport.Authorization en memoria. channelErr y
 // memberErr simulan una falla leyendo la proyección.
 type memAuth struct {
-	channels   map[string]domain.Channel
-	members    map[string]bool
-	channelErr error
-	memberErr  error
+	channels    map[string]domain.Channel
+	members     map[string]bool
+	permissions map[string]int64
+	channelErr  error
+	memberErr   error
+	permsErr    error
 }
 
 // memberOfTestChannel es la proyección del caso feliz: testChannelID
@@ -54,7 +56,19 @@ func memberOfTestChannel() *memAuth {
 			testChannelID: {ID: testChannelID, ServerID: testServerID, Name: "general", Type: "text"},
 		},
 		members: map[string]bool{testServerID + ":" + testUserID: true},
+		// Con SEND_MESSAGES: el caso feliz de los tests que ya existían, que
+		// se escribieron cuando ser miembro era todo lo que hacía falta.
+		permissions: map[string]int64{
+			testServerID + ":" + testUserID: domain.PermissionViewChannel | domain.PermissionSendMessages,
+		},
 	}
+}
+
+func (a *memAuth) MemberPermissions(_ context.Context, serverID, userID string) (int64, error) {
+	if a.permsErr != nil {
+		return 0, a.permsErr
+	}
+	return a.permissions[serverID+":"+userID], nil
 }
 
 func (a *memAuth) Channel(_ context.Context, channelID string) (domain.Channel, error) {
@@ -256,6 +270,22 @@ func TestMessageSendHandler_Authorization_RejectsWithoutPersistingOrPublishing(t
 	memberReadFails := memberOfTestChannel()
 	memberReadFails.memberErr = errors.New("mongo down")
 
+	// Miembro activo, pero el rol no le da SEND_MESSAGES: es el caso que la
+	// interfaz esconde y que acá tiene que cortarse igual, porque esconder la
+	// caja de mensaje evita el error, no la acción (ADR-0011).
+	cannotSend := memberOfTestChannel()
+	cannotSend.permissions = map[string]int64{
+		testServerID + ":" + testUserID: domain.PermissionViewChannel,
+	}
+
+	// Sin ningún permissions-changed aplicado todavía: cero es "sin
+	// permisos", no "sin opinión".
+	permissionsUnknown := memberOfTestChannel()
+	permissionsUnknown.permissions = nil
+
+	permissionsReadFails := memberOfTestChannel()
+	permissionsReadFails.permsErr = errors.New("mongo down")
+
 	cases := []struct {
 		name     string
 		auth     *memAuth
@@ -271,6 +301,9 @@ func TestMessageSendHandler_Authorization_RejectsWithoutPersistingOrPublishing(t
 		{name: "no es miembro del servidor del canal", auth: notMember, frame: sendFrame("hola"), wantCode: realtime.ErrorCodeForbidden},
 		{name: "falla leyendo el canal", auth: channelReadFails, frame: sendFrame("hola"), wantCode: realtime.ErrorCodeInternal},
 		{name: "falla leyendo la membresía", auth: memberReadFails, frame: sendFrame("hola"), wantCode: realtime.ErrorCodeInternal},
+		{name: "es miembro pero su rol no le da SEND_MESSAGES", auth: cannotSend, frame: sendFrame("hola"), wantCode: realtime.ErrorCodeForbidden},
+		{name: "todavía no llegó ningún permiso para ese miembro", auth: permissionsUnknown, frame: sendFrame("hola"), wantCode: realtime.ErrorCodeForbidden},
+		{name: "falla leyendo los permisos", auth: permissionsReadFails, frame: sendFrame("hola"), wantCode: realtime.ErrorCodeInternal},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

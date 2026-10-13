@@ -19,6 +19,9 @@ type Authorization interface {
 	// está borrado.
 	Channel(ctx context.Context, channelID string) (domain.Channel, error)
 	IsActiveMember(ctx context.Context, serverID, userID string) (bool, error)
+	// MemberPermissions devuelve el bitmask resuelto por community, o 0 si
+	// todavía no llegó ningún permissions_changed para ese miembro.
+	MemberPermissions(ctx context.Context, serverID, userID string) (int64, error)
 }
 
 // MessageStore es lo que MessageSendHandler necesita de la persistencia.
@@ -111,10 +114,18 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 	log.Info("message sent", "messageId", stored.ID)
 }
 
-// authorize aplica CA3 contra la proyección local. Regla del CP1: ser
-// miembro activo del servidor dueño del canal habilita a escribir en todos
-// sus canales; roles y permisos por canal son CP2. Devuelve el código de
-// ErrorFrame a contestar, o vacío si el usuario puede escribir.
+// authorize aplica CA3 contra la proyección local: ser miembro activo del
+// servidor dueño del canal y tener SEND_MESSAGES ahí (ADR-0011). Devuelve el
+// código de ErrorFrame a contestar, o vacío si el usuario puede escribir.
+//
+// El permiso se chequea acá y no solo en la interfaz: esconder la caja de
+// mensaje evita el error, no la acción. Sin este chequeo una trama armada a
+// mano escribe igual.
+//
+// Los permisos del CP2 son por servidor, así que la respuesta vale para todos
+// los canales del servidor. Los permisos por canal (ADR-0012, SCRUM-66)
+// cambiarían la lectura por channelOverrides[channelID] ?? permissions, sin
+// cambiar el resto de esta función.
 func (h *MessageSendHandler) authorize(ctx context.Context, log *slog.Logger, channelID, userID string) (domain.Channel, string) {
 	channel, err := h.auth.Channel(ctx, channelID)
 	if errors.Is(err, domain.ErrChannelNotFound) {
@@ -131,6 +142,15 @@ func (h *MessageSendHandler) authorize(ctx context.Context, log *slog.Logger, ch
 		return domain.Channel{}, realtime.ErrorCodeInternal
 	}
 	if !member {
+		return domain.Channel{}, realtime.ErrorCodeForbidden
+	}
+
+	permissions, err := h.auth.MemberPermissions(ctx, channel.ServerID, userID)
+	if err != nil {
+		log.Error("read member permissions failed", "serverId", channel.ServerID, "error", err)
+		return domain.Channel{}, realtime.ErrorCodeInternal
+	}
+	if !domain.HasPermission(permissions, domain.PermissionSendMessages) {
 		return domain.Channel{}, realtime.ErrorCodeForbidden
 	}
 	return channel, ""
