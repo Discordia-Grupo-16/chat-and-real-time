@@ -32,3 +32,25 @@ type Membership struct {
 // ErrChannelNotFound es un canal que no existe en la proyección o que está
 // borrado.
 var ErrChannelNotFound = errors.New("channel not found")
+
+// Permisos de un servidor (ADR-0011). Solo los dos que chat chequea; el
+// catálogo completo es el schema Permission del contrato de community
+// (discordia-docs/arquitectura/contratos/community.yaml).
+//
+// Los valores están fijos en los dos lados. Si uno se corre de lugar, chat
+// deja de entender lo que llega sin que falle nada, así que no se calculan
+// ni se derivan: se copian del ADR.
+const (
+	PermissionViewChannel  int64 = 1 << 0
+	PermissionSendMessages int64 = 1 << 1
+)
+
+// HasPermission indica si el bitmask permissions concede required.
+//
+// ADMINISTRATOR no se chequea acá: community lo manda ya expandido, así que
+// un administrador llega con todos los bits puestos. Repetir esa regla en
+// chat sería tener la misma decisión escrita en dos lados, que es justo lo
+// que el ADR-0011 evita al dejar el cálculo en un solo servicio.
+func HasPermission(permissions, required int64) bool {
+	return permissions&required == required
+}
