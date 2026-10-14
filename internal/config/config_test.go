@@ -76,7 +76,7 @@ func TestLoad_InvalidNumericEnvFallsBackToDefault(t *testing.T) {
 func clearVoiceEnv(t *testing.T) {
 	t.Helper()
 	for _, key := range []string{
-		"LIVEKIT_URL", "LIVEKIT_API_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET",
+		"LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET",
 		"VOICE_TOKEN_TTL", "LIVEKIT_API_TIMEOUT",
 	} {
 		t.Setenv(key, "")
@@ -89,7 +89,6 @@ func TestLoad_VoiceDefaults(t *testing.T) {
 	cfg := Load()
 
 	assert.Empty(t, cfg.LiveKitURL)
-	assert.Empty(t, cfg.LiveKitAPIURL)
 	assert.Empty(t, cfg.LiveKitAPIKey)
 	assert.Empty(t, cfg.LiveKitAPISecret)
 	assert.Equal(t, 10*time.Minute, cfg.VoiceTokenTTL)
@@ -100,7 +99,6 @@ func TestLoad_VoiceDefaults(t *testing.T) {
 func TestLoad_VoiceOverridesFromEnv(t *testing.T) {
 	clearVoiceEnv(t)
 	t.Setenv("LIVEKIT_URL", "wss://discordia.livekit.cloud")
-	t.Setenv("LIVEKIT_API_URL", "http://livekit:7880")
 	t.Setenv("LIVEKIT_API_KEY", "key")
 	t.Setenv("LIVEKIT_API_SECRET", "shh")
 	t.Setenv("VOICE_TOKEN_TTL", "5m")
@@ -109,20 +107,10 @@ func TestLoad_VoiceOverridesFromEnv(t *testing.T) {
 	cfg := Load()
 
 	assert.Equal(t, "wss://discordia.livekit.cloud", cfg.LiveKitURL)
-	assert.Equal(t, "http://livekit:7880", cfg.LiveKitAPIURL)
 	assert.Equal(t, "key", cfg.LiveKitAPIKey)
 	assert.Equal(t, "shh", cfg.LiveKitAPISecret)
 	assert.Equal(t, 5*time.Minute, cfg.VoiceTokenTTL)
 	assert.Equal(t, time.Second, cfg.LiveKitAPITimeout)
-}
-
-func TestLoad_LiveKitAPIURLFallsBackToLiveKitURL(t *testing.T) {
-	clearVoiceEnv(t)
-	t.Setenv("LIVEKIT_URL", "ws://localhost:7880")
-
-	cfg := Load()
-
-	assert.Equal(t, "ws://localhost:7880", cfg.LiveKitAPIURL)
 }
 
 func TestConfig_VoiceEnabled(t *testing.T) {

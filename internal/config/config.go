@@ -44,12 +44,10 @@ type Config struct {
 	// deshabilitada (ver VoiceEnabled): el servicio arranca igual y el
 	// endpoint del token responde 503.
 	//
-	// LiveKitURL es la URL pública que recibe el cliente para conectarse.
-	// LiveKitAPIURL es la que usa chat para la API de salas; en Docker suele
-	// ser el nombre del contenedor, y si falta se usa LiveKitURL.
+	// LiveKitURL es la URL de LiveKit: la recibe el cliente para conectarse y
+	// chat la usa para la API de salas, así que los dos tienen que alcanzarla.
 	// LiveKitAPIKey y LiveKitAPISecret son secretos (ADR-0007).
 	LiveKitURL       string
-	LiveKitAPIURL    string
 	LiveKitAPIKey    string
 	LiveKitAPISecret string
 
@@ -62,8 +60,6 @@ type Config struct {
 
 // Load lee la configuración desde el entorno del proceso.
 func Load() Config {
-	liveKitURL := getEnv("LIVEKIT_URL", "")
-
 	return Config{
 		Env:      getEnv("APP_ENV", "development"),
 		Port:     getEnv("PORT", "8080"),
@@ -80,8 +76,7 @@ func Load() Config {
 
 		MaxMessageLength: getEnvInt("MAX_MESSAGE_LENGTH", 2000),
 
-		LiveKitURL:       liveKitURL,
-		LiveKitAPIURL:    getEnv("LIVEKIT_API_URL", liveKitURL),
+		LiveKitURL:       getEnv("LIVEKIT_URL", ""),
 		LiveKitAPIKey:    getEnv("LIVEKIT_API_KEY", ""),
 		LiveKitAPISecret: getEnv("LIVEKIT_API_SECRET", ""),
 

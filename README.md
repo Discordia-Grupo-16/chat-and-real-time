@@ -38,8 +38,7 @@ go run ./cmd/server
 | `SERVICE_NAME` | *(obligatoria)* | Nombre del servicio ante el bus (`chat`): nombra la conexión en la management UI de RabbitMQ y la cola compartida de la proyección (`<SERVICE_NAME>.community-projection`). Todas las instancias tienen que usar el mismo valor |
 | `RABBITMQ_URL` | `amqp://localhost:5672/` | Conexión a RabbitMQ, credenciales incluidas |
 | `MAX_MESSAGE_LENGTH` | `2000` | CA4: largo máximo de un mensaje, en caracteres. Única autoridad; el front lo usa solo como referencia para el contador |
-| `LIVEKIT_URL` | *(vacía)* | URL de LiveKit que recibe el cliente para la voz (ADR-0005). Sin ella, sin key o sin secret, la voz queda deshabilitada y el token responde 503 |
-| `LIVEKIT_API_URL` | `LIVEKIT_URL` | URL que usa `chat` para la API de salas de LiveKit (en Docker, el nombre del contenedor) |
+| `LIVEKIT_URL` | *(vacía)* | URL de LiveKit para la voz (ADR-0005): la recibe el cliente y `chat` la usa para la API de salas, así que los dos tienen que alcanzarla. Sin ella, sin key o sin secret, la voz queda deshabilitada y el token responde 503 |
 | `LIVEKIT_API_KEY` | *(vacía)* | Clave de la API de LiveKit. En local, `devkey` del modo dev; en la nube, secreto (ADR-0007) |
 | `LIVEKIT_API_SECRET` | *(vacía)* | Secreto de la API de LiveKit. En local, `secret` del modo dev; en la nube, secreto (ADR-0007) |
 | `VOICE_TOKEN_TTL` | `10m` | Vida del token de voz. Solo limita la conexión inicial; una llamada conectada no se corta al vencer |
@@ -160,8 +159,7 @@ token. El contrato está en `discordia-docs/arquitectura/contratos/chat.yaml`.
 
 | Variable | Secreta | Para qué |
 |---|---|---|
-| `LIVEKIT_URL` | No | URL de LiveKit que recibe el cliente |
-| `LIVEKIT_API_URL` | No | URL que usa `chat` para la API de salas; si falta, `LIVEKIT_URL` |
+| `LIVEKIT_URL` | No | URL de LiveKit: la recibe el cliente y `chat` la usa para la API de salas |
 | `LIVEKIT_API_KEY` | Sí en la nube | Clave de la API. En local, `devkey` del modo dev |
 | `LIVEKIT_API_SECRET` | Sí en la nube | Firma los tokens. En local, `secret` del modo dev |
 | `VOICE_TOKEN_TTL` | No | Vida del token (default `10m`) |

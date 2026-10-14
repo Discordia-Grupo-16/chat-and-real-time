@@ -65,7 +65,7 @@ func main() {
 	if cfg.VoiceEnabled() {
 		voiceOpts = append(voiceOpts, voice.WithLiveKit(
 			livekit.NewSigner(cfg.LiveKitAPIKey, cfg.LiveKitAPISecret, cfg.LiveKitURL, cfg.VoiceTokenTTL),
-			livekit.NewRoomAdmin(cfg.LiveKitAPIURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret),
+			livekit.NewRoomAdmin(cfg.LiveKitURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret),
 			cfg.LiveKitAPITimeout,
 		))
 	} else {
