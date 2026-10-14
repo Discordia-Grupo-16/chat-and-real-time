@@ -18,14 +18,12 @@ services:
       LOG_LEVEL: info
       SERVICE_NAME: chat
       RABBITMQ_URL: amqp://rabbitmq:5672/
-      # Canal de voz contra el LiveKit local de abajo. LIVEKIT_URL es la que
-      # recibe el navegador (por eso localhost); LIVEKIT_API_URL, la que usa
-      # chat desde su contenedor. devkey/secret son las claves públicas del
-      # modo dev de LiveKit, no secretos.
-      LIVEKIT_URL: ws://localhost:7880
-      LIVEKIT_API_URL: http://livekit:7880
-      LIVEKIT_API_KEY: devkey
-      LIVEKIT_API_SECRET: secret
+      # Canal de voz, del .env (ver .env.example). Sin estas variables el
+      # compose no arranca.
+      # LIVEKIT_URL la usan el cliente y también chat para la API de salas.
+      LIVEKIT_URL: ${LIVEKIT_URL:?falta LIVEKIT_URL en el .env de chat-and-real-time (ver su .env.example)}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?falta LIVEKIT_API_KEY en el .env de chat-and-real-time (ver su .env.example)}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?falta LIVEKIT_API_SECRET en el .env de chat-and-real-time (ver su .env.example)}
     depends_on:
       chat-mongo:
         condition: service_healthy
@@ -34,12 +32,13 @@ services:
     restart: unless-stopped
 
   # LiveKit OSS en modo dev (ADR-0005): mismo servidor y misma API que
-  # LiveKit Cloud, sin cuenta. --bind 0.0.0.0 lo deja alcanzable desde los
-  # otros contenedores; --node-ip 127.0.0.1 hace que el navegador de esta
-  # máquina reciba localhost como dirección del audio.
+  # LiveKit Cloud, sin cuenta.
   livekit:
     image: livekit/livekit-server:v1.13.9
-    command: ["--dev", "--bind", "0.0.0.0", "--node-ip", "127.0.0.1"]
+    # --node-ip es la dirección del audio que reciben los clientes: la IP de
+    # esta máquina en la red, porque los navegadores descartan 127.0.0.1 para
+    # WebRTC.
+    command: ["--dev", "--bind", "0.0.0.0", "--node-ip", "${LIVEKIT_NODE_IP:?falta LIVEKIT_NODE_IP en el .env de chat-and-real-time (ver su .env.example)}"]
     ports:
       - "7880:7880"     # señalización y API de salas
       - "7881:7881"     # WebRTC sobre TCP

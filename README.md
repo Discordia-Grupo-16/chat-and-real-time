@@ -191,35 +191,43 @@ contra `/livez`.
 
 ## docker-compose
 
+Antes de levantarlo, armá el `.env` con la configuración de la voz. Sin ella
+el compose no arranca (`required variable LIVEKIT_... is missing a value`):
+
 ```bash
-make compose-up     # o: docker compose up --build
+cp .env.example .env   # y completá LIVEKIT_NODE_IP y LIVEKIT_URL
+make compose-up        # o: docker compose up --build
 ```
 
-Levanta `chat` + `mongo` + `rabbitmq` (con volumen persistente y healthcheck propio); el
-servicio espera a que Mongo y RabbitMQ estén healthy antes de arrancar. Es el fragmento
-de compose de este repo — cuando exista el `docker-compose` compartido del
-grupo (TP-107), el servicio `chat` y su `mongo` salen de acá.
+Levanta `chat` + `mongo` (con volumen persistente y healthcheck propio) +
+`livekit`; el servicio espera a que Mongo esté healthy antes de arrancar. Es
+el fragmento de compose de este repo: el compose compartido del grupo
+(`discordia-docs/infra`) toma de acá el servicio `chat`, su `mongo` y `livekit`,
+y también este `.env`: no hace falta otro en `discordia-docs/infra`.
 
 ```bash
 make compose-down   # baja los contenedores (no borra el volumen de Mongo)
 ```
 
-También levanta `livekit`, un LiveKit OSS en modo dev (`--dev`, claves
-públicas `devkey`/`secret`), y `chat` lo usa para el canal de voz: el token
-sale con `url` = `ws://localhost:7880`. Publica 7880/tcp (señalización y API
-de salas), 7881/tcp y 7882/udp (audio).
+### Voz: LiveKit local
 
-**Probar la voz desde un teléfono.** `localhost` solo sirve en esta máquina.
-Para que el teléfono se conecte, hay dos opciones:
+`livekit` es un LiveKit OSS en modo dev (claves públicas `devkey`/`secret`)
+que publica 7880/tcp (señalización y API de salas), 7881/tcp y 7882/udp
+(audio). Completá `LIVEKIT_NODE_IP` con la IP de esta máquina en la red y
+usala también en `LIVEKIT_URL`. **No uses `127.0.0.1` ni `localhost`:** los
+navegadores descartan esa dirección para el audio, y la unión termina en "La
+voz no está disponible en este momento". Si la IP cambia (otra red, DHCP),
+actualizá el `.env` y volvé a levantar.
 
-- **Misma red (Wi-Fi):** reemplazá `localhost` y `127.0.0.1` por la IP de esta
-  máquina en la red (por ejemplo `192.168.0.10`) en `LIVEKIT_URL` y en el
-  `--node-ip` del servicio `livekit`, y dejá pasar 7880, 7881 y 7882/udp en
-  el firewall. La app mobile apunta a esa IP; un navegador de otra máquina
-  necesita HTTPS para usar el micrófono.
-- **Proyecto propio de LiveKit Cloud (plan gratuito):** poné en `chat-service`
-  la URL `wss://` y las claves del proyecto en vez de las de dev. No hace
-  falta tocar la red, pero el uso cuenta para el free tier.
+Con la IP de la red también se conecta un teléfono en el mismo Wi-Fi (dejá
+pasar 7880, 7881 y 7882/udp en el firewall); un navegador de otra máquina
+necesita HTTPS para usar el micrófono.
+
+Para probar contra **LiveKit Cloud**, poné en `LIVEKIT_URL`, `LIVEKIT_API_KEY`
+y `LIVEKIT_API_SECRET` la URL `wss://` y las claves del proyecto (son
+secretos, [ADR-0007](https://github.com/Discordia-Grupo-16/discordia-docs/blob/develop/adr/0007-gestion-de-secretos.md)).
+`LIVEKIT_NODE_IP` sigue siendo obligatoria: el `livekit` local se levanta igual,
+aunque no se use. El uso cuenta para el free tier.
 
 ## Herramientas de Generación de código con IA (CLAUDE)
 
