@@ -158,7 +158,7 @@ func TestIntegration_SharedQueueWouldStarveOneInstance(t *testing.T) {
 }
 
 // TestIntegration_StartWiresProjectionRelayAndFanOut recorre sobre un
-// broker real los tres consumers que arma Start: un usuario conectado sin
+// broker real tres de los cuatro consumers que arma Start: un usuario conectado sin
 // suscripciones; community publica member.joined; la proyección lo aplica
 // (cola compartida) y releva chat.membership.changed; la instancia lo
 // recibe (cola por instancia) y suscribe la conexión al servidor; un
