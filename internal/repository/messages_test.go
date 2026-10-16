@@ -195,7 +195,7 @@ func TestMessageStore_GetHistory_EmptyChannel_ReturnsEmpty(t *testing.T) {
 	assert.Empty(t, msgs)
 }
 
-func TestMessageStore_GetHistory_UnknownBeforeID_ReturnsEmpty(t *testing.T) {
+func TestMessageStore_GetHistory_UnknownBeforeID_ReturnsNotFound(t *testing.T) {
 	store, _ := messageStoreForTest(t)
 	ch := uuid.NewString()
 	_, _, _ = store.Create(context.Background(), newTestMessage(ch, uuid.NewString(), "hola"))
@@ -203,9 +203,9 @@ func TestMessageStore_GetHistory_UnknownBeforeID_ReturnsEmpty(t *testing.T) {
 	unknown := uuid.NewString()
 	msgs, hasMore, err := store.GetHistory(context.Background(), ch, &unknown, 10)
 
-	require.NoError(t, err)
+	assert.ErrorIs(t, err, domain.ErrBeforeAnchorNotFound)
 	assert.False(t, hasMore)
-	assert.Empty(t, msgs)
+	assert.Nil(t, msgs)
 }
 
 func TestMessageStore_GetAfter_ReturnsMissedMessagesInAscendingOrder(t *testing.T) {

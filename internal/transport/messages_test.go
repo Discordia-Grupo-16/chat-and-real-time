@@ -18,15 +18,19 @@ import (
 
 // memHistoryStore implements transport.MessageHistoryStore in memory.
 type memHistoryStore struct {
-	history      []domain.Message
-	hasMore      bool
-	after        []domain.Message
-	afterHasMore bool
-	afterMissing bool // simulates ErrAfterAnchorNotFound
-	err          error
+	history       []domain.Message
+	hasMore       bool
+	after         []domain.Message
+	afterHasMore  bool
+	afterMissing  bool // simulates ErrAfterAnchorNotFound
+	beforeMissing bool // simulates ErrBeforeAnchorNotFound
+	err           error
 }
 
-func (s *memHistoryStore) GetHistory(_ context.Context, _ string, _ *string, _ int) ([]domain.Message, bool, error) {
+func (s *memHistoryStore) GetHistory(_ context.Context, _ string, beforeID *string, _ int) ([]domain.Message, bool, error) {
+	if beforeID != nil && s.beforeMissing {
+		return nil, false, domain.ErrBeforeAnchorNotFound
+	}
 	return s.history, s.hasMore, s.err
 }
 
@@ -172,6 +176,18 @@ func TestMessages_AfterUnknownAnchor_ReturnsNotFound(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
 
+func TestMessages_BeforeUnknownAnchor_ReturnsNotFound(t *testing.T) {
+	beforeID := "11111111-0000-4000-8000-000000000001"
+	store := &memHistoryStore{beforeMissing: true}
+	srv := historyServer(memberOfTestChannel(), store)
+	defer srv.Close()
+
+	resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages?before="+beforeID, testUserID)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+}
+
 func TestMessages_InvalidAfterUUID_ReturnsBadRequest(t *testing.T) {
 	store := &memHistoryStore{}
 	srv := historyServer(memberOfTestChannel(), store)
@@ -206,16 +222,26 @@ func TestMessages_InvalidLimit_ReturnsBadRequest(t *testing.T) {
 	}
 }
 
-func TestMessages_LimitClamp_CapsAt100(t *testing.T) {
-	rec := &recordingHistoryStore{memHistoryStore: memHistoryStore{}}
-	srv := historyServer(memberOfTestChannel(), rec)
+func TestMessages_LimitExceedsMax_ReturnsBadRequest(t *testing.T) {
+	srv := historyServer(memberOfTestChannel(), &memHistoryStore{})
 	defer srv.Close()
 
-	resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages?limit=999", testUserID)
+	resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages?limit=101", testUserID)
 	defer resp.Body.Close()
 
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-	assert.Equal(t, 100, rec.calledWithLimit)
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+func TestMessages_BeforeAndAfterTogether_ReturnsBadRequest(t *testing.T) {
+	beforeID := "11111111-0000-4000-8000-000000000001"
+	afterID := "22222222-0000-4000-8000-000000000002"
+	srv := historyServer(memberOfTestChannel(), &memHistoryStore{})
+	defer srv.Close()
+
+	resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages?before="+beforeID+"&after="+afterID, testUserID)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 }
 
 func TestMessages_BeforeIDPassedToStore(t *testing.T) {

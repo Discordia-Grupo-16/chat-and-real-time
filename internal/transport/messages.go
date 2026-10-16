@@ -40,54 +40,63 @@ func Messages(auth Authorization, store MessageHistoryStore, logger *slog.Logger
 	return func(w http.ResponseWriter, r *http.Request) {
 		raw := r.Header.Get("X-User-Id")
 		if raw == "" {
-			problem.Unauthorized(w, r, "missing X-User-Id")
+			problem.Unauthorized(w, r, "falta X-User-Id")
 			return
 		}
 		id, err := uuid.Parse(raw)
 		if err != nil {
-			problem.Unauthorized(w, r, "invalid X-User-Id")
+			problem.Unauthorized(w, r, "X-User-Id inválido")
 			return
 		}
 		userID := id.String()
+
+		correlationID := r.Header.Get("X-Correlation-Id")
 
 		channelID := r.PathValue("channelId")
 
 		channel, err := auth.Channel(r.Context(), channelID)
 		if errors.Is(err, domain.ErrChannelNotFound) {
-			problem.NotFound(w, r, "channel not found")
+			problem.NotFound(w, r, "canal no encontrado")
 			return
 		}
 		if err != nil {
-			logger.Error("read channel projection failed", "channelId", channelID, "error", err)
+			logger.Error("read channel projection failed", "channelId", channelID, "correlationId", correlationID, "error", err)
 			problem.Internal(w, r)
 			return
 		}
 
 		member, err := auth.IsActiveMember(r.Context(), channel.ServerID, userID)
 		if err != nil {
-			logger.Error("read membership projection failed", "serverId", channel.ServerID, "error", err)
+			logger.Error("read membership projection failed", "serverId", channel.ServerID, "correlationId", correlationID, "error", err)
 			problem.Internal(w, r)
 			return
 		}
 		if !member {
-			problem.Forbidden(w, r, "not a member of this server")
+			problem.Forbidden(w, r, "no es miembro de este servidor")
 			return
 		}
 
 		q := r.URL.Query()
 
-		if afterID := q.Get("after"); afterID != "" {
-			if _, err := uuid.Parse(afterID); err != nil {
-				problem.BadRequest(w, r, "after must be a valid UUID")
+		if q.Get("before") != "" && q.Get("after") != "" {
+			problem.BadRequest(w, r, "no se pueden usar before y after simultáneamente")
+			return
+		}
+
+		if raw := q.Get("after"); raw != "" {
+			parsedAfter, err := uuid.Parse(raw)
+			if err != nil {
+				problem.BadRequest(w, r, "after debe ser un UUID válido")
 				return
 			}
+			afterID := parsedAfter.String()
 			msgs, hasMore, err := store.GetAfter(r.Context(), channelID, afterID)
 			if errors.Is(err, domain.ErrAfterAnchorNotFound) {
-				problem.NotFound(w, r, "after anchor not found in this channel")
+				problem.NotFound(w, r, "ancla after no encontrada en este canal")
 				return
 			}
 			if err != nil {
-				logger.Error("get after failed", "channelId", channelID, "error", err)
+				logger.Error("get after failed", "channelId", channelID, "correlationId", correlationID, "error", err)
 				problem.Internal(w, r)
 				return
 			}
@@ -95,36 +104,38 @@ func Messages(auth Authorization, store MessageHistoryStore, logger *slog.Logger
 			return
 		}
 
+		limit := defaultHistoryLimit
 		if rawLimit := q.Get("limit"); rawLimit != "" {
 			n, err := strconv.Atoi(rawLimit)
 			if err != nil || n <= 0 {
-				problem.BadRequest(w, r, "limit must be a positive integer")
+				problem.BadRequest(w, r, "limit debe ser un entero positivo")
 				return
 			}
-		}
-
-		limit := defaultHistoryLimit
-		if rawLimit := q.Get("limit"); rawLimit != "" {
-			if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 {
-				if n > maxHistoryLimit {
-					n = maxHistoryLimit
-				}
-				limit = n
+			if n > maxHistoryLimit {
+				problem.BadRequest(w, r, "limit no puede superar "+strconv.Itoa(maxHistoryLimit))
+				return
 			}
+			limit = n
 		}
 
 		var beforeID *string
 		if b := q.Get("before"); b != "" {
-			if _, err := uuid.Parse(b); err != nil {
-				problem.BadRequest(w, r, "before must be a valid UUID")
+			parsedBefore, err := uuid.Parse(b)
+			if err != nil {
+				problem.BadRequest(w, r, "before debe ser un UUID válido")
 				return
 			}
-			beforeID = &b
+			normalized := parsedBefore.String()
+			beforeID = &normalized
 		}
 
 		msgs, hasMore, err := store.GetHistory(r.Context(), channelID, beforeID, limit)
+		if errors.Is(err, domain.ErrBeforeAnchorNotFound) {
+			problem.NotFound(w, r, "ancla before no encontrada en este canal")
+			return
+		}
 		if err != nil {
-			logger.Error("get history failed", "channelId", channelID, "error", err)
+			logger.Error("get history failed", "channelId", channelID, "correlationId", correlationID, "error", err)
 			problem.Internal(w, r)
 			return
 		}

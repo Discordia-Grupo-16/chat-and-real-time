@@ -171,6 +171,7 @@ type serviceInstance struct {
 	projection *repository.ProjectionStore
 	messages   *repository.MessageStore
 	wsURL      string
+	httpURL    string
 }
 
 func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *serviceInstance {
@@ -204,6 +205,8 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 	mux.HandleFunc("/ws", transport.WebSocket(hub,
 		transport.NewSubscriptionsOnConnect(projection, discardLogger),
 		sendHandler, discardLogger, cfg.MaxMessageLength))
+	mux.HandleFunc("GET /api/v1/channels/{channelId}/messages",
+		transport.Messages(projection, messages, discardLogger))
 
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -214,6 +217,7 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 		projection: projection,
 		messages:   messages,
 		wsURL:      "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws",
+		httpURL:    srv.URL,
 	}
 }
 
@@ -337,4 +341,52 @@ func TestIntegration_AbruptDisconnect_SystemRemainsStableAndMessageIsPersisted(t
 	msgs, _, err := instance.messages.GetHistory(ctx, channelID, nil, 10)
 	require.NoError(t, err)
 	assert.Len(t, msgs, 2, "ambos mensajes deben quedar persistidos en Mongo")
+
+	// CA 2: B reconecta y llama al endpoint con ?after=<messageId del primer mensaje>.
+	// El messageId del servidor está en el ack (no el clientMessageId).
+	msg1ServerID, ok := ack1["messageId"].(string)
+	require.True(t, ok, "ack debe incluir el messageId asignado por el servidor")
+
+	req, err := http.NewRequest(http.MethodGet,
+		instance.httpURL+"/api/v1/channels/"+channelID+"/messages?after="+msg1ServerID,
+		nil)
+	require.NoError(t, err)
+	req.Header.Set("X-User-Id", userB)
+
+	httpResp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer httpResp.Body.Close()
+	require.Equal(t, http.StatusOK, httpResp.StatusCode)
+
+	var afterBody struct {
+		Data []struct {
+			MessageID string `json:"messageId"`
+			Content   string `json:"content"`
+		} `json:"data"`
+		HasMore bool `json:"hasMore"`
+	}
+	require.NoError(t, json.NewDecoder(httpResp.Body).Decode(&afterBody))
+	require.Len(t, afterBody.Data, 1, "B debe recuperar exactamente el mensaje enviado durante la desconexión")
+	assert.Equal(t, "segundo mensaje, B desconectado", afterBody.Data[0].Content)
+	assert.False(t, afterBody.HasMore)
+
+	// No hay mensajes después del segundo: ?after=<msg2 messageId> devuelve vacío.
+	req2, err := http.NewRequest(http.MethodGet,
+		instance.httpURL+"/api/v1/channels/"+channelID+"/messages?after="+afterBody.Data[0].MessageID,
+		nil)
+	require.NoError(t, err)
+	req2.Header.Set("X-User-Id", userB)
+
+	httpResp2, err := http.DefaultClient.Do(req2)
+	require.NoError(t, err)
+	defer httpResp2.Body.Close()
+	require.Equal(t, http.StatusOK, httpResp2.StatusCode)
+
+	var emptyBody struct {
+		Data    []any `json:"data"`
+		HasMore bool  `json:"hasMore"`
+	}
+	require.NoError(t, json.NewDecoder(httpResp2.Body).Decode(&emptyBody))
+	assert.Empty(t, emptyBody.Data, "no debe haber mensajes después del segundo")
+	assert.False(t, emptyBody.HasMore)
 }

@@ -24,17 +24,17 @@ func Write(w http.ResponseWriter, r *http.Request, status int, title, detail str
 }
 
 func BadRequest(w http.ResponseWriter, r *http.Request, detail string) {
-	Write(w, r, http.StatusBadRequest, "Bad Request", detail)
+	Write(w, r, http.StatusBadRequest, "Solicitud Incorrecta", detail)
 }
 func Unauthorized(w http.ResponseWriter, r *http.Request, detail string) {
-	Write(w, r, http.StatusUnauthorized, "Unauthorized", detail)
+	Write(w, r, http.StatusUnauthorized, "No Autorizado", detail)
 }
 func Forbidden(w http.ResponseWriter, r *http.Request, detail string) {
-	Write(w, r, http.StatusForbidden, "Forbidden", detail)
+	Write(w, r, http.StatusForbidden, "Prohibido", detail)
 }
 func NotFound(w http.ResponseWriter, r *http.Request, detail string) {
-	Write(w, r, http.StatusNotFound, "Not Found", detail)
+	Write(w, r, http.StatusNotFound, "No Encontrado", detail)
 }
 func Internal(w http.ResponseWriter, r *http.Request) {
-	Write(w, r, http.StatusInternalServerError, "Internal Server Error", "An unexpected error occurred.")
+	Write(w, r, http.StatusInternalServerError, "Error Interno del Servidor", "Ocurrió un error inesperado.")
 }

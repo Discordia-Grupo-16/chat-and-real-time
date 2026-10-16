@@ -100,7 +100,7 @@ func (s *MessageStore) GetHistory(ctx context.Context, channelID string, beforeI
 			{Key: "channelId", Value: channelID},
 		}).Decode(&anchor); err != nil {
 			if errors.Is(err, mongo.ErrNoDocuments) {
-				return nil, false, nil
+				return nil, false, domain.ErrBeforeAnchorNotFound
 			}
 			return nil, false, fmt.Errorf("find before anchor: %w", err)
 		}
