@@ -219,8 +219,7 @@ socket), por cada canal con historial ya cargado el cliente pide
 `?after=<último messageId>`. Si el canal tenía historial cargado pero sin
 mensajes, recarga la carga inicial (llamada sin params).
 
-Los mensajes que llegaron durante la desconexión se insertan al final de la
-lista. Si `?after` devuelve `hasMore: true` el cliente sigue paginando hasta
+Si `?after` devuelve `hasMore: true` el cliente sigue paginando hasta
 agotarlo (máximo 20 páginas por resync para evitar loops). Un
 `AbortController` por ciclo de `open` cancela el resync si el socket se
 cierra de nuevo antes de completarlo.
@@ -240,5 +239,12 @@ sin params.
 - Permisos granulares por canal (VIEW_CHANNEL bitmask): deuda conocida,
   pendiente de integración con community (SCRUM-61). Hoy la autorización
   comprueba únicamente que el usuario sea miembro activo del servidor.
+- Desfase de relojes entre instancias: si dos instancias tienen relojes
+  desfasados, un mensaje persistido en la instancia con el reloj atrasado
+  puede tener `createdAt` anterior al ancla `?after` del cliente y no
+  aparecer en el resync. La ventana es de milisegundos. Para el empate
+  exacto de milisegundo el cliente deduplica por `messageId`; el desfase
+  real requeriría asignar el timestamp con el reloj de Mongo en lugar del
+  de la instancia.
 - AsyncAPI para unificar este documento con el catálogo de eventos —
   mejora pendiente, no requerida por la consigna.
