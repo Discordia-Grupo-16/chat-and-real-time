@@ -92,12 +92,30 @@ func (s *ProjectionStore) ApplyChannelDeleted(ctx context.Context, channelID str
 
 // ApplyMembership aplica community.member.joined (status active) y
 // community.member.left (status left).
+//
+// Irse pone los permisos en cero. Si no, el bitmask sobrevivía al abandono: un
+// member.joined posterior dejaba al usuario activo con los permisos de antes
+// hasta que llegara el permissions-changed nuevo, y si ese se perdía —el
+// publish de community no corta la operación si falla— quedaban para siempre.
+// Eso contradice que cero sea "sin permisos": quien vuelve no tiene por qué
+// conservar lo que le habían dado.
+//
+// La marca de agua sigue siendo la de la membresía, no la de los permisos: el
+// cero es una consecuencia del left, no un permissions-changed. Un
+// permissions-changed más viejo que el left tampoco lo revive, porque su propia
+// marca quedó atrás.
 func (s *ProjectionStore) ApplyMembership(ctx context.Context, m domain.Membership, occurredAt time.Time) (bool, error) {
-	return applyIfNewer(ctx, s.memberships, membershipID(m.ServerID, m.UserID), membershipWatermark, occurredAt, bson.D{
+	fields := bson.D{
 		{Key: "serverId", Value: m.ServerID},
 		{Key: "userId", Value: m.UserID},
 		{Key: "status", Value: string(m.Status)},
-	})
+	}
+	if m.Status == domain.MembershipLeft {
+		fields = append(fields, bson.E{Key: "permissions", Value: int64(0)})
+	}
+	return applyIfNewer(
+		ctx, s.memberships, membershipID(m.ServerID, m.UserID), membershipWatermark, occurredAt, fields,
+	)
 }
 
 // ApplyMemberPermissions aplica community.member.permissions_changed para un
@@ -209,12 +227,25 @@ func (s *ProjectionStore) IsActiveMember(ctx context.Context, serverID, userID s
 	return n > 0, nil
 }
 
-// ActiveServers devuelve los servidores de los que userID es miembro
-// activo. Es la foto con la que se suscribe una conexión al abrirse.
+// ActiveServers devuelve los servidores cuyos mensajes tiene que recibir
+// userID: los que es miembro activo y además puede ver. Es la foto con la que
+// se suscribe una conexión al abrirse.
+//
+// El filtro por VIEW_CHANNEL no es decorativo: el relevo desuscribe en vivo a
+// quien pierde el permiso, pero cualquier reconexión volvía a suscribirlo acá,
+// y reconectar es lo más común. Es la misma regla que `CanViewServer`, escrita
+// como consulta porque acá se piden todos los servidores de un usuario.
+//
+// `$bitsAllSet` deja afuera además a las membresías sin bitmask —las que se
+// proyectaron antes de que existieran los permisos—, que es el lado correcto
+// al que fallar: sin permiso conocido, no se recibe.
 func (s *ProjectionStore) ActiveServers(ctx context.Context, userID string) ([]string, error) {
 	cursor, err := s.memberships.Find(ctx, bson.D{
 		{Key: "userId", Value: userID},
 		{Key: "status", Value: string(domain.MembershipActive)},
+		{Key: "permissions", Value: bson.D{
+			{Key: "$bitsAllSet", Value: domain.PermissionViewChannel},
+		}},
 	}, options.Find().SetProjection(bson.D{{Key: "serverId", Value: 1}}))
 	if err != nil {
 		return nil, fmt.Errorf("find active servers: %w", err)
