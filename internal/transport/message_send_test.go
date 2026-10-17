@@ -64,11 +64,22 @@ func memberOfTestChannel() *memAuth {
 	}
 }
 
-func (a *memAuth) MemberPermissions(_ context.Context, serverID, userID string) (int64, error) {
-	if a.permsErr != nil {
-		return 0, a.permsErr
+func (a *memAuth) MemberAccess(
+	_ context.Context, serverID, userID string,
+) (domain.MemberAccess, error) {
+	// Un solo error: la membresía y el bitmask salen del mismo documento, así
+	// que una lectura que falla no da la mitad.
+	if a.memberErr != nil {
+		return domain.MemberAccess{}, a.memberErr
 	}
-	return a.permissions[serverID+":"+userID], nil
+	if a.permsErr != nil {
+		return domain.MemberAccess{}, a.permsErr
+	}
+	key := serverID + ":" + userID
+	return domain.MemberAccess{
+		Active:      a.members[key],
+		Permissions: a.permissions[key],
+	}, nil
 }
 
 func (a *memAuth) Channel(_ context.Context, channelID string) (domain.Channel, error) {
@@ -80,13 +91,6 @@ func (a *memAuth) Channel(_ context.Context, channelID string) (domain.Channel, 
 		return domain.Channel{}, domain.ErrChannelNotFound
 	}
 	return ch, nil
-}
-
-func (a *memAuth) IsActiveMember(_ context.Context, serverID, userID string) (bool, error) {
-	if a.memberErr != nil {
-		return false, a.memberErr
-	}
-	return a.members[serverID+":"+userID], nil
 }
 
 // memStore es un transport.MessageStore en memoria con la misma semántica

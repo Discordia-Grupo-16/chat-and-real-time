@@ -9,7 +9,7 @@ import (
 )
 
 // EventMembershipChanged es el relevo interno de chat: la instancia que
-// aplicó un community.member.joined, .left o .permissions_changed a la
+// aplicó un community.member.joined, .left o .permissions-changed a la
 // proyección avisa a todas las instancias que cambió el acceso de un usuario
 // a un servidor, para que la que lo tiene conectado actualice sus
 // suscripciones en vivo. Lo publica y lo consume solo chat.

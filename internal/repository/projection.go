@@ -24,11 +24,11 @@ const (
 
 // Marcas de agua de idempotencia. Un documento de membresía lo escriben dos
 // flujos de eventos independientes —member.joined/.left y
-// permissions_changed— y cada uno necesita la suya: con una sola, un
-// permissions_changed nuevo haría ignorar un member.left más viejo que
+// permissions-changed— y cada uno necesita la suya: con una sola, un
+// permissions-changed nuevo haría ignorar un member.left más viejo que
 // todavía no se había aplicado, y al revés.
 const (
-	membershipWatermark  = "lastEventAt"
+	eventWatermark       = "lastEventAt"
 	permissionsWatermark = "permissionsEventAt"
 )
 
@@ -72,7 +72,7 @@ type channelDoc struct {
 // ApplyChannelCreated aplica community.channel.created. Devuelve
 // applied=false si el canal ya tenía un evento igual o más nuevo.
 func (s *ProjectionStore) ApplyChannelCreated(ctx context.Context, ch domain.Channel, occurredAt time.Time) (bool, error) {
-	return applyIfNewer(ctx, s.channels, ch.ID, membershipWatermark, occurredAt, bson.D{
+	return applyIfNewer(ctx, s.channels, ch.ID, eventWatermark, occurredAt, bson.D{
 		{Key: "serverId", Value: ch.ServerID},
 		{Key: "name", Value: ch.Name},
 		{Key: "type", Value: ch.Type},
@@ -85,7 +85,7 @@ func (s *ProjectionStore) ApplyChannelCreated(ctx context.Context, ch domain.Cha
 // left. Si el deleted llega antes que su created, se crea el documento ya
 // borrado y el created, más viejo, se ignora.
 func (s *ProjectionStore) ApplyChannelDeleted(ctx context.Context, channelID string, occurredAt time.Time) (bool, error) {
-	return applyIfNewer(ctx, s.channels, channelID, membershipWatermark, occurredAt, bson.D{
+	return applyIfNewer(ctx, s.channels, channelID, eventWatermark, occurredAt, bson.D{
 		{Key: "deletedAt", Value: occurredAt},
 	})
 }
@@ -114,14 +114,14 @@ func (s *ProjectionStore) ApplyMembership(ctx context.Context, m domain.Membersh
 		fields = append(fields, bson.E{Key: "permissions", Value: int64(0)})
 	}
 	return applyIfNewer(
-		ctx, s.memberships, membershipID(m.ServerID, m.UserID), membershipWatermark, occurredAt, fields,
+		ctx, s.memberships, membershipID(m.ServerID, m.UserID), eventWatermark, occurredAt, fields,
 	)
 }
 
-// ApplyMemberPermissions aplica community.member.permissions_changed para un
+// ApplyMemberPermissions aplica community.member.permissions-changed para un
 // miembro: guarda el bitmask ya resuelto por community (ADR-0011).
 //
-// No toca el status: un permissions_changed no dice nada sobre si el usuario
+// No toca el status: un permissions-changed no dice nada sobre si el usuario
 // sigue siendo miembro, y usa su propia marca de agua para no competir con
 // los member.joined/.left.
 //
@@ -160,11 +160,11 @@ func (s *ProjectionStore) membership(ctx context.Context, serverID, userID strin
 }
 
 // MemberPermissions devuelve el bitmask de userID en serverID, o 0 si no hay
-// membresía proyectada o si todavía no llegó ningún permissions_changed para
+// membresía proyectada o si todavía no llegó ningún permissions-changed para
 // ese miembro.
 //
 // Cero es "sin permisos", no "sin opinión": quien pregunta corta el acceso.
-// community publica permissions_changed en todos los caminos que crean una
+// community publica permissions-changed en todos los caminos que crean una
 // membresía (aceptar invitación, crear servidor, asignar rol, editar un rol),
 // así que la ventana sin permisos dura lo que tarda ese evento.
 func (s *ProjectionStore) MemberPermissions(ctx context.Context, serverID, userID string) (int64, error) {
@@ -173,6 +173,22 @@ func (s *ProjectionStore) MemberPermissions(ctx context.Context, serverID, userI
 		return 0, err
 	}
 	return doc.Permissions, nil
+}
+
+// MemberAccess devuelve el estado y el bitmask de una membresía en una sola
+// lectura, para que el envío de un mensaje no pregunte dos veces por el mismo
+// documento.
+func (s *ProjectionStore) MemberAccess(
+	ctx context.Context, serverID, userID string,
+) (domain.MemberAccess, error) {
+	doc, err := s.membership(ctx, serverID, userID)
+	if err != nil {
+		return domain.MemberAccess{}, err
+	}
+	return domain.MemberAccess{
+		Active:      doc.Status == string(domain.MembershipActive),
+		Permissions: doc.Permissions,
+	}, nil
 }
 
 // CanViewServer indica si userID tiene que recibir los mensajes de serverID:
@@ -276,7 +292,7 @@ func membershipID(serverID, userID string) string {
 // repetido o fuera de orden.
 //
 // La marca es un parámetro porque un mismo documento lo escriben flujos de
-// eventos independientes, cada uno con la suya (ver membershipWatermark y
+// eventos independientes, cada uno con la suya (ver eventWatermark y
 // permissionsWatermark).
 //
 // El filtro acepta la marca ausente, y eso no es un detalle: un documento

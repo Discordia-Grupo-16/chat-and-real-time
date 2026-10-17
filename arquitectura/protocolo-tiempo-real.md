@@ -87,9 +87,14 @@ Una conexión se suscribe a **servidores**, no a canales, y no hay ningún
 frame de suscripción: lo resuelve el servidor.
 
 - **Al conectar**, `chat` suscribe la conexión a todos los servidores de los
-  que el usuario es miembro activo según su proyección local. Así recibe los
-  mensajes (y puede mostrar no leídos) de todos sus servidores desde el
-  primer momento.
+  que el usuario es miembro activo **y que puede ver** (`VIEW_CHANNEL`), según
+  su proyección local. Así recibe los mensajes (y puede mostrar no leídos) de
+  todos sus servidores desde el primer momento.
+
+  El permiso se aplica acá y no solo en el relevo: el relevo desuscribe en vivo
+  a quien lo pierde, pero cualquier reconexión vuelve a tomar esta foto, y
+  reconectar es lo más común. Una membresía sin bitmask queda afuera, que es el
+  lado correcto al que fallar.
 - **Cuando cambia el acceso** después de conectarse, la instancia que aplica
   `community.member.joined`, `.left` o `.permissions-changed` a la proyección
   publica el relevo interno `chat.membership.changed`. Todas las instancias lo
@@ -128,8 +133,16 @@ nada.
 - **Una membresía proyectada antes de que existieran los permisos no tiene
   bitmask**, y sin bitmask no hay acceso: el usuario no se suscribe ni puede
   escribir hasta que llegue cualquier `permissions-changed` de ese servidor.
-  Al desplegar este cambio sobre una proyección vieja hay que borrar el
-  volumen de Mongo de `chat` o reeditar un rol en cada servidor.
+
+  `community` trae una migración que les crea el rol por defecto a los
+  servidores viejos, pero una migración no tiene bus: no publica el evento. Así
+  que al desplegar esto sobre una proyección vieja sigue habiendo un paso
+  manual —reeditar un rol en cada servidor, que sí lo publica, o borrar el
+  volumen de Mongo de `chat`—. Documentado también del lado de `community`.
+
+- **Irse de un servidor borra el bitmask.** Quien vuelve a entrar no recupera
+  los permisos que tenía: hacen falta los nuevos. Es a propósito, porque el
+  rol por defecto pudo haber cambiado mientras no estaba.
 
 ## Ciclo de vida de un `MessageSendFrame`
 
@@ -186,7 +199,7 @@ que se lee de Mongo, son iguales.
 | `code` | Cuándo | ¿Bloquea el envío para siempre o es reintentable? |
 | --- | --- | --- |
 | `CHANNEL_NOT_FOUND` | El canal no existe o está borrado en la proyección local. | No reintentable con el mismo `channelId`. |
-| `FORBIDDEN` | El emisor no es miembro activo del servidor dueño del canal (CA3). | No reintentable hasta que cambie la membresía. |
+| `FORBIDDEN` | El emisor no es miembro activo del servidor dueño del canal, o no tiene `SEND_MESSAGES` ahí (CA3, ADR-0011). | No reintentable hasta que cambie la membresía o el permiso. |
 | `EMPTY_MESSAGE` | `content` vacío o solo espacios (CA2). | Reintentable con contenido no vacío. |
 | `MESSAGE_TOO_LONG` | `content` excede `MAX_MESSAGE_LENGTH` (CA4). | Reintentable recortando a `details.maxLength`. |
 | `INTERNAL_ERROR` | Falla leyendo la proyección o persistiendo en Mongo. | Reintentable (mismo `clientMessageId`, ver idempotencia). |

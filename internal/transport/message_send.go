@@ -18,10 +18,10 @@ type Authorization interface {
 	// Channel devuelve domain.ErrChannelNotFound si el canal no existe o
 	// está borrado.
 	Channel(ctx context.Context, channelID string) (domain.Channel, error)
-	IsActiveMember(ctx context.Context, serverID, userID string) (bool, error)
-	// MemberPermissions devuelve el bitmask resuelto por community, o 0 si
-	// todavía no llegó ningún permissions_changed para ese miembro.
-	MemberPermissions(ctx context.Context, serverID, userID string) (int64, error)
+	// MemberAccess devuelve el estado de la membresía y el bitmask resuelto
+	// por community en una sola lectura: viven en el mismo documento y esto
+	// corre por cada mensaje enviado.
+	MemberAccess(ctx context.Context, serverID, userID string) (domain.MemberAccess, error)
 }
 
 // MessageStore es lo que MessageSendHandler necesita de la persistencia.
@@ -136,21 +136,15 @@ func (h *MessageSendHandler) authorize(ctx context.Context, log *slog.Logger, ch
 		return domain.Channel{}, realtime.ErrorCodeInternal
 	}
 
-	member, err := h.auth.IsActiveMember(ctx, channel.ServerID, userID)
+	access, err := h.auth.MemberAccess(ctx, channel.ServerID, userID)
 	if err != nil {
 		log.Error("read membership projection failed", "serverId", channel.ServerID, "error", err)
 		return domain.Channel{}, realtime.ErrorCodeInternal
 	}
-	if !member {
+	if !access.Active {
 		return domain.Channel{}, realtime.ErrorCodeForbidden
 	}
-
-	permissions, err := h.auth.MemberPermissions(ctx, channel.ServerID, userID)
-	if err != nil {
-		log.Error("read member permissions failed", "serverId", channel.ServerID, "error", err)
-		return domain.Channel{}, realtime.ErrorCodeInternal
-	}
-	if !domain.HasPermission(permissions, domain.PermissionSendMessages) {
+	if !domain.HasPermission(access.Permissions, domain.PermissionSendMessages) {
 		return domain.Channel{}, realtime.ErrorCodeForbidden
 	}
 	return channel, ""

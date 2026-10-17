@@ -29,6 +29,18 @@ type Membership struct {
 	Status   MembershipStatus
 }
 
+// MemberAccess es lo que la autorización necesita saber de una membresía: si
+// está activa y qué permisos tiene. Van juntos porque viven en el mismo
+// documento, y el envío de mensajes los pregunta en el camino caliente: pedir
+// uno y después el otro eran dos lecturas de Mongo por mensaje.
+//
+// Un cero en Permissions es "sin permisos" y no "sin opinión", igual que en la
+// proyección: a ese miembro todavía no le llegó ningún permissions-changed.
+type MemberAccess struct {
+	Active      bool
+	Permissions int64
+}
+
 // ErrChannelNotFound es un canal que no existe en la proyección o que está
 // borrado.
 var ErrChannelNotFound = errors.New("channel not found")
