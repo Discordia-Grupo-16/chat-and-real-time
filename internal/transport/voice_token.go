@@ -12,6 +12,7 @@ import (
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/access"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/problem"
 )
 
 // VoiceTokenIssuer es lo que el handler del token necesita del servicio de
@@ -43,7 +44,7 @@ func VoiceToken(issuer VoiceTokenIssuer, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := uuid.Parse(r.Header.Get("X-User-Id"))
 		if err != nil {
-			writeVoiceProblem(w, r, http.StatusUnauthorized, "No autenticado", "Falta la identidad del usuario o no es válida.")
+			problem.Write(w, r, http.StatusUnauthorized, "No autenticado", "Falta la identidad del usuario o no es válida.")
 			return
 		}
 		userID := id.String()
@@ -75,19 +76,19 @@ func VoiceToken(issuer VoiceTokenIssuer, logger *slog.Logger) http.HandlerFunc {
 func writeVoiceTokenError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err error, correlationID string) {
 	switch {
 	case errors.Is(err, access.ErrForbidden):
-		writeVoiceProblem(w, r, http.StatusForbidden, "Sin permiso para unirse", "No tenés permiso para unirte a este canal de voz.")
+		problem.Write(w, r, http.StatusForbidden, "Sin permiso para unirse", "No tenés permiso para unirte a este canal de voz.")
 	case errors.Is(err, domain.ErrChannelNotFound):
-		writeVoiceProblem(w, r, http.StatusNotFound, "Canal no encontrado", "El canal no existe o fue borrado.")
+		problem.Write(w, r, http.StatusNotFound, "Canal no encontrado", "El canal no existe o fue borrado.")
 	case errors.Is(err, domain.ErrNotVoiceChannel):
-		writeVoiceProblem(w, r, http.StatusUnprocessableEntity, "El canal no es de voz", "Solo te podés unir a canales de voz.")
+		problem.Write(w, r, http.StatusUnprocessableEntity, "El canal no es de voz", "Solo te podés unir a canales de voz.")
 	case errors.Is(err, domain.ErrVoiceUnavailable):
-		writeVoiceProblem(w, r, http.StatusServiceUnavailable, "La voz no está disponible", "El canal de voz no está disponible en este momento.")
+		problem.Write(w, r, http.StatusServiceUnavailable, "La voz no está disponible", "El canal de voz no está disponible en este momento.")
 	default:
 		logger.ErrorContext(r.Context(), "issue voice token failed",
 			"correlationId", correlationID,
 			"channelId", r.PathValue("channelId"),
 			"error", err,
 		)
-		writeVoiceProblem(w, r, http.StatusInternalServerError, "Error interno", "No pudimos unirte al canal de voz. Probá de nuevo.")
+		problem.Write(w, r, http.StatusInternalServerError, "Error interno", "No pudimos unirte al canal de voz. Probá de nuevo.")
 	}
 }
