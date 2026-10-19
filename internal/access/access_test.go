@@ -23,7 +23,7 @@ var errMongoDown = errors.New("mongo down")
 // simulan una falla de lectura.
 type fakeProjection struct {
 	channels   map[string]domain.Channel
-	members    map[string]bool // serverID + "/" + userID
+	members    map[string]domain.MemberAccess // serverID + "/" + userID
 	channelErr error
 	memberErr  error
 }
@@ -39,9 +39,9 @@ func (f *fakeProjection) Channel(_ context.Context, id string) (domain.Channel, 
 	return c, nil
 }
 
-func (f *fakeProjection) IsActiveMember(_ context.Context, server, user string) (bool, error) {
+func (f *fakeProjection) MemberAccess(_ context.Context, server, user string) (domain.MemberAccess, error) {
 	if f.memberErr != nil {
-		return false, f.memberErr
+		return domain.MemberAccess{}, f.memberErr
 	}
 	return f.members[server+"/"+user], nil
 }
@@ -51,7 +51,9 @@ func newProjection() *fakeProjection {
 		channels: map[string]domain.Channel{
 			channelID: {ID: channelID, ServerID: serverID, Name: "general", Type: "voice"},
 		},
-		members: map[string]bool{serverID + "/" + userID: true},
+		members: map[string]domain.MemberAccess{
+			serverID + "/" + userID: {Active: true, Permissions: domain.PermissionViewChannel},
+		},
 	}
 }
 
@@ -63,6 +65,7 @@ func TestAuthorizeChannel(t *testing.T) {
 		prepare         func(*fakeProjection)
 		channelID       string
 		userID          string
+		required        int64
 		expectedChannel domain.Channel
 		expectedErr     error
 	}{
@@ -71,6 +74,29 @@ func TestAuthorizeChannel(t *testing.T) {
 			channelID:       channelID,
 			userID:          userID,
 			expectedChannel: domain.Channel{ID: channelID, ServerID: serverID, Name: "general", Type: "voice"},
+		},
+		{
+			name:            "miembro con el permiso pedido obtiene el canal",
+			channelID:       channelID,
+			userID:          userID,
+			required:        domain.PermissionViewChannel,
+			expectedChannel: domain.Channel{ID: channelID, ServerID: serverID, Name: "general", Type: "voice"},
+		},
+		{
+			name:        "miembro sin el permiso pedido",
+			channelID:   channelID,
+			userID:      userID,
+			required:    domain.PermissionSendMessages,
+			expectedErr: ErrForbidden,
+		},
+		{
+			name: "ex miembro con permisos",
+			prepare: func(p *fakeProjection) {
+				p.members[serverID+"/"+userID] = domain.MemberAccess{Permissions: domain.PermissionViewChannel}
+			},
+			channelID:   channelID,
+			userID:      userID,
+			expectedErr: ErrForbidden,
 		},
 		{
 			name:        "canal inexistente",
@@ -86,7 +112,7 @@ func TestAuthorizeChannel(t *testing.T) {
 		},
 		{
 			name:        "canal inexistente gana sobre no miembro",
-			prepare:     func(p *fakeProjection) { p.members = map[string]bool{} },
+			prepare:     func(p *fakeProjection) { p.members = map[string]domain.MemberAccess{} },
 			channelID:   "otro-canal",
 			userID:      userID,
 			expectedErr: domain.ErrChannelNotFound,
@@ -114,7 +140,7 @@ func TestAuthorizeChannel(t *testing.T) {
 				tt.prepare(p)
 			}
 
-			channel, err := AuthorizeChannel(context.Background(), p, tt.channelID, tt.userID)
+			channel, err := AuthorizeChannel(context.Background(), p, tt.channelID, tt.userID, tt.required)
 
 			if tt.expectedErr != nil {
 				require.ErrorIs(t, err, tt.expectedErr)

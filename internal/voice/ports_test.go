@@ -28,11 +28,12 @@ func (f *fakeProjection) Channel(_ context.Context, channelID string) (domain.Ch
 	return c, nil
 }
 
-func (f *fakeProjection) IsActiveMember(_ context.Context, serverID, userID string) (bool, error) {
+// MemberAccess no carga permisos: unirse a la voz solo pide ser miembro activo.
+func (f *fakeProjection) MemberAccess(_ context.Context, serverID, userID string) (domain.MemberAccess, error) {
 	if f.memberErr != nil {
-		return false, f.memberErr
+		return domain.MemberAccess{}, f.memberErr
 	}
-	return f.members[serverID+"/"+userID], nil
+	return domain.MemberAccess{Active: f.members[serverID+"/"+userID]}, nil
 }
 
 // fakeSessions es un SessionStore en memoria que registra los Swap.

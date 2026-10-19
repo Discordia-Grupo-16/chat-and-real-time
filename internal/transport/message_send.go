@@ -107,11 +107,15 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 	log.Info("message sent", "messageId", stored.ID)
 }
 
-// authorize aplica el CA3 de SCRUM-41 (Enviar mensaje en un canal) con
-// access.AuthorizeChannel. Devuelve el código de
-// ErrorFrame a contestar, o vacío si el usuario puede escribir.
+// authorize aplica CA3 con access.AuthorizeChannel: ser miembro activo del
+// servidor dueño del canal y tener SEND_MESSAGES ahí (ADR-0011). Devuelve el
+// código de ErrorFrame a contestar, o vacío si el usuario puede escribir.
+//
+// El permiso se chequea acá y no solo en la interfaz: esconder la caja de
+// mensaje evita el error, no la acción. Sin este chequeo una trama armada a
+// mano escribe igual.
 func (h *MessageSendHandler) authorize(ctx context.Context, log *slog.Logger, channelID, userID string) (domain.Channel, string) {
-	channel, err := access.AuthorizeChannel(ctx, h.auth, channelID, userID)
+	channel, err := access.AuthorizeChannel(ctx, h.auth, channelID, userID, domain.PermissionSendMessages)
 	switch {
 	case err == nil:
 		return channel, ""

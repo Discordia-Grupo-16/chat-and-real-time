@@ -97,9 +97,9 @@ func (s *Service) IssueToken(ctx context.Context, userID, channelID, correlation
 		return domain.VoiceToken{}, domain.ErrVoiceUnavailable
 	}
 
-	// TODO(SCRUM-61): pedir VIEW_CHANNEL y CONNECT en el canal cuando chat
-	// tenga los permisos en la proyección.
-	channel, err := access.AuthorizeChannel(ctx, s.auth, channelID, userID)
+	// TODO(SCRUM-51): pedir VIEW_CHANNEL y CONNECT cuando domain tenga el bit
+	// de CONNECT. Hasta entonces alcanza con ser miembro activo.
+	channel, err := access.AuthorizeChannel(ctx, s.auth, channelID, userID, 0)
 	if err != nil {
 		return domain.VoiceToken{}, err
 	}

@@ -9,10 +9,10 @@ import (
 )
 
 // EventMembershipChanged es el relevo interno de chat: la instancia que
-// aplicó un community.member.joined o .left a la proyección avisa a todas
-// las instancias que cambió la membresía de un usuario, para que la que lo
-// tiene conectado actualice sus suscripciones en vivo. Lo publica y lo
-// consume solo chat.
+// aplicó un community.member.joined, .left o .permissions-changed a la
+// proyección avisa a todas las instancias que cambió el acceso de un usuario
+// a un servidor, para que la que lo tiene conectado actualice sus
+// suscripciones en vivo. Lo publica y lo consume solo chat.
 const EventMembershipChanged = "chat.membership.changed"
 
 // MembershipChanged es el `data` de chat.membership.changed. No dice si el
@@ -32,10 +32,16 @@ type ConnectedUsers interface {
 	UnsubscribeUser(userID, serverID string)
 }
 
-// MembershipReader lee la membresía vigente en la proyección.
-// *repository.ProjectionStore lo implementa.
+// MembershipReader responde la pregunta que hace el relevo: si este usuario
+// tiene que estar suscrito a este servidor. *repository.ProjectionStore lo
+// implementa.
+//
+// No es solo la membresía: desde el ADR-0011 también pide VIEW_CHANNEL, así
+// que a quien le quitan ese permiso se lo desuscribe aunque siga siendo
+// miembro. La regla vive en la proyección y no acá, porque es sobre los datos
+// y no sobre las conexiones.
 type MembershipReader interface {
-	IsActiveMember(ctx context.Context, serverID, userID string) (bool, error)
+	CanViewServer(ctx context.Context, serverID, userID string) (bool, error)
 }
 
 // SubscribeMembershipChanged registra el consumer del relevo en una cola
@@ -76,11 +82,11 @@ func membershipChangedHandler(users ConnectedUsers, members MembershipReader, lo
 			return nil
 		}
 
-		active, err := members.IsActiveMember(ctx, serverID, userID)
+		canView, err := members.CanViewServer(ctx, serverID, userID)
 		if err != nil {
 			return err
 		}
-		if active {
+		if canView {
 			users.SubscribeUser(userID, serverID)
 		} else {
 			users.UnsubscribeUser(userID, serverID)
@@ -91,7 +97,7 @@ func membershipChangedHandler(users ConnectedUsers, members MembershipReader, lo
 			"correlationId", event.CorrelationID,
 			"serverId", serverID,
 			"userId", userID,
-			"subscribed", active,
+			"subscribed", canView,
 		)
 		return nil
 	}
