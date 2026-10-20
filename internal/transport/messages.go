@@ -1,0 +1,182 @@
+package transport
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/problem"
+)
+
+const (
+	defaultHistoryLimit = 50
+	maxHistoryLimit     = 100
+)
+
+// MessageHistoryStore is what the history handler needs from persistence.
+// *repository.MessageStore implements this.
+type MessageHistoryStore interface {
+	GetHistory(ctx context.Context, channelID string, beforeID *string, limit int) ([]domain.Message, bool, error)
+	GetAfter(ctx context.Context, channelID, afterID string) ([]domain.Message, bool, error)
+}
+
+// Messages handles GET /api/v1/channels/{channelId}/messages.
+//
+// Without query params: returns the last defaultHistoryLimit messages.
+// ?before=<messageId>: messages before that cursor (scroll up pagination).
+// ?after=<messageId>: messages after that cursor (reconnect resync). Returns 404 if the anchor does not exist in the channel.
+// ?limit=N: overrides the limit (max maxHistoryLimit, only applies to before/no-params).
+//
+// Requires X-User-Id injected by the gateway. The user must be an active member
+// of the server that owns the channel.
+func Messages(auth Authorization, store MessageHistoryStore, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		raw := r.Header.Get("X-User-Id")
+		if raw == "" {
+			problem.Unauthorized(w, r, "falta X-User-Id")
+			return
+		}
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			problem.Unauthorized(w, r, "X-User-Id inválido")
+			return
+		}
+		userID := id.String()
+
+		correlationID := r.Header.Get("X-Correlation-Id")
+
+		channelID := r.PathValue("channelId")
+
+		channel, err := auth.Channel(r.Context(), channelID)
+		if errors.Is(err, domain.ErrChannelNotFound) {
+			problem.NotFound(w, r, "canal no encontrado")
+			return
+		}
+		if err != nil {
+			logger.Error("read channel projection failed", "channelId", channelID, "correlationId", correlationID, "error", err)
+			problem.Internal(w, r)
+			return
+		}
+
+		member, err := auth.IsActiveMember(r.Context(), channel.ServerID, userID)
+		if err != nil {
+			logger.Error("read membership projection failed", "serverId", channel.ServerID, "correlationId", correlationID, "error", err)
+			problem.Internal(w, r)
+			return
+		}
+		if !member {
+			problem.Forbidden(w, r, "no es miembro de este servidor")
+			return
+		}
+
+		q := r.URL.Query()
+
+		if q.Get("before") != "" && q.Get("after") != "" {
+			problem.BadRequest(w, r, "no se pueden usar before y after simultáneamente")
+			return
+		}
+
+		if raw := q.Get("after"); raw != "" {
+			parsedAfter, err := uuid.Parse(raw)
+			if err != nil {
+				problem.BadRequest(w, r, "after debe ser un UUID válido")
+				return
+			}
+			afterID := parsedAfter.String()
+			msgs, hasMore, err := store.GetAfter(r.Context(), channelID, afterID)
+			if errors.Is(err, domain.ErrAfterAnchorNotFound) {
+				problem.NotFound(w, r, "ancla after no encontrada en este canal")
+				return
+			}
+			if err != nil {
+				logger.Error("get after failed", "channelId", channelID, "correlationId", correlationID, "error", err)
+				problem.Internal(w, r)
+				return
+			}
+			writeJSON(w, historyResponse{Data: toResponseSlice(msgs), HasMore: hasMore})
+			return
+		}
+
+		limit := defaultHistoryLimit
+		if rawLimit := q.Get("limit"); rawLimit != "" {
+			n, err := strconv.Atoi(rawLimit)
+			if err != nil || n <= 0 {
+				problem.BadRequest(w, r, "limit debe ser un entero positivo")
+				return
+			}
+			if n > maxHistoryLimit {
+				problem.BadRequest(w, r, "limit no puede superar "+strconv.Itoa(maxHistoryLimit))
+				return
+			}
+			limit = n
+		}
+
+		var beforeID *string
+		if b := q.Get("before"); b != "" {
+			parsedBefore, err := uuid.Parse(b)
+			if err != nil {
+				problem.BadRequest(w, r, "before debe ser un UUID válido")
+				return
+			}
+			normalized := parsedBefore.String()
+			beforeID = &normalized
+		}
+
+		msgs, hasMore, err := store.GetHistory(r.Context(), channelID, beforeID, limit)
+		if errors.Is(err, domain.ErrBeforeAnchorNotFound) {
+			problem.NotFound(w, r, "ancla before no encontrada en este canal")
+			return
+		}
+		if err != nil {
+			logger.Error("get history failed", "channelId", channelID, "correlationId", correlationID, "error", err)
+			problem.Internal(w, r)
+			return
+		}
+		writeJSON(w, historyResponse{Data: toResponseSlice(msgs), HasMore: hasMore})
+	}
+}
+
+type messageResponse struct {
+	MessageID       string    `json:"messageId"`
+	ChannelID       string    `json:"channelId"`
+	ServerID        string    `json:"serverId"`
+	AuthorID        string    `json:"authorId"`
+	Content         string    `json:"content"`
+	CreatedAt       time.Time `json:"createdAt"`
+	ClientMessageID string    `json:"clientMessageId"`
+}
+
+type historyResponse struct {
+	Data    []messageResponse `json:"data"`
+	HasMore bool              `json:"hasMore"`
+}
+
+func toResponseSlice(msgs []domain.Message) []messageResponse {
+	out := make([]messageResponse, len(msgs))
+	for i, m := range msgs {
+		out[i] = messageResponse{
+			MessageID:       m.ID,
+			ChannelID:       m.ChannelID,
+			ServerID:        m.ServerID,
+			AuthorID:        m.AuthorID,
+			Content:         m.Content,
+			CreatedAt:       m.CreatedAt,
+			ClientMessageID: m.ClientMessageID,
+		}
+	}
+	return out
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		slog.Error("write json response failed", "error", err)
+	}
+}
