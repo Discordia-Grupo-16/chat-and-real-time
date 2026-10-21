@@ -73,10 +73,9 @@ es `MessageCreatedFrame`, y ese sí viaja igual para todos.
   muerta y se cierra del lado servidor.
 - **Reconexión:** backoff exponencial. El cliente no tiene que
   resuscribirse a nada: al reconectar, el servidor vuelve a suscribir la
-  conexión a todos sus servidores (ver "Quién recibe qué"). **No recupera
-  mensajes perdidos durante la desconexión** — eso es SCRUM-46 (historial y
-  reconexión, CP2). El cliente vuelve a `OPEN` sin garantía de continuidad
-  de los mensajes que se hayan emitido mientras estaba caído.
+  conexión a todos sus servidores (ver "Quién recibe qué"). Al volver a
+  `OPEN`, el cliente recupera los mensajes perdidos durante la desconexión
+  via HTTP (ver "Historial y reconexión sin pérdida de mensajes").
 - **Cierre ordenado:** al recibir señal de shutdown, el servidor manda
   cierre WebSocket normal (código 1001, "going away") a todas las
   conexiones abiertas antes de terminar el proceso.
@@ -204,10 +203,78 @@ que se lee de Mongo, son iguales.
 | `MESSAGE_TOO_LONG` | `content` excede `MAX_MESSAGE_LENGTH` (CA4). | Reintentable recortando a `details.maxLength`. |
 | `INTERNAL_ERROR` | Falla leyendo la proyección o persistiendo en Mongo. | Reintentable (mismo `clientMessageId`, ver idempotencia). |
 
-## Fuera de alcance del CP1
+## Historial y reconexión sin pérdida de mensajes
 
-- Recuperar mensajes emitidos durante una desconexión (SCRUM-46, CP2).
-- Roles y permisos por canal (CA3 de CP1 es "miembro del servidor puede
-  escribir en todos sus canales"; permisos granulares son CP2).
+Implementado en CP2 (SCRUM-46). El canal de tiempo real entrega mensajes
+en vivo; el historial y la recuperación tras desconexión viajan por HTTP.
+
+### Endpoint
+
+```
+GET /api/v1/channels/{channelId}/messages
+```
+
+Requiere `X-User-Id` (propagado por el gateway). El usuario debe ser
+miembro activo del servidor dueño del canal.
+
+| Query param | Efecto |
+| --- | --- |
+| sin params | Devuelve los últimos `limit` mensajes (default 50, máx 100). Carga inicial al abrir el canal. |
+| `?before=<messageId>` | Mensajes anteriores a ese id (cursor). Scroll infinito hacia arriba. |
+| `?after=<messageId>` | Mensajes posteriores a ese id. Recuperación tras desconexión. |
+| `?limit=N` | Sobreescribe el límite (solo aplica a `before` y carga inicial). |
+
+Respuesta:
+
+```json
+{ "data": [ { "messageId": "...", "channelId": "...", "serverId": "...", "authorId": "...", "content": "...", "createdAt": "...", "clientMessageId": "..." } ], "hasMore": true }
+```
+
+`hasMore: true` para carga inicial/`?before` indica que hay mensajes más
+viejos disponibles. Para `?after`, `hasMore: true` indica que la desconexión
+fue larga y hay más mensajes por recuperar: el cliente debe seguir paginando
+con `?after=<último messageId recibido>` hasta que `hasMore` sea `false`.
+
+### Carga inicial del canal
+
+Al abrir un canal el cliente llama al endpoint sin params. Si `hasMore`
+es `true`, el usuario puede scrollear hacia arriba para cargar páginas
+anteriores usando `?before=<messageId>` del mensaje más viejo visible.
+
+### Reconexión sin pérdida
+
+En cada transición a `OPEN` (no solo desde `RECONNECTING`: cubre también el
+resume en mobile y la brecha entre la carga HTTP inicial y la apertura del
+socket), por cada canal con historial ya cargado el cliente pide
+`?after=<último messageId>`. Si el canal tenía historial cargado pero sin
+mensajes, recarga la carga inicial (llamada sin params).
+
+Si `?after` devuelve `hasMore: true` el cliente sigue paginando hasta
+agotarlo (máximo 20 páginas por resync para evitar loops). Un
+`AbortController` por ciclo de `open` cancela el resync si el socket se
+cierra de nuevo antes de completarlo.
+
+El cliente deduplica por `messageId` antes de insertar, por lo que si un
+`MessageCreatedFrame` llega por WebSocket al mismo tiempo que la respuesta
+HTTP no aparece dos veces. Los mensajes se ordenan por `(createdAt, messageId)`
+al insertar para mantener el orden correcto cuando un mensaje en vivo llega
+antes que la respuesta del resync.
+
+Si el servidor devuelve 404 (anchor obsoleto o de otro canal) el cliente
+descarta el historial local del canal y recarga desde cero con una llamada
+sin params.
+
+## Fuera de alcance del CP2
+
+- Permisos granulares por canal (VIEW_CHANNEL bitmask): deuda conocida,
+  pendiente de integración con community (SCRUM-61). Hoy la autorización
+  comprueba únicamente que el usuario sea miembro activo del servidor.
+- Desfase de relojes entre instancias: si dos instancias tienen relojes
+  desfasados, un mensaje persistido en la instancia con el reloj atrasado
+  puede tener `createdAt` anterior al ancla `?after` del cliente y no
+  aparecer en el resync. La ventana es de milisegundos. Para el empate
+  exacto de milisegundo el cliente deduplica por `messageId`; el desfase
+  real requeriría asignar el timestamp con el reloj de Mongo en lugar del
+  de la instancia.
 - AsyncAPI para unificar este documento con el catálogo de eventos —
-  mejora de CP2, no lo pide la consigna.
+  mejora pendiente, no requerida por la consigna.
