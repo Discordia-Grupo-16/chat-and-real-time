@@ -215,7 +215,12 @@ GET /api/v1/channels/{channelId}/messages
 ```
 
 Requiere `X-User-Id` (propagado por el gateway). El usuario debe ser
-miembro activo del servidor dueño del canal.
+miembro activo del servidor dueño del canal **y tener `VIEW_CHANNEL`** en él
+(ADR-0011). Si no, `403`, con el mismo mensaje en los dos casos: distinguirlos
+le diría a quien no puede ver si el canal existe y si está en el servidor.
+
+Es el mismo permiso que pide estar suscrito por el socket. Chequearlo en un
+lado y no en el otro dejaría leer por HTTP lo que el tiempo real no entrega.
 
 | Query param | Efecto |
 | --- | --- |
