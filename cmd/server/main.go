@@ -98,9 +98,10 @@ func main() {
 	// El camino de envío: autoriza contra la proyección, persiste en Mongo,
 	// ackea al emisor y publica chat.message.sent, que vuelve a esta y a las
 	// demás instancias por el consumer de arriba.
+	messageStore := repository.NewMessageStore(db)
 	messageSend := transport.NewMessageSendHandler(
 		projection,
-		repository.NewMessageStore(db),
+		messageStore,
 		bus.NewPublisher(busClient),
 		logger,
 	)
@@ -111,6 +112,7 @@ func main() {
 	mux.HandleFunc("/ws", transport.WebSocket(hub,
 		transport.NewSubscriptionsOnConnect(projection, logger),
 		messageSend, logger, cfg.MaxMessageLength))
+	mux.HandleFunc("GET /channels/{channelId}/messages", transport.Messages(projection, messageStore, logger))
 	mux.HandleFunc("POST /channels/{channelId}/voice-tokens", transport.VoiceToken(voiceService, logger))
 
 	server := &http.Server{
