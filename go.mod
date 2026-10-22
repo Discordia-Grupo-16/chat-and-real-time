@@ -2,7 +2,7 @@ module github.com/Discordia-Grupo-16/discordia-chat
 
 go 1.25.0
 
-toolchain go1.26.9
+toolchain go1.26.10
 
 require (
 	github.com/Discordia-Grupo-16/pubsub v0.0.0-20260914022000-0b984b0ddcea
