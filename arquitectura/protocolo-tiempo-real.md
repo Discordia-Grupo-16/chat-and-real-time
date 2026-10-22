@@ -86,14 +86,22 @@ Una conexión se suscribe a **servidores**, no a canales, y no hay ningún
 frame de suscripción: lo resuelve el servidor.
 
 - **Al conectar**, `chat` suscribe la conexión a todos los servidores de los
-  que el usuario es miembro activo según su proyección local. Así recibe los
-  mensajes (y puede mostrar no leídos) de todos sus servidores desde el
-  primer momento.
-- **Cuando cambia una membresía** después de conectarse, la instancia que
-  aplica `community.member.joined` o `.left` a la proyección publica el
-  relevo interno `chat.membership.changed`. Todas las instancias lo reciben
-  por su cola por instancia, y la que tiene al usuario conectado relee la
-  proyección y lo suscribe o desuscribe de ese servidor.
+  que el usuario es miembro activo **y que puede ver** (`VIEW_CHANNEL`), según
+  su proyección local. Así recibe los mensajes (y puede mostrar no leídos) de
+  todos sus servidores desde el primer momento.
+
+  El permiso se aplica acá y no solo en el relevo: el relevo desuscribe en vivo
+  a quien lo pierde, pero cualquier reconexión vuelve a tomar esta foto, y
+  reconectar es lo más común. Una membresía sin bitmask queda afuera, que es el
+  lado correcto al que fallar.
+- **Cuando cambia el acceso** después de conectarse, la instancia que aplica
+  `community.member.joined`, `.left` o `.permissions-changed` a la proyección
+  publica el relevo interno `chat.membership.changed`. Todas las instancias lo
+  reciben por su cola por instancia, y la que tiene al usuario conectado relee
+  la proyección y lo suscribe o desuscribe de ese servidor.
+- **Estar suscrito pide membresía activa y `VIEW_CHANNEL`** (ADR-0011). A
+  quien le quitan ese permiso se lo desuscribe aunque siga siendo miembro, y
+  si lo recupera se lo vuelve a suscribir, sin reconectar.
 - **Un `MessageCreatedFrame`** le llega a todas las conexiones de los
   miembros del servidor del canal. El cliente filtra por `channelId`. Un
   canal creado después de conectarse no necesita nada: el usuario ya está
@@ -113,9 +121,27 @@ nada.
 - Una baja que decide otro (el dueño borra el servidor, o un ban de `mod`
   en CP2) desuscribe en vivo solo si llega un `member.left` a la proyección.
   Los bans van a entrar por el mismo relevo.
-- Con **permisos por canal** (Roles y Permisos, CP2), un miembro puede no
-  ver todos los canales de su servidor: ahí el broadcast tiene que filtrar
-  por canal, o la suscripción bajar a ese nivel.
+- Con **permisos por canal** (SCRUM-66, ADR-0012, diferido al CP3), un miembro
+  puede no ver todos los canales de su servidor: ahí el broadcast tiene que
+  filtrar por canal, o la suscripción bajar a ese nivel. Con los permisos por
+  servidor del ADR-0011 no hace falta, porque la unidad del permiso y la de la
+  suscripción coinciden: o se ven todos los canales del servidor o ninguno.
+- **Ventana entre el cambio de permisos y el relevo.** Mientras el relevo
+  viaja, alguien que acaba de perder `VIEW_CHANNEL` puede recibir un mensaje
+  más. Es el mismo costo que ya se acepta cuando un miembro se va.
+- **Una membresía proyectada antes de que existieran los permisos no tiene
+  bitmask**, y sin bitmask no hay acceso: el usuario no se suscribe ni puede
+  escribir hasta que llegue cualquier `permissions-changed` de ese servidor.
+
+  `community` trae una migración que les crea el rol por defecto a los
+  servidores viejos, pero una migración no tiene bus: no publica el evento. Así
+  que al desplegar esto sobre una proyección vieja sigue habiendo un paso
+  manual —reeditar un rol en cada servidor, que sí lo publica, o borrar el
+  volumen de Mongo de `chat`—. Documentado también del lado de `community`.
+
+- **Irse de un servidor borra el bitmask.** Quien vuelve a entrar no recupera
+  los permisos que tenía: hacen falta los nuevos. Es a propósito, porque el
+  rol por defecto pudo haber cambiado mientras no estaba.
 
 ## Ciclo de vida de un `MessageSendFrame`
 
@@ -130,6 +156,10 @@ nada.
      si no, `CHANNEL_NOT_FOUND`.
    - El emisor es miembro activo del servidor dueño del canal (proyección
      local de autorización, CA3) → si no, `FORBIDDEN`.
+   - El emisor tiene `SEND_MESSAGES` en ese servidor según el bitmask que
+     publicó `community` (ADR-0011) → si no, `FORBIDDEN`. Se chequea acá y
+     no solo en la interfaz: esconder la caja de mensaje evita el error, no
+     la acción.
 3. Si todo pasa: persiste en Mongo (índice único
    `{channelId, clientMessageId}` — un reenvío con el mismo
    `clientMessageId` no duplica, ver idempotencia más abajo).
@@ -168,7 +198,7 @@ que se lee de Mongo, son iguales.
 | `code` | Cuándo | ¿Bloquea el envío para siempre o es reintentable? |
 | --- | --- | --- |
 | `CHANNEL_NOT_FOUND` | El canal no existe o está borrado en la proyección local. | No reintentable con el mismo `channelId`. |
-| `FORBIDDEN` | El emisor no es miembro activo del servidor dueño del canal (CA3). | No reintentable hasta que cambie la membresía. |
+| `FORBIDDEN` | El emisor no es miembro activo del servidor dueño del canal, o no tiene `SEND_MESSAGES` ahí (CA3, ADR-0011). | No reintentable hasta que cambie la membresía o el permiso. |
 | `EMPTY_MESSAGE` | `content` vacío o solo espacios (CA2). | Reintentable con contenido no vacío. |
 | `MESSAGE_TOO_LONG` | `content` excede `MAX_MESSAGE_LENGTH` (CA4). | Reintentable recortando a `details.maxLength`. |
 | `INTERNAL_ERROR` | Falla leyendo la proyección o persistiendo en Mongo. | Reintentable (mismo `clientMessageId`, ver idempotencia). |
@@ -185,7 +215,12 @@ GET /api/v1/channels/{channelId}/messages
 ```
 
 Requiere `X-User-Id` (propagado por el gateway). El usuario debe ser
-miembro activo del servidor dueño del canal.
+miembro activo del servidor dueño del canal **y tener `VIEW_CHANNEL`** en él
+(ADR-0011). Si no, `403`, con el mismo mensaje en los dos casos: distinguirlos
+le diría a quien no puede ver si el canal existe y si está en el servidor.
+
+Es el mismo permiso que pide estar suscrito por el socket. Chequearlo en un
+lado y no en el otro dejaría leer por HTTP lo que el tiempo real no entrega.
 
 | Query param | Efecto |
 | --- | --- |

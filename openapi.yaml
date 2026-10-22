@@ -121,7 +121,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: El usuario no es miembro activo del servidor dueño del canal.
+          description: >
+            El usuario no es miembro activo del servidor dueño del canal, o no
+            tiene VIEW_CHANNEL en ese servidor (ADR-0011). Los dos casos son el
+            mismo 403 a propósito: distinguirlos le diría a quien no puede ver
+            si el canal existe y si está adentro del servidor.
           content:
             application/problem+json:
               schema:

@@ -35,7 +35,16 @@ type MessageHistoryStore interface {
 // ?limit=N: overrides the limit (max maxHistoryLimit, only applies to before/no-params).
 //
 // Requires X-User-Id injected by the gateway. The user must be an active member
-// of the server that owns the channel.
+// of the server that owns the channel and must hold VIEW_CHANNEL on it.
+//
+// El permiso se chequea acá y no solo en la interfaz, por la misma razón que en
+// el envío de mensajes: esconder el canal evita el error, no la lectura. Sin
+// este chequeo, alguien sin VIEW_CHANNEL no ve el canal en la pantalla pero se
+// trae todo el historial llamando al endpoint a mano.
+//
+// Los permisos del CP2 son por servidor (ADR-0011), así que la respuesta vale
+// para todos los canales del servidor. Con los permisos por canal (ADR-0012,
+// SCRUM-66) esto leería channelOverrides[channelID] ?? permissions.
 func Messages(auth Authorization, store MessageHistoryStore, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		raw := r.Header.Get("X-User-Id")
@@ -65,14 +74,18 @@ func Messages(auth Authorization, store MessageHistoryStore, logger *slog.Logger
 			return
 		}
 
-		member, err := auth.IsActiveMember(r.Context(), channel.ServerID, userID)
+		access, err := auth.MemberAccess(r.Context(), channel.ServerID, userID)
 		if err != nil {
 			logger.Error("read membership projection failed", "serverId", channel.ServerID, "correlationId", correlationID, "error", err)
 			problem.Internal(w, r)
 			return
 		}
-		if !member {
+		if !access.Active {
 			problem.Forbidden(w, r, "no es miembro de este servidor")
+			return
+		}
+		if !domain.HasPermission(access.Permissions, domain.PermissionViewChannel) {
+			problem.Forbidden(w, r, "no tenés permiso para ver los canales de este servidor")
 			return
 		}
 

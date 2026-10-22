@@ -111,6 +111,39 @@ func TestMessages_HappyPath_ReturnsHistory(t *testing.T) {
 	assert.Equal(t, "hola", body.Data[0].Content)
 }
 
+func TestMessages_WithoutViewChannel_IsForbidden(t *testing.T) {
+	// El CA3 de SCRUM-61 del lado del historial: esconder el canal en la
+	// pantalla evita el error, no la lectura. Sin este chequeo, un miembro sin
+	// VIEW_CHANNEL se trae todo el historial llamando al endpoint a mano.
+	cannotView := memberOfTestChannel()
+	cannotView.permissions = map[string]int64{
+		testServerID + ":" + testUserID: domain.PermissionSendMessages,
+	}
+	store := &memHistoryStore{history: []domain.Message{testMessage("secreto")}}
+	srv := historyServer(cannotView, store)
+	defer srv.Close()
+
+	resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages", testUserID)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+}
+
+func TestMessages_WithoutAnyPermission_IsForbidden(t *testing.T) {
+	// Un miembro al que todavía no le llegó ningún permissions-changed tiene
+	// bitmask 0. Es "sin permisos", no "sin opinión", igual que en la
+	// proyección: no alcanza con ser miembro activo.
+	noBitmask := memberOfTestChannel()
+	noBitmask.permissions = nil
+	srv := historyServer(noBitmask, &memHistoryStore{})
+	defer srv.Close()
+
+	resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages", testUserID)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+}
+
 func TestMessages_HasMore_IsForwardedToClient(t *testing.T) {
 	store := &memHistoryStore{history: []domain.Message{testMessage("hola")}, hasMore: true}
 	srv := historyServer(memberOfTestChannel(), store)

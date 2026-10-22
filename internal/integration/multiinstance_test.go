@@ -37,6 +37,7 @@ import (
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/config"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/repository"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/transport"
@@ -148,6 +149,16 @@ func seedCommunityState(ctx context.Context, t *testing.T, client *pubsub.Client
 	publish(bus.EventChannelCreated, bus.ChannelCreated{ChannelID: channelID, ServerID: serverID, Name: "general", Type: "text"})
 	publish(bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID, UserID: userA})
 	publish(bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID, UserID: userB})
+	// Los permisos van con la membresía: community publica los dos al
+	// aceptar una invitación, y sin VIEW_CHANNEL el relevo no suscribe a
+	// nadie ni sin SEND_MESSAGES se puede escribir (ADR-0011).
+	publish(bus.EventPermissionsChanged, bus.PermissionsChanged{
+		ServerID: serverID,
+		Members: []bus.MemberPermissions{
+			{UserID: userA, Permissions: domain.PermissionViewChannel | domain.PermissionSendMessages},
+			{UserID: userB, Permissions: domain.PermissionViewChannel | domain.PermissionSendMessages},
+		},
+	})
 
 	require.Eventually(t, func() bool {
 		if _, err := proj.Channel(ctx, channelID); err != nil {
@@ -158,7 +169,17 @@ func seedCommunityState(ctx context.Context, t *testing.T, client *pubsub.Client
 			return false
 		}
 		activeB, err := proj.IsActiveMember(ctx, serverID, userB)
-		return err == nil && activeB
+		if err != nil || !activeB {
+			return false
+		}
+		// Los permisos son otro evento: esperar solo la membresía dejaría la
+		// carrera adentro del test en vez de acá.
+		canA, err := proj.CanViewServer(ctx, serverID, userA)
+		if err != nil || !canA {
+			return false
+		}
+		canB, err := proj.CanViewServer(ctx, serverID, userB)
+		return err == nil && canB
 	}, 5*time.Second, 50*time.Millisecond, "la proyección de autorización no aplicó el seed de community a tiempo")
 }
 

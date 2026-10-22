@@ -212,6 +212,11 @@ func TestProjection_ActiveServers_ReturnsOnlyActiveMembershipsOfTheUser(t *testi
 	} {
 		_, err := store.ApplyMembership(context.Background(), m, t1)
 		require.NoError(t, err)
+		// Con VIEW_CHANNEL: estar suscrito pide las dos cosas, así que sin el
+		// permiso este test mediría otra cosa (ver
+		// TestProjection_ActiveServers_RequiresViewChannel).
+		_, err = store.ApplyMemberPermissions(context.Background(), m.ServerID, m.UserID, viewChannel, t1)
+		require.NoError(t, err)
 	}
 	_, err := store.ApplyMembership(context.Background(), membership(left, userID, domain.MembershipLeft), t2)
 	require.NoError(t, err)
@@ -243,4 +248,236 @@ func TestMembershipsIndexes_AreCreatedIdempotently(t *testing.T) {
 	created, err := db.Collection(repository.MembershipsCollection).Indexes().ListSpecifications(context.Background())
 	require.NoError(t, err)
 	assert.Len(t, created, 2, "_id más {userId, status}")
+}
+
+// --- Permisos (ADR-0011, SCRUM-61 paso 6) ---
+
+const (
+	viewChannel  = domain.PermissionViewChannel
+	sendMessages = domain.PermissionSendMessages
+)
+
+func TestProjection_MemberPermissions_CanBeRead(t *testing.T) {
+	store := projectionForTest(t)
+	serverID, userID := uuid.NewString(), uuid.NewString()
+
+	applied, err := store.ApplyMemberPermissions(context.Background(), serverID, userID, viewChannel|sendMessages, t1)
+	require.NoError(t, err)
+	assert.True(t, applied)
+
+	got, err := store.MemberPermissions(context.Background(), serverID, userID)
+	require.NoError(t, err)
+	assert.Equal(t, viewChannel|sendMessages, got)
+}
+
+func TestProjection_MemberPermissions_WithoutAnyEvent_IsZero(t *testing.T) {
+	// Cero es "sin permisos", no "sin opinión": quien pregunta corta el acceso.
+	store := projectionForTest(t)
+
+	got, err := store.MemberPermissions(context.Background(), uuid.NewString(), uuid.NewString())
+	require.NoError(t, err)
+	assert.Zero(t, got)
+}
+
+func TestProjection_MemberPermissions_StaleEventIsIgnored(t *testing.T) {
+	store := projectionForTest(t)
+	serverID, userID := uuid.NewString(), uuid.NewString()
+
+	_, err := store.ApplyMemberPermissions(context.Background(), serverID, userID, viewChannel, t2)
+	require.NoError(t, err)
+
+	applied, err := store.ApplyMemberPermissions(context.Background(), serverID, userID, 0, t1)
+	require.NoError(t, err)
+	assert.False(t, applied, "un permissions-changed más viejo no pisa el estado más nuevo")
+
+	got, err := store.MemberPermissions(context.Background(), serverID, userID)
+	require.NoError(t, err)
+	assert.Equal(t, viewChannel, got)
+}
+
+// TestProjection_PermissionsAndMembership_HaveIndependentWatermarks es la
+// razón por la que cada flujo de eventos tiene su propia marca de agua. Con
+// una sola compartida, el permissions-changed (más nuevo) haría ignorar el
+// member.left (más viejo) que todavía no se había aplicado, y el usuario
+// quedaría como miembro activo de un servidor que abandonó.
+func TestProjection_PermissionsAndMembership_HaveIndependentWatermarks(t *testing.T) {
+	store := projectionForTest(t)
+	serverID, userID := uuid.NewString(), uuid.NewString()
+	ctx := context.Background()
+
+	_, err := store.ApplyMembership(ctx, membership(serverID, userID, domain.MembershipActive), t1)
+	require.NoError(t, err)
+
+	// Los permisos llegan después, con su propia marca.
+	_, err = store.ApplyMemberPermissions(ctx, serverID, userID, viewChannel, t2)
+	require.NoError(t, err)
+
+	// Y ahora un member.left con un occurredAt intermedio: más nuevo que el
+	// joined, más viejo que el permissions-changed. Tiene que aplicarse.
+	applied, err := store.ApplyMembership(ctx, membership(serverID, userID, domain.MembershipLeft), t1.Add(500*time.Millisecond))
+	require.NoError(t, err)
+	assert.True(t, applied, "el left no compite con la marca de los permisos")
+
+	active, err := store.IsActiveMember(ctx, serverID, userID)
+	require.NoError(t, err)
+	assert.False(t, active)
+
+	// Y los permisos quedaron en cero, porque irse los limpia (ver
+	// TestProjection_LeavingClearsThePermissions). Lo que este test fija es que
+	// el left se aplicó a pesar de que la marca de los permisos era más nueva:
+	// con una marca compartida se habría ignorado y el usuario seguiría activo
+	// en un servidor que abandonó.
+	got, err := store.MemberPermissions(ctx, serverID, userID)
+	require.NoError(t, err)
+	assert.Zero(t, got)
+}
+
+// TestProjection_PermissionsBeforeMembership_IsApplied cubre el orden
+// inverso: si el permissions-changed llega antes del member.joined, crea el
+// documento sin status. El joined posterior tiene que aplicarse igual, aunque
+// el documento ya exista sin su marca de agua.
+func TestProjection_PermissionsBeforeMembership_IsApplied(t *testing.T) {
+	store := projectionForTest(t)
+	serverID, userID := uuid.NewString(), uuid.NewString()
+	ctx := context.Background()
+
+	_, err := store.ApplyMemberPermissions(ctx, serverID, userID, viewChannel, t1)
+	require.NoError(t, err)
+
+	canView, err := store.CanViewServer(ctx, serverID, userID)
+	require.NoError(t, err)
+	assert.False(t, canView, "con permisos pero sin membresía todavía no es miembro")
+
+	applied, err := store.ApplyMembership(ctx, membership(serverID, userID, domain.MembershipActive), t2)
+	require.NoError(t, err)
+	assert.True(t, applied, "el joined se aplica sobre el documento que crearon los permisos")
+
+	canView, err = store.CanViewServer(ctx, serverID, userID)
+	require.NoError(t, err)
+	assert.True(t, canView)
+}
+
+func TestProjection_CanViewServer(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name        string
+		status      domain.MembershipStatus
+		permissions int64
+		applyPerms  bool
+		want        bool
+	}{
+		{name: "miembro activo con VIEW_CHANNEL", status: domain.MembershipActive, permissions: viewChannel, applyPerms: true, want: true},
+		{name: "miembro activo sin VIEW_CHANNEL", status: domain.MembershipActive, permissions: sendMessages, applyPerms: true, want: false},
+		{name: "miembro activo sin ningún permiso aplicado", status: domain.MembershipActive, want: false},
+		{name: "ya no es miembro, aunque tenga el permiso", status: domain.MembershipLeft, permissions: viewChannel, applyPerms: true, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := projectionForTest(t)
+			serverID, userID := uuid.NewString(), uuid.NewString()
+
+			_, err := store.ApplyMembership(ctx, membership(serverID, userID, tc.status), t1)
+			require.NoError(t, err)
+			if tc.applyPerms {
+				_, err = store.ApplyMemberPermissions(ctx, serverID, userID, tc.permissions, t1)
+				require.NoError(t, err)
+			}
+
+			got, err := store.CanViewServer(ctx, serverID, userID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestProjection_CanViewServer_WithoutMembership_IsFalse(t *testing.T) {
+	store := projectionForTest(t)
+
+	got, err := store.CanViewServer(context.Background(), uuid.NewString(), uuid.NewString())
+	require.NoError(t, err)
+	assert.False(t, got)
+}
+
+// TestProjection_ActiveServers_RequiresViewChannel es el otro lado del relevo:
+// desuscribe en vivo a quien pierde el permiso, pero la foto con la que se
+// suscribe una conexión al abrirse tiene que aplicar la misma regla, o
+// cualquier reconexión vuelve a suscribir a quien no puede ver.
+func TestProjection_ActiveServers_RequiresViewChannel(t *testing.T) {
+	store := projectionForTest(t)
+	ctx := context.Background()
+	userID := uuid.NewString()
+
+	visible, hidden, noBitmask := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	for _, serverID := range []string{visible, hidden, noBitmask} {
+		_, err := store.ApplyMembership(ctx, membership(serverID, userID, domain.MembershipActive), t1)
+		require.NoError(t, err)
+	}
+	_, err := store.ApplyMemberPermissions(ctx, visible, userID, viewChannel|sendMessages, t1)
+	require.NoError(t, err)
+	// Puede escribir pero no ver: el bit que importa acá es VIEW_CHANNEL.
+	_, err = store.ApplyMemberPermissions(ctx, hidden, userID, sendMessages, t1)
+	require.NoError(t, err)
+	// Y a `noBitmask` no le llegó ningún permissions-changed todavía.
+
+	servers, err := store.ActiveServers(ctx, userID)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{visible}, servers)
+}
+
+func TestProjection_ActiveServers_ExcludesServersAlreadyLeft(t *testing.T) {
+	store := projectionForTest(t)
+	ctx := context.Background()
+	userID, serverID := uuid.NewString(), uuid.NewString()
+
+	_, err := store.ApplyMemberPermissions(ctx, serverID, userID, viewChannel, t1)
+	require.NoError(t, err)
+	_, err = store.ApplyMembership(ctx, membership(serverID, userID, domain.MembershipLeft), t2)
+	require.NoError(t, err)
+
+	servers, err := store.ActiveServers(ctx, userID)
+
+	require.NoError(t, err)
+	assert.Empty(t, servers)
+}
+
+// TestProjection_LeavingClearsThePermissions cubre el reingreso: sin esto, el
+// bitmask sobrevivía al left y un joined posterior dejaba al usuario con los
+// permisos de antes. Si el dueño cambió el rol por defecto mientras tanto,
+// quien vuelve conservaba lo viejo.
+func TestProjection_LeavingClearsThePermissions(t *testing.T) {
+	store := projectionForTest(t)
+	ctx := context.Background()
+	serverID, userID := uuid.NewString(), uuid.NewString()
+
+	_, err := store.ApplyMembership(ctx, membership(serverID, userID, domain.MembershipActive), t1)
+	require.NoError(t, err)
+	_, err = store.ApplyMemberPermissions(ctx, serverID, userID, viewChannel|sendMessages, t1)
+	require.NoError(t, err)
+
+	_, err = store.ApplyMembership(ctx, membership(serverID, userID, domain.MembershipLeft), t2)
+	require.NoError(t, err)
+
+	got, err := store.MemberPermissions(ctx, serverID, userID)
+	require.NoError(t, err)
+	assert.Zero(t, got, "irse deja los permisos en cero")
+
+	// Y volver no los devuelve: hace falta el permissions-changed nuevo.
+	_, err = store.ApplyMembership(ctx, membership(serverID, userID, domain.MembershipActive), t2.Add(time.Second))
+	require.NoError(t, err)
+
+	active, err := store.IsActiveMember(ctx, serverID, userID)
+	require.NoError(t, err)
+	assert.True(t, active, "vuelve a ser miembro")
+
+	canView, err := store.CanViewServer(ctx, serverID, userID)
+	require.NoError(t, err)
+	assert.False(t, canView, "pero sin acceso hasta que lleguen los permisos nuevos")
+
+	_, err = store.ApplyMemberPermissions(ctx, serverID, userID, viewChannel, t2.Add(2*time.Second))
+	require.NoError(t, err)
+
+	canView, err = store.CanViewServer(ctx, serverID, userID)
+	require.NoError(t, err)
+	assert.True(t, canView)
 }

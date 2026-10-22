@@ -13,6 +13,7 @@ import (
 	"github.com/Discordia-Grupo-16/pubsub/pubsubtest"
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 )
 
@@ -134,7 +135,7 @@ type membersStub struct {
 	reads    int
 }
 
-func (m *membersStub) IsActiveMember(context.Context, string, string) (bool, error) {
+func (m *membersStub) CanViewServer(context.Context, string, string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reads++
@@ -230,9 +231,13 @@ func TestMembershipRelay_EveryInstanceReceivesIt(t *testing.T) {
 
 // TestRelay_JoinAndLeaveUpdateLiveSubscriptions recorre el camino completo
 // con dos instancias: el usuario está conectado a B sin suscripciones;
-// community publica member.joined; lo aplica una sola instancia (cola
+// community publica member.joined y permissions-changed —los dos, como hace
+// al aceptar una invitación—; los aplica una sola instancia (cola
 // compartida), el relevo llega a las dos y B suscribe la conexión; un
 // mensaje del servidor le llega. Después member.left lo desuscribe.
+//
+// Hacen falta los dos eventos: ser miembro no alcanza sin VIEW_CHANNEL
+// (ADR-0011), y por eso el join solo no suscribe a nadie.
 func TestRelay_JoinAndLeaveUpdateLiveSubscriptions(t *testing.T) {
 	memBus := pubsubtest.New()
 	proj := &projectionRecorder{}
@@ -247,6 +252,12 @@ func TestRelay_JoinAndLeaveUpdateLiveSubscriptions(t *testing.T) {
 
 	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID, UserID: userID})))
 	assert.Len(t, proj.memberships, 1, "la proyección la aplica una sola instancia")
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventPermissionsChanged, bus.PermissionsChanged{
+		ServerID: serverID,
+		Members:  []bus.MemberPermissions{{UserID: userID, Permissions: viewAndSend}},
+	})))
+	assert.Len(t, proj.permissions, 1, "los permisos también los aplica una sola instancia")
 
 	require.NoError(t, bus.NewPublisher(memBus).PublishMessageSent(context.Background(), sampleMessage(), testCorrelationID))
 	assert.Equal(t, "hola", readFrame(t, client)["content"], "después del join el usuario recibe los mensajes del servidor")
@@ -277,4 +288,70 @@ func newSignalingHub(hub *realtime.Hub) *signalingHub {
 func (h *signalingHub) SubscribeUser(userID, serverID string) {
 	h.Hub.SubscribeUser(userID, serverID)
 	h.subscribed <- userID
+}
+
+// viewAndSend es el permiso de un miembro común: ve los canales y escribe.
+const viewAndSend = domain.PermissionViewChannel | domain.PermissionSendMessages
+
+// TestRelay_LosingViewChannelUnsubscribesAConnectedUser es el caso que el
+// paso 6 de SCRUM-61 tiene que cubrir: quitarle VIEW_CHANNEL a alguien que
+// está conectado tiene que cortarle los mensajes en vivo, sin que deje de ser
+// miembro y sin que reconecte.
+func TestRelay_LosingViewChannelUnsubscribesAConnectedUser(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := &projectionRecorder{}
+	instance := newInstance(t, memBus)
+	require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, proj, discardLogger))
+	require.NoError(t, bus.SubscribeMembershipChanged(context.Background(), memBus, instance.hub, proj, discardLogger))
+
+	client := instance.connectAs(t, userID)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID, UserID: userID})))
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventPermissionsChanged, bus.PermissionsChanged{
+		ServerID: serverID,
+		Members:  []bus.MemberPermissions{{UserID: userID, Permissions: viewAndSend}},
+	})))
+	require.NoError(t, bus.NewPublisher(memBus).PublishMessageSent(context.Background(), sampleMessage(), testCorrelationID))
+	assert.Equal(t, "hola", readFrame(t, client)["content"], "con VIEW_CHANNEL recibe")
+
+	// Le queda SEND_MESSAGES pero pierde VIEW_CHANNEL: sigue siendo miembro.
+	revoked, err := pubsub.NewEnvelope(bus.EventPermissionsChanged, "community", bus.PermissionsChanged{
+		ServerID: serverID,
+		Members:  []bus.MemberPermissions{{UserID: userID, Permissions: domain.PermissionSendMessages}},
+	}, pubsub.WithOccurredAt(occurredAt.Add(time.Second)))
+	require.NoError(t, err)
+	require.NoError(t, memBus.Publish(context.Background(), revoked))
+
+	require.NoError(t, bus.NewPublisher(memBus).PublishMessageSent(context.Background(), sampleMessage(), testCorrelationID))
+	_ = client.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	_, _, err = client.ReadMessage()
+	assert.Error(t, err, "sin VIEW_CHANNEL no le llega nada, aunque siga siendo miembro")
+}
+
+// TestRelay_RegainingViewChannelResubscribes es la vuelta: el relevo relee la
+// proyección, así que recuperar el permiso vuelve a suscribir sin reconectar.
+func TestRelay_RegainingViewChannelResubscribes(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := &projectionRecorder{}
+	instance := newInstance(t, memBus)
+	require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, proj, discardLogger))
+	require.NoError(t, bus.SubscribeMembershipChanged(context.Background(), memBus, instance.hub, proj, discardLogger))
+
+	client := instance.connectAs(t, userID)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID, UserID: userID})))
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventPermissionsChanged, bus.PermissionsChanged{
+		ServerID: serverID,
+		Members:  []bus.MemberPermissions{{UserID: userID, Permissions: 0}},
+	})))
+
+	granted, err := pubsub.NewEnvelope(bus.EventPermissionsChanged, "community", bus.PermissionsChanged{
+		ServerID: serverID,
+		Members:  []bus.MemberPermissions{{UserID: userID, Permissions: viewAndSend}},
+	}, pubsub.WithOccurredAt(occurredAt.Add(time.Second)))
+	require.NoError(t, err)
+	require.NoError(t, memBus.Publish(context.Background(), granted))
+
+	require.NoError(t, bus.NewPublisher(memBus).PublishMessageSent(context.Background(), sampleMessage(), testCorrelationID))
+	assert.Equal(t, "hola", readFrame(t, client)["content"], "recuperar VIEW_CHANNEL vuelve a suscribir")
 }

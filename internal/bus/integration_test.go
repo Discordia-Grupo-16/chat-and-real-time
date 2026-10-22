@@ -15,6 +15,7 @@ import (
 	"github.com/Discordia-Grupo-16/pubsub/pubsubtest"
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 )
 
 // Estos tests corren contra un RabbitMQ real y se saltan solos si no hay
@@ -184,6 +185,20 @@ func TestIntegration_StartWiresProjectionRelayAndFanOut(t *testing.T) {
 	joined, err := pubsub.NewEnvelope(bus.EventMemberJoined, "community", bus.MemberChanged{ServerID: serverID, UserID: userID})
 	require.NoError(t, err)
 	require.NoError(t, client.Publish(context.Background(), joined))
+
+	// Los permisos van con la membresía: community publica los dos al aceptar
+	// una invitación, y estar suscrito pide membresía activa y VIEW_CHANNEL
+	// (ADR-0011). Con el joined solo, el relevo desuscribe en vez de suscribir.
+	// El orden de llegada no importa: los dos disparan el relevo y el que
+	// llegue segundo encuentra la proyección completa.
+	granted, err := pubsub.NewEnvelope(bus.EventPermissionsChanged, "community", bus.PermissionsChanged{
+		ServerID: serverID,
+		Members: []bus.MemberPermissions{
+			{UserID: userID, Permissions: domain.PermissionViewChannel | domain.PermissionSendMessages},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, client.Publish(context.Background(), granted))
 
 	select {
 	case <-hub.subscribed:
