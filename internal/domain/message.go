@@ -1,10 +1,14 @@
 package domain
 
 import (
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+var ErrAfterAnchorNotFound = errors.New("after anchor not found in channel")
+var ErrBeforeAnchorNotFound = errors.New("before anchor not found in channel")
 
 // Message es un mensaje ya aceptado en un canal: pasó CA2/CA4 (y CA3 cuando
 // exista la proyección de SCRUM-137). Es lo que se persiste en la colección

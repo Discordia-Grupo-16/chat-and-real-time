@@ -49,6 +49,100 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
 
+  /channels/{channelId}/messages:
+    get:
+      summary: Get message history for a channel
+      description: >
+        Returns messages for the channel in ascending order (oldest first).
+        Without query params: returns the last 50 messages (carga inicial).
+        ?before=<messageId>: messages older than that cursor (scroll-up pagination).
+        ?after=<messageId>: messages newer than that cursor (reconnect resync).
+          Returns 404 if the anchor message does not exist in this channel.
+        ?limit=N: overrides the page size (max 100, only applies to before/no-params).
+      parameters:
+        - name: channelId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Cursor for backwards pagination (scroll up). Messages older than this ID.
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Cursor for reconnection resync. Messages newer than this ID. Returns 404 if the anchor is not found in the channel.
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+          description: Tamaño de página. Solo aplica a requests con ?before o sin parámetros. Devuelve 400 si supera 100.
+      responses:
+        "200":
+          description: Messages retrieved successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, hasMore]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Message"
+                  hasMore:
+                    type: boolean
+                    description: >
+                      True when there are more messages available beyond the returned page.
+                      For ?after requests, true means the client must paginate further to
+                      catch up completely.
+        "400":
+          description: Parámetros inválidos (UUID mal formado, limit no positivo, limit > 100, before y after simultáneos).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Falta X-User-Id o no es un UUID válido.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: >
+            El usuario no es miembro activo del servidor dueño del canal, o no
+            tiene VIEW_CHANNEL en ese servidor (ADR-0011). Los dos casos son el
+            mismo 403 a propósito: distinguirlos le diría a quien no puede ver
+            si el canal existe y si está adentro del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Canal no encontrado, o el ancla ?after/?before no existe en este canal.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error interno del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /ws:
     get:
       summary: Upgrade a WebSocket para el protocolo de tiempo real de chat
@@ -96,6 +190,51 @@ components:
       bearerFormat: JWT
 
   schemas:
+    ErrorResponse:
+      type: object
+      required: [type, title, status, detail, instance]
+      properties:
+        type:
+          type: string
+          example: about:blank
+        title:
+          type: string
+          example: Solicitud Incorrecta
+        status:
+          type: integer
+          example: 400
+        detail:
+          type: string
+          example: before debe ser un UUID válido
+        instance:
+          type: string
+          example: /api/v1/channels/abc/messages
+
+    Message:
+      type: object
+      required: [messageId, channelId, serverId, authorId, content, createdAt, clientMessageId]
+      properties:
+        messageId:
+          type: string
+          format: uuid
+        channelId:
+          type: string
+          format: uuid
+        serverId:
+          type: string
+          format: uuid
+        authorId:
+          type: string
+          format: uuid
+        content:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        clientMessageId:
+          type: string
+          format: uuid
+
     HealthStatus:
       type: object
       required: [status]

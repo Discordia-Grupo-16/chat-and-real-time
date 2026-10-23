@@ -22,6 +22,16 @@ const (
 	MembershipsCollection = "memberships"
 )
 
+// Marcas de agua de idempotencia. Un documento de membresía lo escriben dos
+// flujos de eventos independientes —member.joined/.left y
+// permissions-changed— y cada uno necesita la suya: con una sola, un
+// permissions-changed nuevo haría ignorar un member.left más viejo que
+// todavía no se había aplicado, y al revés.
+const (
+	eventWatermark       = "lastEventAt"
+	permissionsWatermark = "permissionsEventAt"
+)
+
 // MembershipsIndexes es el índice que usa ActiveServers: todas las
 // membresías activas de un usuario, sin recorrer la colección.
 func MembershipsIndexes() []mongo.IndexModel {
@@ -62,7 +72,7 @@ type channelDoc struct {
 // ApplyChannelCreated aplica community.channel.created. Devuelve
 // applied=false si el canal ya tenía un evento igual o más nuevo.
 func (s *ProjectionStore) ApplyChannelCreated(ctx context.Context, ch domain.Channel, occurredAt time.Time) (bool, error) {
-	return applyIfNewer(ctx, s.channels, ch.ID, occurredAt, bson.D{
+	return applyIfNewer(ctx, s.channels, ch.ID, eventWatermark, occurredAt, bson.D{
 		{Key: "serverId", Value: ch.ServerID},
 		{Key: "name", Value: ch.Name},
 		{Key: "type", Value: ch.Type},
@@ -75,19 +85,131 @@ func (s *ProjectionStore) ApplyChannelCreated(ctx context.Context, ch domain.Cha
 // left. Si el deleted llega antes que su created, se crea el documento ya
 // borrado y el created, más viejo, se ignora.
 func (s *ProjectionStore) ApplyChannelDeleted(ctx context.Context, channelID string, occurredAt time.Time) (bool, error) {
-	return applyIfNewer(ctx, s.channels, channelID, occurredAt, bson.D{
+	return applyIfNewer(ctx, s.channels, channelID, eventWatermark, occurredAt, bson.D{
 		{Key: "deletedAt", Value: occurredAt},
 	})
 }
 
 // ApplyMembership aplica community.member.joined (status active) y
 // community.member.left (status left).
+//
+// Irse pone los permisos en cero. Si no, el bitmask sobrevivía al abandono: un
+// member.joined posterior dejaba al usuario activo con los permisos de antes
+// hasta que llegara el permissions-changed nuevo, y si ese se perdía —el
+// publish de community no corta la operación si falla— quedaban para siempre.
+// Eso contradice que cero sea "sin permisos": quien vuelve no tiene por qué
+// conservar lo que le habían dado.
+//
+// La marca de agua sigue siendo la de la membresía, no la de los permisos: el
+// cero es una consecuencia del left, no un permissions-changed. Un
+// permissions-changed más viejo que el left tampoco lo revive, porque su propia
+// marca quedó atrás.
 func (s *ProjectionStore) ApplyMembership(ctx context.Context, m domain.Membership, occurredAt time.Time) (bool, error) {
-	return applyIfNewer(ctx, s.memberships, membershipID(m.ServerID, m.UserID), occurredAt, bson.D{
+	fields := bson.D{
 		{Key: "serverId", Value: m.ServerID},
 		{Key: "userId", Value: m.UserID},
 		{Key: "status", Value: string(m.Status)},
+	}
+	if m.Status == domain.MembershipLeft {
+		fields = append(fields, bson.E{Key: "permissions", Value: int64(0)})
+	}
+	return applyIfNewer(
+		ctx, s.memberships, membershipID(m.ServerID, m.UserID), eventWatermark, occurredAt, fields,
+	)
+}
+
+// ApplyMemberPermissions aplica community.member.permissions-changed para un
+// miembro: guarda el bitmask ya resuelto por community (ADR-0011).
+//
+// No toca el status: un permissions-changed no dice nada sobre si el usuario
+// sigue siendo miembro, y usa su propia marca de agua para no competir con
+// los member.joined/.left.
+//
+// Si llega antes del member.joined, crea el documento con los permisos y sin
+// status. Eso deja al usuario como no miembro hasta que llegue el joined, que
+// es lo correcto: todavía no sabemos que lo sea.
+func (s *ProjectionStore) ApplyMemberPermissions(
+	ctx context.Context, serverID, userID string, permissions int64, occurredAt time.Time,
+) (bool, error) {
+	return applyIfNewer(ctx, s.memberships, membershipID(serverID, userID), permissionsWatermark, occurredAt, bson.D{
+		{Key: "serverId", Value: serverID},
+		{Key: "userId", Value: userID},
+		{Key: "permissions", Value: permissions},
 	})
+}
+
+// membershipDoc es lo que se lee de una membresía para decidir el acceso.
+// permissions ausente es 0: sin permisos. Ver el comentario de CanViewServer.
+type membershipDoc struct {
+	Status      string `bson:"status"`
+	Permissions int64  `bson:"permissions"`
+}
+
+func (s *ProjectionStore) membership(ctx context.Context, serverID, userID string) (membershipDoc, error) {
+	var doc membershipDoc
+	err := s.memberships.FindOne(ctx, bson.D{
+		{Key: "_id", Value: membershipID(serverID, userID)},
+	}).Decode(&doc)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return membershipDoc{}, nil
+	}
+	if err != nil {
+		return membershipDoc{}, fmt.Errorf("find membership: %w", err)
+	}
+	return doc, nil
+}
+
+// MemberPermissions devuelve el bitmask de userID en serverID, o 0 si no hay
+// membresía proyectada o si todavía no llegó ningún permissions-changed para
+// ese miembro.
+//
+// Cero es "sin permisos", no "sin opinión": quien pregunta corta el acceso.
+// community publica permissions-changed en todos los caminos que crean una
+// membresía (aceptar invitación, crear servidor, asignar rol, editar un rol),
+// así que la ventana sin permisos dura lo que tarda ese evento.
+func (s *ProjectionStore) MemberPermissions(ctx context.Context, serverID, userID string) (int64, error) {
+	doc, err := s.membership(ctx, serverID, userID)
+	if err != nil {
+		return 0, err
+	}
+	return doc.Permissions, nil
+}
+
+// MemberAccess devuelve el estado y el bitmask de una membresía en una sola
+// lectura, para que el envío de un mensaje no pregunte dos veces por el mismo
+// documento.
+func (s *ProjectionStore) MemberAccess(
+	ctx context.Context, serverID, userID string,
+) (domain.MemberAccess, error) {
+	doc, err := s.membership(ctx, serverID, userID)
+	if err != nil {
+		return domain.MemberAccess{}, err
+	}
+	return domain.MemberAccess{
+		Active:      doc.Status == string(domain.MembershipActive),
+		Permissions: doc.Permissions,
+	}, nil
+}
+
+// CanViewServer indica si userID tiene que recibir los mensajes de serverID:
+// ser miembro activo y tener VIEW_CHANNEL.
+//
+// Es la pregunta que hace el relevo de suscripciones, y está acá y no en el
+// hub porque es una regla sobre la proyección, no sobre las conexiones.
+//
+// Con los permisos por servidor del ADR-0011 alcanza una respuesta por
+// servidor: o se ven todos sus canales o ninguno. Los permisos por canal
+// (ADR-0012, SCRUM-66) obligarían a decidir por canal, y es el cambio que ese
+// ADR anota como el más caro.
+func (s *ProjectionStore) CanViewServer(ctx context.Context, serverID, userID string) (bool, error) {
+	doc, err := s.membership(ctx, serverID, userID)
+	if err != nil {
+		return false, err
+	}
+	if doc.Status != string(domain.MembershipActive) {
+		return false, nil
+	}
+	return domain.HasPermission(doc.Permissions, domain.PermissionViewChannel), nil
 }
 
 // Channel devuelve el canal channelID, o domain.ErrChannelNotFound si no
@@ -121,12 +243,25 @@ func (s *ProjectionStore) IsActiveMember(ctx context.Context, serverID, userID s
 	return n > 0, nil
 }
 
-// ActiveServers devuelve los servidores de los que userID es miembro
-// activo. Es la foto con la que se suscribe una conexión al abrirse.
+// ActiveServers devuelve los servidores cuyos mensajes tiene que recibir
+// userID: los que es miembro activo y además puede ver. Es la foto con la que
+// se suscribe una conexión al abrirse.
+//
+// El filtro por VIEW_CHANNEL no es decorativo: el relevo desuscribe en vivo a
+// quien pierde el permiso, pero cualquier reconexión volvía a suscribirlo acá,
+// y reconectar es lo más común. Es la misma regla que `CanViewServer`, escrita
+// como consulta porque acá se piden todos los servidores de un usuario.
+//
+// `$bitsAllSet` deja afuera además a las membresías sin bitmask —las que se
+// proyectaron antes de que existieran los permisos—, que es el lado correcto
+// al que fallar: sin permiso conocido, no se recibe.
 func (s *ProjectionStore) ActiveServers(ctx context.Context, userID string) ([]string, error) {
 	cursor, err := s.memberships.Find(ctx, bson.D{
 		{Key: "userId", Value: userID},
 		{Key: "status", Value: string(domain.MembershipActive)},
+		{Key: "permissions", Value: bson.D{
+			{Key: "$bitsAllSet", Value: domain.PermissionViewChannel},
+		}},
 	}, options.Find().SetProjection(bson.D{{Key: "serverId", Value: 1}}))
 	if err != nil {
 		return nil, fmt.Errorf("find active servers: %w", err)
@@ -150,10 +285,20 @@ func membershipID(serverID, userID string) string {
 	return serverID + ":" + userID
 }
 
-// applyIfNewer hace $set de fields (más lastEventAt) sobre el documento id,
-// solo si no existe o si su lastEventAt es anterior a occurredAt. Devuelve
-// applied=false cuando el evento es más viejo o igual que el último
-// aplicado, que no es un error: es un evento repetido o fuera de orden.
+// applyIfNewer hace $set de fields (más la marca de agua watermark) sobre el
+// documento id, solo si no existe, si todavía no tiene esa marca, o si su
+// marca es anterior a occurredAt. Devuelve applied=false cuando el evento es
+// más viejo o igual que el último aplicado, que no es un error: es un evento
+// repetido o fuera de orden.
+//
+// La marca es un parámetro porque un mismo documento lo escriben flujos de
+// eventos independientes, cada uno con la suya (ver eventWatermark y
+// permissionsWatermark).
+//
+// El filtro acepta la marca ausente, y eso no es un detalle: un documento
+// creado por un flujo no tiene la marca del otro, así que sin esa rama el
+// primer evento del segundo flujo no matchearía, el upsert chocaría por
+// clave duplicada y el evento se perdería en silencio.
 //
 // Con el documento ya existente y el filtro sin match, el upsert intenta
 // insertar otro con el mismo _id y falla por clave duplicada: esa es la
@@ -161,12 +306,17 @@ func membershipID(serverID, userID string) string {
 // instancias hacen upsert del mismo documento nuevo a la vez, y ahí el
 // perdedor puede ser el evento más nuevo. Por eso se reintenta una vez sin
 // upsert: si el documento que ganó es más viejo, el filtro ahora matchea.
-func applyIfNewer(ctx context.Context, coll *mongo.Collection, id string, occurredAt time.Time, fields bson.D) (bool, error) {
+func applyIfNewer(
+	ctx context.Context, coll *mongo.Collection, id, watermark string, occurredAt time.Time, fields bson.D,
+) (bool, error) {
 	filter := bson.D{
 		{Key: "_id", Value: id},
-		{Key: "lastEventAt", Value: bson.D{{Key: "$lt", Value: occurredAt}}},
+		{Key: "$or", Value: bson.A{
+			bson.D{{Key: watermark, Value: bson.D{{Key: "$lt", Value: occurredAt}}}},
+			bson.D{{Key: watermark, Value: bson.D{{Key: "$exists", Value: false}}}},
+		}},
 	}
-	update := bson.D{{Key: "$set", Value: append(fields, bson.E{Key: "lastEventAt", Value: occurredAt})}}
+	update := bson.D{{Key: "$set", Value: append(fields, bson.E{Key: watermark, Value: occurredAt})}}
 
 	_, err := coll.UpdateOne(ctx, filter, update, options.UpdateOne().SetUpsert(true))
 	if err == nil {
