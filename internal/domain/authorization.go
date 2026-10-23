@@ -45,7 +45,7 @@ type MemberAccess struct {
 // borrado.
 var ErrChannelNotFound = errors.New("channel not found")
 
-// Permisos de un servidor (ADR-0011). Solo los dos que chat chequea; el
+// Permisos de un servidor (ADR-0011). Solo los tres que chat chequea; el
 // catálogo completo es el schema Permission del contrato de community
 // (discordia-docs/arquitectura/contratos/community.yaml).
 //
@@ -55,6 +55,8 @@ var ErrChannelNotFound = errors.New("channel not found")
 const (
 	PermissionViewChannel  int64 = 1 << 0
 	PermissionSendMessages int64 = 1 << 1
+	// PermissionConnect permite entrar a un canal de voz.
+	PermissionConnect int64 = 1 << 2
 )
 
 // HasPermission indica si el bitmask permissions concede required.

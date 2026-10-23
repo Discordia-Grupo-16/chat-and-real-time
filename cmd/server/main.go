@@ -12,9 +12,11 @@ import (
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/config"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/livekit"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/repository"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/transport"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/voice"
 )
 
 // shutdownTimeout acota cuánto se espera a que terminen los requests HTTP
@@ -43,8 +45,9 @@ func main() {
 
 	db := client.Database(cfg.MongoDB)
 	if err := repository.EnsureIndexes(ctx, db, repository.IndexSpecs{
-		repository.MessagesCollection:    repository.MessagesIndexes(),
-		repository.MembershipsCollection: repository.MembershipsIndexes(),
+		repository.MessagesCollection:      repository.MessagesIndexes(),
+		repository.MembershipsCollection:   repository.MembershipsIndexes(),
+		repository.VoiceSessionsCollection: repository.VoiceSessionsIndexes(),
 	}); err != nil {
 		logger.Error("mongo ensure indexes failed", "error", err)
 		os.Exit(1)
@@ -56,11 +59,32 @@ func main() {
 	hub := realtime.NewHub()
 	go hub.Run(ctx)
 
+	// La voz es opcional por entorno: sin LiveKit configurado, chat arranca
+	// igual y el endpoint del token responde 503.
+	voiceOpts := []voice.Option{voice.WithLogger(logger)}
+	if cfg.VoiceEnabled() {
+		voiceOpts = append(voiceOpts, voice.WithLiveKit(
+			livekit.NewSigner(cfg.LiveKitAPIKey, cfg.LiveKitAPISecret, cfg.LiveKitURL, cfg.VoiceTokenTTL),
+			livekit.NewRoomAdmin(cfg.LiveKitURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret),
+			cfg.LiveKitAPITimeout,
+		))
+	} else {
+		logger.Warn("voice disabled: LIVEKIT_URL, LIVEKIT_API_KEY or LIVEKIT_API_SECRET missing")
+	}
+	voiceService := voice.New(projection, repository.NewVoiceSessionStore(db), voiceOpts...)
+
+	// Sin voz no se registra el consumidor de cortes: se pasa un nil sin
+	// tipo, no un *voice.Service nil.
+	var voiceCutter bus.VoiceAccessCutter
+	if cfg.VoiceEnabled() {
+		voiceCutter = voiceService
+	}
+
 	// Cada instancia consume chat.message.sent de su propia cola y se lo
 	// empuja a los clientes que tiene conectados; los eventos de community
 	// llegan por una cola compartida y alimentan la proyección de
 	// autorización.
-	busClient, err := bus.Start(ctx, hub, projection, logger)
+	busClient, err := bus.Start(ctx, hub, projection, voiceCutter, logger)
 	if err != nil {
 		logger.Error("bus start failed", "error", err)
 		os.Exit(1)
@@ -89,6 +113,7 @@ func main() {
 		transport.NewSubscriptionsOnConnect(projection, logger),
 		messageSend, logger, cfg.MaxMessageLength))
 	mux.HandleFunc("GET /channels/{channelId}/messages", transport.Messages(projection, messageStore, logger))
+	mux.HandleFunc("POST /channels/{channelId}/voice-tokens", transport.VoiceToken(voiceService, logger))
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,

@@ -5,7 +5,7 @@ WebSocket).
 
 ## Stack
 
-- Go 1.23, `testify` para tests.
+- Go 1.26.9, `testify` para tests.
 - MongoDB para persistencia (`internal/repository`).
 - RabbitMQ como bus de eventos (`internal/bus`) — ver
   [`discordia-docs/arquitectura/eventos.md`](https://github.com/Discordia-Grupo-16/docs/blob/develop/arquitectura/eventos.md).
@@ -38,6 +38,11 @@ go run ./cmd/server
 | `SERVICE_NAME` | *(obligatoria)* | Nombre del servicio ante el bus (`chat`): nombra la conexión en la management UI de RabbitMQ y la cola compartida de la proyección (`<SERVICE_NAME>.community-projection`). Todas las instancias tienen que usar el mismo valor |
 | `RABBITMQ_URL` | `amqp://localhost:5672/` | Conexión a RabbitMQ, credenciales incluidas |
 | `MAX_MESSAGE_LENGTH` | `2000` | CA4: largo máximo de un mensaje, en caracteres. Única autoridad; el front lo usa solo como referencia para el contador |
+| `LIVEKIT_URL` | *(vacía)* | URL de LiveKit para la voz (ADR-0005): la recibe el cliente y `chat` la usa para la API de salas, así que los dos tienen que alcanzarla. Sin ella, sin key o sin secret, la voz queda deshabilitada y el token responde 503 |
+| `LIVEKIT_API_KEY` | *(vacía)* | Clave de la API de LiveKit. En local, `devkey` del modo dev; en la nube, secreto (ADR-0007) |
+| `LIVEKIT_API_SECRET` | *(vacía)* | Secreto de la API de LiveKit. En local, `secret` del modo dev; en la nube, secreto (ADR-0007) |
+| `VOICE_TOKEN_TTL` | `10m` | Vida del token de voz. Solo limita la conexión inicial; una llamada conectada no se corta al vencer |
+| `LIVEKIT_API_TIMEOUT` | `3s` | Timeout de cada llamada de `chat` a la API de salas |
 
 El resto de la configuración del bus (`RABBITMQ_EXCHANGE`, `PUBSUB_PREFETCH`,
 `PUBSUB_MAX_RETRIES`, backoffs y timeouts) la lee el cliente compartido
@@ -151,30 +156,90 @@ que muerden:
   header `community` publica `correlationId: ""`, `pubsub` rechaza el
   envelope y el evento termina en `chat.community-projection.dlq`.
 
+## Canal de voz
+
+`POST /channels/{channelId}/voice-tokens` autoriza al usuario de `X-User-Id`
+en el canal y le devuelve un token para la sala de LiveKit del canal
+(SCRUM-51, [ADR-0005](https://github.com/Discordia-Grupo-16/discordia-docs/blob/develop/adr/0005-tecnologia-del-canal-de-voz.md)).
+El audio no pasa por `chat`: el cliente se conecta directo a LiveKit con ese
+token. El contrato está en `discordia-docs/arquitectura/contratos/chat.yaml`.
+
+Para unirse hace falta ser miembro activo del servidor con `VIEW_CHANNEL` y
+`CONNECT` (si no, `403`). La cola compartida `chat.voice-access` corta la
+llamada de quien pierde el acceso: escucha `community.member.left`,
+`community.channel.deleted`, `community.member.permissions-changed` e
+`identity.user.suspended`, y solo corta sesiones que empezaron antes del
+`occurredAt` del evento (ver [eventos.md](https://github.com/Discordia-Grupo-16/discordia-docs/blob/develop/arquitectura/eventos.md)).
+
+| Variable | Secreta | Para qué |
+|---|---|---|
+| `LIVEKIT_URL` | No | URL de LiveKit: la recibe el cliente y `chat` la usa para la API de salas |
+| `LIVEKIT_API_KEY` | Sí en la nube | Clave de la API. En local, `devkey` del modo dev |
+| `LIVEKIT_API_SECRET` | Sí en la nube | Firma los tokens. En local, `secret` del modo dev |
+| `VOICE_TOKEN_TTL` | No | Vida del token (default `10m`) |
+| `LIVEKIT_API_TIMEOUT` | No | Timeout de cada llamada a la API de salas (default `3s`) |
+
+En la nube, la clave y el secreto van como secretos del entorno
+([ADR-0007](https://github.com/Discordia-Grupo-16/discordia-docs/blob/develop/adr/0007-gestion-de-secretos.md)),
+nunca en el repo.
+
+**Sin configuración:** si falta `LIVEKIT_URL`, `LIVEKIT_API_KEY` o
+`LIVEKIT_API_SECRET`, `chat` arranca igual, loguea un warning y el endpoint
+responde `503` ("La voz no está disponible"). Así el CI y quien no trabaja en
+voz no necesitan LiveKit.
+
+La sesión de voz de cada usuario se guarda en la colección `voiceSessions`
+(una por usuario): unirse a otro canal saca al usuario del anterior.
+
 ## Docker
 
 ```bash
 make docker-build   # o: docker build -t discordia-chat:local .
 ```
 
-Imagen multi-stage (`golang:1.23.2-alpine` para compilar, `alpine:3.20` para
+Imagen multi-stage (`golang:1.26-alpine` para compilar, `alpine:3.20` para
 correr), binario estático (`CGO_ENABLED=0`), usuario no root y `HEALTHCHECK`
 contra `/livez`.
 
 ## docker-compose
 
+Antes de levantarlo, armá el `.env` con la configuración de la voz. Sin ella
+el compose no arranca (`required variable LIVEKIT_... is missing a value`):
+
 ```bash
-make compose-up     # o: docker compose up --build
+cp .env.example .env   # y completá LIVEKIT_NODE_IP y LIVEKIT_URL
+make compose-up        # o: docker compose up --build
 ```
 
-Levanta `chat` + `mongo` + `rabbitmq` (con volumen persistente y healthcheck propio); el
-servicio espera a que Mongo y RabbitMQ estén healthy antes de arrancar. Es el fragmento
-de compose de este repo — cuando exista el `docker-compose` compartido del
-grupo (TP-107), el servicio `chat` y su `mongo` salen de acá.
+Levanta `chat` + `mongo` (con volumen persistente y healthcheck propio) +
+`livekit`; el servicio espera a que Mongo esté healthy antes de arrancar. Es
+el fragmento de compose de este repo: el compose compartido del grupo
+(`discordia-docs/infra`) toma de acá el servicio `chat`, su `mongo` y `livekit`,
+y también este `.env`: no hace falta otro en `discordia-docs/infra`.
 
 ```bash
 make compose-down   # baja los contenedores (no borra el volumen de Mongo)
 ```
+
+### Voz: LiveKit local
+
+`livekit` es un LiveKit OSS en modo dev (claves públicas `devkey`/`secret`)
+que publica 7880/tcp (señalización y API de salas), 7881/tcp y 7882/udp
+(audio). Completá `LIVEKIT_NODE_IP` con la IP de esta máquina en la red y
+usala también en `LIVEKIT_URL`. **No uses `127.0.0.1` ni `localhost`:** los
+navegadores descartan esa dirección para el audio, y la unión termina en "La
+voz no está disponible en este momento". Si la IP cambia (otra red, DHCP),
+actualizá el `.env` y volvé a levantar.
+
+Con la IP de la red también se conecta un teléfono en el mismo Wi-Fi (dejá
+pasar 7880, 7881 y 7882/udp en el firewall); un navegador de otra máquina
+necesita HTTPS para usar el micrófono.
+
+Para probar contra **LiveKit Cloud**, poné en `LIVEKIT_URL`, `LIVEKIT_API_KEY`
+y `LIVEKIT_API_SECRET` la URL `wss://` y las claves del proyecto (son
+secretos, [ADR-0007](https://github.com/Discordia-Grupo-16/discordia-docs/blob/develop/adr/0007-gestion-de-secretos.md)).
+`LIVEKIT_NODE_IP` sigue siendo obligatoria: el `livekit` local se levanta igual,
+aunque no se use. El uso cuenta para el free tier.
 
 ## Herramientas de Generación de código con IA (CLAUDE)
 

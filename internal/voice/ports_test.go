@@ -1,0 +1,162 @@
+package voice
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+)
+
+// fakeProjection es una access.Projection en memoria. channelErr y memberErr
+// simulan una falla de lectura.
+type fakeProjection struct {
+	channels   map[string]domain.Channel
+	members    map[string]domain.MemberAccess // serverID + "/" + userID
+	channelErr error
+	memberErr  error
+}
+
+func (f *fakeProjection) Channel(_ context.Context, channelID string) (domain.Channel, error) {
+	if f.channelErr != nil {
+		return domain.Channel{}, f.channelErr
+	}
+	c, ok := f.channels[channelID]
+	if !ok {
+		return domain.Channel{}, domain.ErrChannelNotFound
+	}
+	return c, nil
+}
+
+func (f *fakeProjection) MemberAccess(_ context.Context, serverID, userID string) (domain.MemberAccess, error) {
+	if f.memberErr != nil {
+		return domain.MemberAccess{}, f.memberErr
+	}
+	return f.members[serverID+"/"+userID], nil
+}
+
+// fakeSessions es un SessionStore en memoria que registra los Swap.
+type fakeSessions struct {
+	mu       sync.Mutex
+	byUser   map[string]domain.VoiceSession
+	swapped  []domain.VoiceSession
+	swapErr  error
+	getErr   error
+	deleted  []domain.VoiceSession
+	channels []string
+}
+
+func newFakeSessions() *fakeSessions {
+	return &fakeSessions{byUser: map[string]domain.VoiceSession{}}
+}
+
+func (f *fakeSessions) Swap(_ context.Context, s domain.VoiceSession) (*domain.VoiceSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.swapErr != nil {
+		return nil, f.swapErr
+	}
+	f.swapped = append(f.swapped, s)
+	previous, ok := f.byUser[s.UserID]
+	f.byUser[s.UserID] = s
+	if !ok {
+		return nil, nil
+	}
+	return &previous, nil
+}
+
+func (f *fakeSessions) Get(_ context.Context, userID string) (*domain.VoiceSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	s, ok := f.byUser[userID]
+	if !ok {
+		return nil, nil
+	}
+	return &s, nil
+}
+
+func (f *fakeSessions) DeleteIfUnchanged(_ context.Context, s domain.VoiceSession) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, s)
+	current, ok := f.byUser[s.UserID]
+	if ok && current.ChannelID == s.ChannelID && current.JoinedAt.Equal(s.JoinedAt) {
+		delete(f.byUser, s.UserID)
+	}
+	return nil
+}
+
+func (f *fakeSessions) DeleteByChannel(_ context.Context, channelID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.channels = append(f.channels, channelID)
+	for user, s := range f.byUser {
+		if s.ChannelID == channelID {
+			delete(f.byUser, user)
+		}
+	}
+	return nil
+}
+
+// signCall es una llamada registrada a fakeSigner.Sign.
+type signCall struct {
+	userID   string
+	roomName string
+}
+
+// fakeSigner es un TokenSigner que devuelve un token predecible.
+type fakeSigner struct {
+	mu    sync.Mutex
+	calls []signCall
+	err   error
+}
+
+func (f *fakeSigner) Sign(userID, roomName string) (domain.VoiceToken, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, signCall{userID: userID, roomName: roomName})
+	if f.err != nil {
+		return domain.VoiceToken{}, f.err
+	}
+	return domain.VoiceToken{
+		Token:     "token-" + userID + "-" + roomName,
+		URL:       "wss://livekit.test",
+		RoomName:  roomName,
+		ExpiresAt: time.Date(2026, 10, 12, 12, 10, 0, 0, time.UTC),
+	}, nil
+}
+
+// evictCall es una llamada registrada a fakeRooms.Evict, con el deadline del
+// contexto que recibió.
+type evictCall struct {
+	eviction    Eviction
+	deadline    time.Time
+	hasDeadline bool
+}
+
+// fakeRooms es un RoomAdmin que registra las llamadas.
+type fakeRooms struct {
+	mu        sync.Mutex
+	evicts    []evictCall
+	deleted   []string
+	evictErr  error
+	deleteErr error
+}
+
+func (f *fakeRooms) Evict(ctx context.Context, e Eviction) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	deadline, ok := ctx.Deadline()
+	f.evicts = append(f.evicts, evictCall{eviction: e, deadline: deadline, hasDeadline: ok})
+	return f.evictErr
+}
+
+func (f *fakeRooms) DeleteRoom(_ context.Context, roomName string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, roomName)
+	return f.deleteErr
+}

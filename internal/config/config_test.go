@@ -70,3 +70,65 @@ func TestLoad_InvalidNumericEnvFallsBackToDefault(t *testing.T) {
 	assert.Equal(t, 5*time.Second, cfg.MongoConnectTimeout)
 	assert.Equal(t, 2000, cfg.MaxMessageLength)
 }
+
+// clearVoiceEnv deja vacías las variables de la voz, para que los tests no
+// dependan del entorno de quien los corre.
+func clearVoiceEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET",
+		"VOICE_TOKEN_TTL", "LIVEKIT_API_TIMEOUT",
+	} {
+		t.Setenv(key, "")
+	}
+}
+
+func TestLoad_VoiceDefaults(t *testing.T) {
+	clearVoiceEnv(t)
+
+	cfg := Load()
+
+	assert.Empty(t, cfg.LiveKitURL)
+	assert.Empty(t, cfg.LiveKitAPIKey)
+	assert.Empty(t, cfg.LiveKitAPISecret)
+	assert.Equal(t, 10*time.Minute, cfg.VoiceTokenTTL)
+	assert.Equal(t, 3*time.Second, cfg.LiveKitAPITimeout)
+	assert.False(t, cfg.VoiceEnabled())
+}
+
+func TestLoad_VoiceOverridesFromEnv(t *testing.T) {
+	clearVoiceEnv(t)
+	t.Setenv("LIVEKIT_URL", "wss://discordia.livekit.cloud")
+	t.Setenv("LIVEKIT_API_KEY", "key")
+	t.Setenv("LIVEKIT_API_SECRET", "shh")
+	t.Setenv("VOICE_TOKEN_TTL", "5m")
+	t.Setenv("LIVEKIT_API_TIMEOUT", "1s")
+
+	cfg := Load()
+
+	assert.Equal(t, "wss://discordia.livekit.cloud", cfg.LiveKitURL)
+	assert.Equal(t, "key", cfg.LiveKitAPIKey)
+	assert.Equal(t, "shh", cfg.LiveKitAPISecret)
+	assert.Equal(t, 5*time.Minute, cfg.VoiceTokenTTL)
+	assert.Equal(t, time.Second, cfg.LiveKitAPITimeout)
+}
+
+func TestConfig_VoiceEnabled(t *testing.T) {
+	full := Config{LiveKitURL: "ws://localhost:7880", LiveKitAPIKey: "devkey", LiveKitAPISecret: "secret"}
+
+	tests := []struct {
+		name string
+		cfg  func() Config
+		want bool
+	}{
+		{"url, key y secret", func() Config { return full }, true},
+		{"sin url", func() Config { c := full; c.LiveKitURL = ""; return c }, false},
+		{"sin key", func() Config { c := full; c.LiveKitAPIKey = ""; return c }, false},
+		{"sin secret", func() Config { c := full; c.LiveKitAPISecret = ""; return c }, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.cfg().VoiceEnabled())
+		})
+	}
+}

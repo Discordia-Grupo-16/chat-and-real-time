@@ -8,7 +8,7 @@ test:
 # sin ellos se saltan solos. internal/integration levanta sus propios contenedores con
 # testcontainers (necesita Docker corriendo, no un broker ya levantado).
 test-integration:
-	go test ./... -run Integration -count=1 -v
+	go test -tags integration ./... -run Integration -count=1 -v
 
 # Cobertura con reporte por función; el umbral del 70% (DoD) se valida en CI (INF-07).
 # Sin -race: en algunos entornos Windows con mingw/gcc desalineado el race detector
