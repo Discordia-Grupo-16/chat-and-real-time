@@ -276,26 +276,6 @@ components:
       description: Debe referenciar un Channel existente en `community`.
 
   schemas:
-    ErrorResponse:
-      type: object
-      required: [type, title, status, detail, instance]
-      properties:
-        type:
-          type: string
-          example: about:blank
-        title:
-          type: string
-          example: Solicitud Incorrecta
-        status:
-          type: integer
-          example: 400
-        detail:
-          type: string
-          example: before debe ser un UUID válido
-        instance:
-          type: string
-          example: /api/v1/channels/abc/messages
-
     Message:
       type: object
       required: [messageId, channelId, serverId, authorId, content, createdAt, clientMessageId]
