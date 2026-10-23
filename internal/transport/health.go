@@ -22,7 +22,7 @@ func Livez(w http.ResponseWriter, _ *http.Request) {
 
 // Readyz responde 200 solo si todos los checkers dados están OK, y 503 con
 // el primer error si alguno falla. Es la señal de "podés mandarme tráfico
-// real": hoy verifica Mongo; el broker se suma acá cuando exista INF-06.
+// real": verifica Mongo y el broker.
 func Readyz(checkers ...ReadinessChecker) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()

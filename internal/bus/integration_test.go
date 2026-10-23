@@ -15,6 +15,7 @@ import (
 	"github.com/Discordia-Grupo-16/pubsub/pubsubtest"
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 )
 
 // Estos tests corren contra un RabbitMQ real y se saltan solos si no hay
@@ -34,6 +35,16 @@ func integrationClient(t *testing.T, cfg pubsub.Config) *pubsub.Client {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 	return client
+}
+
+func TestIntegration_ClientReady_ReportsBrokerConnection(t *testing.T) {
+	client, err := pubsub.Connect(context.Background(), integrationConfig(t), pubsub.WithLogger(discardLogger))
+	require.NoError(t, err)
+
+	assert.NoError(t, client.Ready(context.Background()), "con el broker arriba el /readyz da 200")
+
+	require.NoError(t, client.Close())
+	assert.ErrorIs(t, client.Ready(context.Background()), pubsub.ErrClosed, "sin conexión el /readyz da 503")
 }
 
 func integrationConfig(t *testing.T) pubsub.Config {
@@ -158,7 +169,7 @@ func TestIntegration_SharedQueueWouldStarveOneInstance(t *testing.T) {
 }
 
 // TestIntegration_StartWiresProjectionRelayAndFanOut recorre sobre un
-// broker real los tres consumers que arma Start: un usuario conectado sin
+// broker real tres de los cuatro consumers que arma Start: un usuario conectado sin
 // suscripciones; community publica member.joined; la proyección lo aplica
 // (cola compartida) y releva chat.membership.changed; la instancia lo
 // recibe (cola por instancia) y suscribe la conexión al servidor; un
@@ -175,7 +186,7 @@ func TestIntegration_StartWiresProjectionRelayAndFanOut(t *testing.T) {
 	instance := newInstance(t, pubsubtest.New())
 	hub := newSignalingHub(instance.hub)
 	proj := &projectionRecorder{}
-	client, err := bus.Start(context.Background(), hub, proj, discardLogger)
+	client, err := bus.Start(context.Background(), hub, proj, nil, discardLogger)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 
@@ -184,6 +195,20 @@ func TestIntegration_StartWiresProjectionRelayAndFanOut(t *testing.T) {
 	joined, err := pubsub.NewEnvelope(bus.EventMemberJoined, "community", bus.MemberChanged{ServerID: serverID, UserID: userID})
 	require.NoError(t, err)
 	require.NoError(t, client.Publish(context.Background(), joined))
+
+	// Los permisos van con la membresía: community publica los dos al aceptar
+	// una invitación, y estar suscrito pide membresía activa y VIEW_CHANNEL
+	// (ADR-0011). Con el joined solo, el relevo desuscribe en vez de suscribir.
+	// El orden de llegada no importa: los dos disparan el relevo y el que
+	// llegue segundo encuentra la proyección completa.
+	granted, err := pubsub.NewEnvelope(bus.EventPermissionsChanged, "community", bus.PermissionsChanged{
+		ServerID: serverID,
+		Members: []bus.MemberPermissions{
+			{UserID: userID, Permissions: domain.PermissionViewChannel | domain.PermissionSendMessages},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, client.Publish(context.Background(), granted))
 
 	select {
 	case <-hub.subscribed:

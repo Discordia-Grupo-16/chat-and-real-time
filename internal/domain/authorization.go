@@ -29,6 +29,42 @@ type Membership struct {
 	Status   MembershipStatus
 }
 
+// MemberAccess es lo que la autorización necesita saber de una membresía: si
+// está activa y qué permisos tiene. Van juntos porque viven en el mismo
+// documento, y el envío de mensajes los pregunta en el camino caliente: pedir
+// uno y después el otro eran dos lecturas de Mongo por mensaje.
+//
+// Un cero en Permissions es "sin permisos" y no "sin opinión", igual que en la
+// proyección: a ese miembro todavía no le llegó ningún permissions-changed.
+type MemberAccess struct {
+	Active      bool
+	Permissions int64
+}
+
 // ErrChannelNotFound es un canal que no existe en la proyección o que está
 // borrado.
 var ErrChannelNotFound = errors.New("channel not found")
+
+// Permisos de un servidor (ADR-0011). Solo los tres que chat chequea; el
+// catálogo completo es el schema Permission del contrato de community
+// (discordia-docs/arquitectura/contratos/community.yaml).
+//
+// Los valores están fijos en los dos lados. Si uno se corre de lugar, chat
+// deja de entender lo que llega sin que falle nada, así que no se calculan
+// ni se derivan: se copian del ADR.
+const (
+	PermissionViewChannel  int64 = 1 << 0
+	PermissionSendMessages int64 = 1 << 1
+	// PermissionConnect permite entrar a un canal de voz.
+	PermissionConnect int64 = 1 << 2
+)
+
+// HasPermission indica si el bitmask permissions concede required.
+//
+// ADMINISTRATOR no se chequea acá: community lo manda ya expandido, así que
+// un administrador llega con todos los bits puestos. Repetir esa regla en
+// chat sería tener la misma decisión escrita en dos lados, que es justo lo
+// que el ADR-0011 evita al dejar el cálculo en un solo servicio.
+func HasPermission(permissions, required int64) bool {
+	return permissions&required == required
+}

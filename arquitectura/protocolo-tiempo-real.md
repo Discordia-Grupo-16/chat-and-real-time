@@ -3,7 +3,7 @@
 > Complementa a [`openapi.yaml`](../openapi.yaml), que define el handshake
 > (`GET /api/v1/ws`) y la forma de cada frame como `components/schemas`.
 > Acá va la semántica: cuándo va cada frame, la máquina de estados y los
-> códigos de error. Decisión de fondo (por qué el proxy pasa por el gateway
+> códigos de error y de cierre. Decisión de fondo (por qué el proxy pasa por el gateway
 > y no es una excepción al asíncrono-por-defecto): ADR-0008 en
 > `discordia-docs/adr/`.
 
@@ -68,18 +68,30 @@ es `MessageCreatedFrame`, y ese sí viaja igual para todos.
    (vuelve a CONNECTING)
 ```
 
+Hay una salida que no vuelve: el servidor puede cerrar el socket con un
+código terminal (4400–4499, hoy solo 4403) y el cliente no reconecta.
+
+```
+   ┌──────┐   close frame 4403        ┌────────────────────┐
+   │ OPEN │ ────────────────────────► │ CLOSED (terminal)  │
+   └──────┘   cuenta suspendida       └────────────────────┘
+                                       sin reconexión
+```
+
 - **Heartbeat:** ping/pong a nivel WebSocket (no son frames de la tabla de
   arriba). Si no llega `pong` antes del deadline, la conexión se considera
   muerta y se cierra del lado servidor.
 - **Reconexión:** backoff exponencial. El cliente no tiene que
   resuscribirse a nada: al reconectar, el servidor vuelve a suscribir la
-  conexión a todos sus servidores (ver "Quién recibe qué"). **No recupera
-  mensajes perdidos durante la desconexión** — eso es SCRUM-46 (historial y
-  reconexión, CP2). El cliente vuelve a `OPEN` sin garantía de continuidad
-  de los mensajes que se hayan emitido mientras estaba caído.
+  conexión a todos sus servidores (ver "Quién recibe qué"). Al volver a
+  `OPEN`, el cliente recupera los mensajes perdidos durante la desconexión
+  via HTTP (ver "Historial y reconexión sin pérdida de mensajes").
 - **Cierre ordenado:** al recibir señal de shutdown, el servidor manda
   cierre WebSocket normal (código 1001, "going away") a todas las
   conexiones abiertas antes de terminar el proceso.
+- **Cierre terminal:** si el staff suspende la cuenta, el servidor cierra
+  los sockets del usuario con 4403 (ver "Códigos de cierre"). El cliente no
+  reconecta: el gateway ya rechaza el token en el handshake.
 
 ## Quién recibe qué
 
@@ -87,14 +99,22 @@ Una conexión se suscribe a **servidores**, no a canales, y no hay ningún
 frame de suscripción: lo resuelve el servidor.
 
 - **Al conectar**, `chat` suscribe la conexión a todos los servidores de los
-  que el usuario es miembro activo según su proyección local. Así recibe los
-  mensajes (y puede mostrar no leídos) de todos sus servidores desde el
-  primer momento.
-- **Cuando cambia una membresía** después de conectarse, la instancia que
-  aplica `community.member.joined` o `.left` a la proyección publica el
-  relevo interno `chat.membership.changed`. Todas las instancias lo reciben
-  por su cola por instancia, y la que tiene al usuario conectado relee la
-  proyección y lo suscribe o desuscribe de ese servidor.
+  que el usuario es miembro activo **y que puede ver** (`VIEW_CHANNEL`), según
+  su proyección local. Así recibe los mensajes (y puede mostrar no leídos) de
+  todos sus servidores desde el primer momento.
+
+  El permiso se aplica acá y no solo en el relevo: el relevo desuscribe en vivo
+  a quien lo pierde, pero cualquier reconexión vuelve a tomar esta foto, y
+  reconectar es lo más común. Una membresía sin bitmask queda afuera, que es el
+  lado correcto al que fallar.
+- **Cuando cambia el acceso** después de conectarse, la instancia que aplica
+  `community.member.joined`, `.left` o `.permissions-changed` a la proyección
+  publica el relevo interno `chat.membership.changed`. Todas las instancias lo
+  reciben por su cola por instancia, y la que tiene al usuario conectado relee
+  la proyección y lo suscribe o desuscribe de ese servidor.
+- **Estar suscrito pide membresía activa y `VIEW_CHANNEL`** (ADR-0011). A
+  quien le quitan ese permiso se lo desuscribe aunque siga siendo miembro, y
+  si lo recupera se lo vuelve a suscribir, sin reconectar.
 - **Un `MessageCreatedFrame`** le llega a todas las conexiones de los
   miembros del servidor del canal. El cliente filtra por `channelId`. Un
   canal creado después de conectarse no necesita nada: el usuario ya está
@@ -114,9 +134,27 @@ nada.
 - Una baja que decide otro (el dueño borra el servidor, o un ban de `mod`
   en CP2) desuscribe en vivo solo si llega un `member.left` a la proyección.
   Los bans van a entrar por el mismo relevo.
-- Con **permisos por canal** (Roles y Permisos, CP2), un miembro puede no
-  ver todos los canales de su servidor: ahí el broadcast tiene que filtrar
-  por canal, o la suscripción bajar a ese nivel.
+- Con **permisos por canal** (SCRUM-66, ADR-0012, diferido al CP3), un miembro
+  puede no ver todos los canales de su servidor: ahí el broadcast tiene que
+  filtrar por canal, o la suscripción bajar a ese nivel. Con los permisos por
+  servidor del ADR-0011 no hace falta, porque la unidad del permiso y la de la
+  suscripción coinciden: o se ven todos los canales del servidor o ninguno.
+- **Ventana entre el cambio de permisos y el relevo.** Mientras el relevo
+  viaja, alguien que acaba de perder `VIEW_CHANNEL` puede recibir un mensaje
+  más. Es el mismo costo que ya se acepta cuando un miembro se va.
+- **Una membresía proyectada antes de que existieran los permisos no tiene
+  bitmask**, y sin bitmask no hay acceso: el usuario no se suscribe ni puede
+  escribir hasta que llegue cualquier `permissions-changed` de ese servidor.
+
+  `community` trae una migración que les crea el rol por defecto a los
+  servidores viejos, pero una migración no tiene bus: no publica el evento. Así
+  que al desplegar esto sobre una proyección vieja sigue habiendo un paso
+  manual —reeditar un rol en cada servidor, que sí lo publica, o borrar el
+  volumen de Mongo de `chat`—. Documentado también del lado de `community`.
+
+- **Irse de un servidor borra el bitmask.** Quien vuelve a entrar no recupera
+  los permisos que tenía: hacen falta los nuevos. Es a propósito, porque el
+  rol por defecto pudo haber cambiado mientras no estaba.
 
 ## Ciclo de vida de un `MessageSendFrame`
 
@@ -131,6 +169,10 @@ nada.
      si no, `CHANNEL_NOT_FOUND`.
    - El emisor es miembro activo del servidor dueño del canal (proyección
      local de autorización, CA3) → si no, `FORBIDDEN`.
+   - El emisor tiene `SEND_MESSAGES` en ese servidor según el bitmask que
+     publicó `community` (ADR-0011) → si no, `FORBIDDEN`. Se chequea acá y
+     no solo en la interfaz: esconder la caja de mensaje evita el error, no
+     la acción.
 3. Si todo pasa: persiste en Mongo (índice único
    `{channelId, clientMessageId}` — un reenvío con el mismo
    `clientMessageId` no duplica, ver idempotencia más abajo).
@@ -169,15 +211,149 @@ que se lee de Mongo, son iguales.
 | `code` | Cuándo | ¿Bloquea el envío para siempre o es reintentable? |
 | --- | --- | --- |
 | `CHANNEL_NOT_FOUND` | El canal no existe o está borrado en la proyección local. | No reintentable con el mismo `channelId`. |
-| `FORBIDDEN` | El emisor no es miembro activo del servidor dueño del canal (CA3). | No reintentable hasta que cambie la membresía. |
+| `FORBIDDEN` | El emisor no es miembro activo del servidor dueño del canal, o no tiene `SEND_MESSAGES` ahí (CA3, ADR-0011). | No reintentable hasta que cambie la membresía o el permiso. |
 | `EMPTY_MESSAGE` | `content` vacío o solo espacios (CA2). | Reintentable con contenido no vacío. |
 | `MESSAGE_TOO_LONG` | `content` excede `MAX_MESSAGE_LENGTH` (CA4). | Reintentable recortando a `details.maxLength`. |
 | `INTERNAL_ERROR` | Falla leyendo la proyección o persistiendo en Mongo. | Reintentable (mismo `clientMessageId`, ver idempotencia). |
 
-## Fuera de alcance del CP1
+## Voz
 
-- Recuperar mensajes emitidos durante una desconexión (SCRUM-46, CP2).
-- Roles y permisos por canal (CA3 de CP1 es "miembro del servidor puede
-  escribir en todos sus canales"; permisos granulares son CP2).
-- AsyncAPI para unificar este documento con el catálogo de eventos —
-  mejora de CP2, no lo pide la consigna.
+El canal de voz no usa este WebSocket (SCRUM-51, ADR-0005). El cliente pide un
+token con `POST /channels/{channelId}/voice-tokens` (ver `openapi.yaml`) y se
+conecta directo a LiveKit; el audio no pasa por `chat`.
+
+### Motivo de una salida forzada
+
+Cuando `chat` saca a alguien de una sala, primero escribe el motivo en el
+atributo `disconnectReason` del participante en LiveKit y después lo saca. Al
+recibir la desconexión, el cliente lee ese atributo de su participante local y
+le muestra al usuario por qué salió.
+
+| `disconnectReason` | Cuándo lo escribe `chat` |
+| --- | --- |
+| `other_device` | El usuario se unió a otro canal de voz, o al mismo desde otro dispositivo. |
+| `left_server` | Dejó el servidor (`community.member.left` sin `reason`, con `left` o con un valor desconocido). |
+| `kicked` | Lo expulsaron (`community.member.left` con `reason: kicked`). |
+| `banned` | Lo banearon (`community.member.left` con `reason: banned`). |
+| `suspended` | El staff suspendió su cuenta (`identity.user.suspended`). |
+| `permissions_revoked` | Perdió `VIEW_CHANNEL` o `CONNECT` en el servidor (`community.member.permissions-changed`). |
+| `channel_deleted` | El canal se borró. **No se escribe**: `chat` borra la sala y el cliente lo deduce porque LiveKit informa `ROOM_DELETED`. |
+
+**Respaldo.** Si el atributo no está (por ejemplo, porque la escritura falló
+o porque el participante ya se había ido), el cliente usa la causa de
+desconexión de LiveKit (`DisconnectReason`): `DUPLICATE_IDENTITY` equivale a
+`other_device`, `ROOM_DELETED` a `channel_deleted`, y
+`PARTICIPANT_REMOVED` sin atributo muestra un texto genérico de salida.
+
+### Motivos que pone el cliente
+
+Estos no los escribe `chat`; los usa el cliente para cortes propios:
+
+| Motivo | Cuándo |
+| --- | --- |
+| `connection_lost` | Se perdió la conexión y la reconexión del SDK no la recuperó. |
+| `app_backgrounded` | Mobile: la app pasó a segundo plano y cortó la llamada. |
+## Códigos de cierre
+
+Cuando el servidor cierra el socket manda un close frame con un código y un
+`reason`. El cliente decide si reconecta según el código:
+
+| Código | `reason` | Quién lo manda | Cuándo | ¿Reconecta? |
+| --- | --- | --- | --- | --- |
+| 1000 | — | cliente | Cierre normal que inicia el cliente. | No aplica: lo pidió él. |
+| 1001 | vacío | servidor | La instancia se apaga (shutdown, "going away"). | Sí, con backoff. |
+| 1011 | `subscriptions unavailable` | servidor | No se pudo leer la foto de servidores al conectar (Mongo caído). | Sí, con backoff. |
+| **4403** | `account_suspended` | servidor | El staff suspendió la cuenta (`identity.user.suspended`). | **No.** |
+
+**Los códigos 4400–4499 son terminales:** el cliente no reconecta. Es una
+regla de este protocolo, no de WebSocket (4000–4999 es el rango privado de la
+aplicación). El 403 del nombre imita al HTTP: reconectar solo recibiría un 401
+del gateway, que valida el token únicamente en el handshake.
+
+Al recibir `identity.user.suspended`, cada instancia cierra con 4403 las
+conexiones del usuario que tiene abiertas **antes** del `occurredAt` del
+evento. Una conexión más nueva (el usuario ya fue reactivado y volvió a
+entrar) no se toca, así un evento atrasado o duplicado no corta la sesión
+vigente. Detalle y contrato: nota ⁵ de
+[`discordia-docs/arquitectura/eventos.md`](https://github.com/Discordia-Grupo-16/docs/blob/develop/arquitectura/eventos.md)
+y [`discordia-docs/arquitectura/contratos/chat.yaml`](https://github.com/Discordia-Grupo-16/docs/blob/develop/arquitectura/contratos/chat.yaml)
+(regla 4400–4499, contrato D4 de INF-20).
+
+## Historial y reconexión sin pérdida de mensajes
+
+Implementado en CP2 (SCRUM-46). El canal de tiempo real entrega mensajes
+en vivo; el historial y la recuperación tras desconexión viajan por HTTP.
+
+### Endpoint
+
+```
+GET /api/v1/channels/{channelId}/messages
+```
+
+Requiere `X-User-Id` (propagado por el gateway). El usuario debe ser
+miembro activo del servidor dueño del canal **y tener `VIEW_CHANNEL`** en él
+(ADR-0011). Si no, `403`, con el mismo mensaje en los dos casos: distinguirlos
+le diría a quien no puede ver si el canal existe y si está en el servidor.
+
+Es el mismo permiso que pide estar suscrito por el socket. Chequearlo en un
+lado y no en el otro dejaría leer por HTTP lo que el tiempo real no entrega.
+
+| Query param | Efecto |
+| --- | --- |
+| sin params | Devuelve los últimos `limit` mensajes (default 50, máx 100). Carga inicial al abrir el canal. |
+| `?before=<messageId>` | Mensajes anteriores a ese id (cursor). Scroll infinito hacia arriba. |
+| `?after=<messageId>` | Mensajes posteriores a ese id. Recuperación tras desconexión. |
+| `?limit=N` | Sobreescribe el límite (solo aplica a `before` y carga inicial). |
+
+Respuesta:
+
+```json
+{ "data": [ { "messageId": "...", "channelId": "...", "serverId": "...", "authorId": "...", "content": "...", "createdAt": "...", "clientMessageId": "..." } ], "hasMore": true }
+```
+
+`hasMore: true` para carga inicial/`?before` indica que hay mensajes más
+viejos disponibles. Para `?after`, `hasMore: true` indica que la desconexión
+fue larga y hay más mensajes por recuperar: el cliente debe seguir paginando
+con `?after=<último messageId recibido>` hasta que `hasMore` sea `false`.
+
+### Carga inicial del canal
+
+Al abrir un canal el cliente llama al endpoint sin params. Si `hasMore`
+es `true`, el usuario puede scrollear hacia arriba para cargar páginas
+anteriores usando `?before=<messageId>` del mensaje más viejo visible.
+
+### Reconexión sin pérdida
+
+En cada transición a `OPEN` (no solo desde `RECONNECTING`: cubre también el
+resume en mobile y la brecha entre la carga HTTP inicial y la apertura del
+socket), por cada canal con historial ya cargado el cliente pide
+`?after=<último messageId>`. Si el canal tenía historial cargado pero sin
+mensajes, recarga la carga inicial (llamada sin params).
+
+Si `?after` devuelve `hasMore: true` el cliente sigue paginando hasta
+agotarlo (máximo 20 páginas por resync para evitar loops). Un
+`AbortController` por ciclo de `open` cancela el resync si el socket se
+cierra de nuevo antes de completarlo.
+
+El cliente deduplica por `messageId` antes de insertar, por lo que si un
+`MessageCreatedFrame` llega por WebSocket al mismo tiempo que la respuesta
+HTTP no aparece dos veces. Los mensajes se ordenan por `(createdAt, messageId)`
+al insertar para mantener el orden correcto cuando un mensaje en vivo llega
+antes que la respuesta del resync.
+
+Si el servidor devuelve 404 (anchor obsoleto o de otro canal) el cliente
+descarta el historial local del canal y recarga desde cero con una llamada
+sin params.
+
+## Fuera de alcance del CP2
+
+- Permisos granulares por canal (VIEW_CHANNEL bitmask): deuda conocida,
+  pendiente de integración con community (SCRUM-61). Hoy la autorización
+  comprueba únicamente que el usuario sea miembro activo del servidor.
+- Desfase de relojes entre instancias: si dos instancias tienen relojes
+  desfasados, un mensaje persistido en la instancia con el reloj atrasado
+  puede tener `createdAt` anterior al ancla `?after` del cliente y no
+  aparecer en el resync. La ventana es de milisegundos. Para el empate
+  exacto de milisegundo el cliente deduplica por `messageId`; el desfase
+  real requeriría asignar el timestamp con el reloj de Mongo en lugar del
+  de la instancia.
