@@ -8,7 +8,7 @@ WebSocket).
 - Go 1.26.9, `testify` para tests.
 - MongoDB para persistencia (`internal/repository`).
 - RabbitMQ como bus de eventos (`internal/bus`) — ver
-  [`discordia-docs/arquitectura/eventos.md`](https://github.com/Discordia-Grupo-16/discordia-docs/blob/dev/arquitectura/eventos.md).
+  [`discordia-docs/arquitectura/eventos.md`](https://github.com/Discordia-Grupo-16/docs/blob/develop/arquitectura/eventos.md).
 - Hub de WebSocket para tiempo real (`internal/realtime`) — contrato en
   [`openapi.yaml`](openapi.yaml), semántica de los frames en
   [`arquitectura/protocolo-tiempo-real.md`](arquitectura/protocolo-tiempo-real.md).
@@ -92,6 +92,13 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
   relee la proyección y lo suscribe o desuscribe. `MessageCreatedFrame` va a
   todos los miembros conectados del servidor y el cliente filtra por
   `channelId`.
+- **Suspensión de cuentas:** `identity.user.suspended` también llega por una
+  cola **por instancia**, porque los sockets del usuario pueden estar en
+  cualquier réplica y todas tienen que cerrar los suyos. Cada una cierra con el
+  código `4403` (`account_suspended`) las conexiones del usuario abiertas
+  antes del `occurredAt` del evento; una más nueva se deja, así un evento
+  atrasado o duplicado no corta una sesión vigente. No tener sockets del
+  usuario no es un error: es lo normal en N−1 instancias.
 
 `internal/realtime` valida cada `MessageSendFrame` antes de que llegue a
 ningún handler: CA2 (contenido vacío o solo espacios) y CA4 (más de
@@ -255,7 +262,7 @@ claude plugin install git-workflow@netresearch-claude-code-marketplace
   según su propia descripción (`Apply when...`), así que instalar el paquete
   completo no significa que las 46 se usen todo el tiempo. Las que
   efectivamente van a disparar en este código, por lo que ya usa o por lo que
-  pide la [Definition of Done](https://github.com/Discordia-Grupo-16/discordia-docs/blob/dev/procesos/definition-of-done.md)
+  pide la [Definition of Done](https://github.com/Discordia-Grupo-16/docs/blob/develop/procesos/definition-of-done.md)
   del equipo:
 
   | Skill | Por qué aplica acá |
@@ -266,7 +273,7 @@ claude plugin install git-workflow@netresearch-claude-code-marketplace
   | `golang-safety` | Nil/maps concurrentes — relevante para el estado del hub de `internal/realtime` |
   | `golang-concurrency` | Hub de WebSocket + consumers de RabbitMQ, ambos con goroutines propias |
   | `golang-observability` | El logger de `cmd/server/main.go` ya es `slog` |
-  | `golang-security` | Secretos, PII en logs — la red line del [ADR-0007](https://github.com/Discordia-Grupo-16/discordia-docs/blob/dev/adr/0007-gestion-de-secretos.md) |
+  | `golang-security` | Secretos, PII en logs — la red line del [ADR-0007](https://github.com/Discordia-Grupo-16/docs/blob/develop/adr/0007-gestion-de-secretos.md) |
   | `golang-code-style`, `golang-naming`, `golang-documentation`, `golang-structs-interfaces` | Calidad de código general |
   | `golang-context` | Propagación de `context` entre `transport` → `domain`/`repository`/`bus` |
   | `golang-lint` | Legibilidad de código |
@@ -280,7 +287,7 @@ claude plugin install git-workflow@netresearch-claude-code-marketplace
 - **`git-workflow`** ([netresearch/git-workflow-skill](https://github.com/netresearch/git-workflow-skill)):
   conventional commits, estrategias de branching, PR/review. Útil para
   mantener consistencia con
-  [`discordia-docs/procesos/git-workflow.md`](https://github.com/Discordia-Grupo-16/discordia-docs/blob/dev/procesos/git-workflow.md)
+  [`discordia-docs/procesos/git-workflow.md`](https://github.com/Discordia-Grupo-16/docs/blob/develop/procesos/git-workflow.md)
   entre los distintos repos de servicio.
 
 ### Skills propias de este repo

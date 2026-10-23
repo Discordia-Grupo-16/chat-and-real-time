@@ -3,6 +3,7 @@ package realtime
 import (
 	"context"
 	"sync"
+	"time"
 )
 
 // Hub es el registro en memoria de conexiones WebSocket abiertas. Todas las
@@ -22,12 +23,16 @@ import (
 // En CP2, con permisos por canal, un miembro puede no ver todos los canales
 // del servidor: ahí el broadcast tiene que filtrar por canal o la
 // suscripción bajar a ese nivel.
+//
+// Además de broadcast y suscripciones, el hub cierra las conexiones de un
+// usuario a pedido del bus (CloseUser), con el código de cierre que le pasen.
 type Hub struct {
 	registerCh   chan *Conn
 	unregisterCh chan *Conn
 	subscribeCh  chan subscription
 	userSubCh    chan userSubscription
 	hasUserCh    chan hasUserQuery
+	closeUserCh  chan closeUserRequest
 	broadcastCh  chan broadcastMsg
 	unicastCh    chan unicastMsg
 	shutdownCh   chan chan struct{}
@@ -55,6 +60,14 @@ type hasUserQuery struct {
 	resp   chan bool
 }
 
+type closeUserRequest struct {
+	userID       string
+	openedBefore time.Time
+	code         int
+	reason       string
+	resp         chan int
+}
+
 type broadcastMsg struct {
 	serverID string
 	payload  []byte
@@ -74,6 +87,7 @@ func NewHub() *Hub {
 		subscribeCh:  make(chan subscription),
 		userSubCh:    make(chan userSubscription),
 		hasUserCh:    make(chan hasUserQuery),
+		closeUserCh:  make(chan closeUserRequest),
 		broadcastCh:  make(chan broadcastMsg),
 		unicastCh:    make(chan unicastMsg),
 		shutdownCh:   make(chan chan struct{}),
@@ -118,6 +132,19 @@ func (h *Hub) Run(ctx context.Context) {
 			}
 		case q := <-h.hasUserCh:
 			q.resp <- len(h.users[q.userID]) > 0
+		case req := <-h.closeUserCh:
+			closed := 0
+			for c := range h.users[req.userID] {
+				if c.openedAt.After(req.openedBefore) {
+					continue // abierta después del evento: sesión nueva, se queda (E13)
+				}
+				// Antes de closeConn: close(send) es lo que hace visibles
+				// estos campos a writePump.
+				c.closeCode, c.closeReason = req.code, req.reason
+				h.closeConn(c) // se saca de h.users[req.userID]: válido mientras se itera
+				closed++
+			}
+			req.resp <- closed
 		case msg := <-h.broadcastCh:
 			for c := range h.servers[msg.serverID] {
 				select {
@@ -239,6 +266,23 @@ func (h *Hub) UnsubscribeUser(userID, serverID string) {
 func (h *Hub) HasUser(userID string) bool {
 	resp := make(chan bool, 1)
 	h.hasUserCh <- hasUserQuery{userID: userID, resp: resp}
+	return <-resp
+}
+
+// CloseUser cierra las conexiones de userID en esta instancia que se abrieron
+// en openedBefore o antes, mandándoles un cierre WebSocket con code y reason.
+// Las abiertas después son una sesión más nueva que el evento que lo pidió y
+// se dejan (E13). Devuelve cuántas cerró; 0 es el caso normal en las
+// instancias que no tienen a ese usuario, no un error.
+func (h *Hub) CloseUser(userID string, openedBefore time.Time, code int, reason string) int {
+	resp := make(chan int, 1)
+	h.closeUserCh <- closeUserRequest{
+		userID:       userID,
+		openedBefore: openedBefore,
+		code:         code,
+		reason:       reason,
+		resp:         resp,
+	}
 	return <-resp
 }
 
