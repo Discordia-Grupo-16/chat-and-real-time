@@ -25,6 +25,11 @@ const (
 	textChannelID  = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f"
 	correlationID  = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"
 	apiTimeout     = 3 * time.Second
+
+	// voicePermissions son los bits que pide unirse a la voz.
+	voicePermissions = domain.PermissionViewChannel | domain.PermissionConnect
+	// allPermissions es como llega un administrador: community expande todos los bits.
+	allPermissions int64 = 1<<9 - 1
 )
 
 var (
@@ -51,7 +56,9 @@ func newIssueFixture() *issueFixture {
 				otherVoiceID:   {ID: otherVoiceID, ServerID: serverID, Name: "juegos", Type: domain.ChannelTypeVoice},
 				textChannelID:  {ID: textChannelID, ServerID: serverID, Name: "anuncios", Type: "text"},
 			},
-			members: map[string]bool{serverID + "/" + userID: true},
+			members: map[string]domain.MemberAccess{
+				serverID + "/" + userID: {Active: true, Permissions: voicePermissions},
+			},
 		},
 		sessions: newFakeSessions(),
 		signer:   &fakeSigner{},
@@ -84,6 +91,11 @@ func (f *issueFixture) logRecords(t *testing.T) []map[string]any {
 		records = append(records, record)
 	}
 	return records
+}
+
+// withMember cambia la membresía del usuario en el servidor.
+func (f *issueFixture) withMember(active bool, permissions int64) {
+	f.projection.members[serverID+"/"+userID] = domain.MemberAccess{Active: active, Permissions: permissions}
 }
 
 // withPreviousSession registra una sala anterior del usuario.
@@ -124,7 +136,7 @@ func TestService_IssueToken(t *testing.T) {
 		{
 			name: "no miembro",
 			prepare: func(f *issueFixture) {
-				f.projection.members = map[string]bool{}
+				f.projection.members = map[string]domain.MemberAccess{}
 				f.withPreviousSession(otherVoiceID)
 			},
 			channelID:   voiceChannelID,
@@ -133,6 +145,80 @@ func TestService_IssueToken(t *testing.T) {
 				assert.Empty(t, f.sessions.swapped)
 				assert.Empty(t, f.rooms.evicts)
 				assert.Empty(t, f.signer.calls)
+			},
+		},
+		{
+			name:        "miembro sin connect (CA2 de SCRUM-51, Unirse a canal de voz de servidor)",
+			prepare:     func(f *issueFixture) { f.withMember(true, domain.PermissionViewChannel) },
+			channelID:   voiceChannelID,
+			expectedErr: access.ErrForbidden,
+			verify: func(t *testing.T, f *issueFixture, _ domain.VoiceToken) {
+				assert.Empty(t, f.sessions.swapped)
+				assert.Empty(t, f.rooms.evicts)
+				assert.Empty(t, f.signer.calls)
+			},
+		},
+		{
+			name:        "miembro sin view_channel",
+			prepare:     func(f *issueFixture) { f.withMember(true, domain.PermissionConnect) },
+			channelID:   voiceChannelID,
+			expectedErr: access.ErrForbidden,
+			verify: func(t *testing.T, f *issueFixture, _ domain.VoiceToken) {
+				assert.Empty(t, f.sessions.swapped)
+				assert.Empty(t, f.rooms.evicts)
+				assert.Empty(t, f.signer.calls)
+			},
+		},
+		{
+			name:      "miembro con view_channel y connect",
+			prepare:   func(f *issueFixture) { f.withMember(true, voicePermissions) },
+			channelID: voiceChannelID,
+			verify: func(t *testing.T, _ *issueFixture, token domain.VoiceToken) {
+				assert.Equal(t, voiceChannelID, token.RoomName)
+			},
+		},
+		{
+			name:      "administrador con todos los bits",
+			prepare:   func(f *issueFixture) { f.withMember(true, allPermissions) },
+			channelID: voiceChannelID,
+			verify: func(t *testing.T, _ *issueFixture, token domain.VoiceToken) {
+				assert.Equal(t, voiceChannelID, token.RoomName)
+			},
+		},
+		{
+			name:        "miembro inactivo con todos los bits",
+			prepare:     func(f *issueFixture) { f.withMember(false, allPermissions) },
+			channelID:   voiceChannelID,
+			expectedErr: access.ErrForbidden,
+			verify: func(t *testing.T, f *issueFixture, _ domain.VoiceToken) {
+				assert.Empty(t, f.sessions.swapped)
+				assert.Empty(t, f.rooms.evicts)
+				assert.Empty(t, f.signer.calls)
+			},
+		},
+		{
+			name:        "canal inexistente con un usuario sin bits da 404 antes que 403",
+			prepare:     func(f *issueFixture) { f.withMember(true, 0) },
+			channelID:   "canal-inexistente",
+			expectedErr: domain.ErrChannelNotFound,
+		},
+		{
+			name:        "canal de texto con un miembro sin connect da 403 antes que 422",
+			prepare:     func(f *issueFixture) { f.withMember(true, domain.PermissionViewChannel) },
+			channelID:   textChannelID,
+			expectedErr: access.ErrForbidden,
+		},
+		{
+			name: "rechazado por permisos sigue en su llamada anterior (CA2 de SCRUM-51, Unirse a canal de voz de servidor)",
+			prepare: func(f *issueFixture) {
+				f.withMember(true, domain.PermissionViewChannel)
+				f.withPreviousSession(otherVoiceID)
+			},
+			channelID:   voiceChannelID,
+			expectedErr: access.ErrForbidden,
+			verify: func(t *testing.T, f *issueFixture, _ domain.VoiceToken) {
+				assert.Empty(t, f.rooms.evicts)
+				assert.Equal(t, otherVoiceID, f.sessions.byUser[userID].ChannelID)
 			},
 		},
 		{
@@ -447,4 +533,147 @@ func TestService_OnUserSuspended(t *testing.T) {
 			assert.Len(t, f.sessions.deleted, 1)
 		})
 	}
+}
+
+func TestService_OnPermissionsChanged(t *testing.T) {
+	t.Parallel()
+
+	const otherUserID = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e"
+	occurredAt := signedAt.Add(-time.Minute)
+	before := occurredAt.Add(-time.Hour)
+	member := func(id string, permissions int64) MemberPermissions {
+		return MemberPermissions{UserID: id, Permissions: permissions}
+	}
+	tests := []struct {
+		name          string
+		joinedAt      time.Time
+		noSession     bool
+		serverID      string
+		members       []MemberPermissions
+		evictErr      error
+		expectedErr   error
+		expectEvicted bool
+	}{
+		{
+			name:          "sin connect se corta (CA2 de SCRUM-51, Unirse a canal de voz de servidor)",
+			joinedAt:      before,
+			members:       []MemberPermissions{member(userID, domain.PermissionViewChannel)},
+			expectEvicted: true,
+		},
+		{
+			name:          "sin view_channel se corta",
+			joinedAt:      before,
+			members:       []MemberPermissions{member(userID, domain.PermissionConnect|domain.PermissionSendMessages)},
+			expectEvicted: true,
+		},
+		{
+			name:     "con los dos bits no se corta",
+			joinedAt: before,
+			members:  []MemberPermissions{member(userID, voicePermissions)},
+		},
+		{
+			name:     "sesión de otro servidor",
+			joinedAt: before,
+			serverID: "otro-servidor",
+			members:  []MemberPermissions{member(userID, 0)},
+		},
+		{
+			name:     "sesión posterior al evento",
+			joinedAt: occurredAt.Add(time.Second),
+			members:  []MemberPermissions{member(userID, 0)},
+		},
+		{
+			name:      "sin sesión",
+			noSession: true,
+			members:   []MemberPermissions{member(userID, 0)},
+		},
+		{
+			name:          "de varios miembros solo se corta al que perdió un bit",
+			joinedAt:      before,
+			members:       []MemberPermissions{member(otherUserID, voicePermissions), member(userID, domain.PermissionViewChannel)},
+			expectEvicted: true,
+		},
+		{
+			name:          "livekit falla y se devuelve el error para reintentar",
+			joinedAt:      before,
+			members:       []MemberPermissions{member(userID, 0)},
+			evictErr:      errLiveKitDown,
+			expectedErr:   errLiveKitDown,
+			expectEvicted: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newCutFixture(tt.joinedAt)
+			if tt.noSession {
+				delete(f.sessions.byUser, userID)
+			}
+			f.rooms.evictErr = tt.evictErr
+			eventServerID := serverID
+			if tt.serverID != "" {
+				eventServerID = tt.serverID
+			}
+
+			err := f.service(true).OnPermissionsChanged(context.Background(), PermissionsChanged{
+				ServerID:   eventServerID,
+				Members:    tt.members,
+				OccurredAt: occurredAt,
+			})
+
+			if tt.expectedErr != nil {
+				require.ErrorIs(t, err, tt.expectedErr)
+			} else {
+				require.NoError(t, err)
+			}
+			if !tt.expectEvicted {
+				assert.Empty(t, f.rooms.evicts)
+				assert.Empty(t, f.sessions.deleted)
+				return
+			}
+			require.Len(t, f.rooms.evicts, 1)
+			assert.Equal(t, Eviction{
+				RoomName:     voiceChannelID,
+				Identity:     userID,
+				Reason:       domain.VoiceDisconnectReasonPermissionsRevoked,
+				RevokeBefore: signedAt,
+			}, f.rooms.evicts[0].eviction)
+			if tt.expectedErr != nil {
+				assert.Empty(t, f.sessions.deleted, "si livekit falla, la sesión queda para el reintento")
+				return
+			}
+			assert.Len(t, f.sessions.deleted, 1)
+		})
+	}
+}
+
+func TestService_OnPermissionsChangedIsIdempotent(t *testing.T) {
+	t.Parallel()
+	f := newCutFixture(signedAt.Add(-time.Hour))
+	service := f.service(true)
+	event := PermissionsChanged{
+		ServerID:   serverID,
+		Members:    []MemberPermissions{{UserID: userID, Permissions: domain.PermissionViewChannel}},
+		OccurredAt: signedAt,
+	}
+
+	require.NoError(t, service.OnPermissionsChanged(context.Background(), event))
+	require.NoError(t, service.OnPermissionsChanged(context.Background(), event))
+
+	assert.Len(t, f.rooms.evicts, 1)
+}
+
+func TestService_OnPermissionsChangedWithoutVoice(t *testing.T) {
+	t.Parallel()
+	f := newCutFixture(signedAt.Add(-time.Hour))
+
+	err := f.service(false).OnPermissionsChanged(context.Background(), PermissionsChanged{
+		ServerID:   serverID,
+		Members:    []MemberPermissions{{UserID: userID}},
+		OccurredAt: signedAt,
+	})
+
+	require.NoError(t, err)
+	assert.Empty(t, f.rooms.evicts)
+	assert.Contains(t, f.sessions.byUser, userID)
 }

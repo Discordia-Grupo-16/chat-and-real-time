@@ -12,7 +12,7 @@ import (
 // simulan una falla de lectura.
 type fakeProjection struct {
 	channels   map[string]domain.Channel
-	members    map[string]bool // serverID + "/" + userID
+	members    map[string]domain.MemberAccess // serverID + "/" + userID
 	channelErr error
 	memberErr  error
 }
@@ -28,12 +28,11 @@ func (f *fakeProjection) Channel(_ context.Context, channelID string) (domain.Ch
 	return c, nil
 }
 
-// MemberAccess no carga permisos: unirse a la voz solo pide ser miembro activo.
 func (f *fakeProjection) MemberAccess(_ context.Context, serverID, userID string) (domain.MemberAccess, error) {
 	if f.memberErr != nil {
 		return domain.MemberAccess{}, f.memberErr
 	}
-	return domain.MemberAccess{Active: f.members[serverID+"/"+userID]}, nil
+	return f.members[serverID+"/"+userID], nil
 }
 
 // fakeSessions es un SessionStore en memoria que registra los Swap.

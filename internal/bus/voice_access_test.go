@@ -31,6 +31,7 @@ type cutterRecorder struct {
 	memberLeft      []voice.MemberLeft
 	userSuspended   []voice.UserSuspended
 	channelsDeleted []string
+	permissions     []voice.PermissionsChanged
 	err             error
 }
 
@@ -55,14 +56,17 @@ func (c *cutterRecorder) OnChannelDeleted(_ context.Context, channelID string) e
 	return c.err
 }
 
-func (c *cutterRecorder) OnPermissionsChanged(_ context.Context, _ voice.PermissionsChanged) error {
-	return nil
+func (c *cutterRecorder) OnPermissionsChanged(_ context.Context, e voice.PermissionsChanged) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.permissions = append(c.permissions, e)
+	return c.err
 }
 
 func (c *cutterRecorder) calls() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.memberLeft) + len(c.userSuspended) + len(c.channelsDeleted)
+	return len(c.memberLeft) + len(c.userSuspended) + len(c.channelsDeleted) + len(c.permissions)
 }
 
 func subscribedCutter(t *testing.T, memBus *pubsubtest.Bus) *cutterRecorder {
@@ -194,6 +198,26 @@ func TestVoiceAccess_InvalidPayloadGoesToDeadLetterWithoutRetries(t *testing.T) 
 			},
 		},
 		{
+			name: "permisos con serverId que no es uuid",
+			event: func(t *testing.T) pubsub.Envelope {
+				return communityEvent(t, bus.EventPermissionsChanged, bus.PermissionsChanged{ServerID: "srv", Members: []bus.MemberPermissions{{UserID: userID}}})
+			},
+		},
+		{
+			name: "permisos con un userId que no es uuid",
+			event: func(t *testing.T) pubsub.Envelope {
+				return communityEvent(t, bus.EventPermissionsChanged, bus.PermissionsChanged{
+					ServerID: serverID, Members: []bus.MemberPermissions{{UserID: userID}, {UserID: "juan"}},
+				})
+			},
+		},
+		{
+			name: "permisos con members que no es una lista",
+			event: func(t *testing.T) pubsub.Envelope {
+				return communityEvent(t, bus.EventPermissionsChanged, map[string]any{"serverId": serverID, "members": "todos"})
+			},
+		},
+		{
 			name: "suspensión con userId que no es string",
 			event: func(t *testing.T) pubsub.Envelope {
 				return identityEvent(t, bus.EventUserSuspended, map[string]any{"userId": 123})
@@ -223,6 +247,91 @@ func TestVoiceAccess_CutterErrorIsRetried(t *testing.T) {
 	cutter.err = errCutterDown
 
 	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventChannelDeleted, bus.ChannelDeleted{ChannelID: channelID})))
+
+	assert.Equal(t, 3, cutter.calls(), "un error del servicio es transitorio: se reintenta")
+	assert.Len(t, memBus.DeadLettered(), 1)
+}
+
+func TestVoiceAccess_PermissionsChanged(t *testing.T) {
+	t.Parallel()
+
+	const otherUserID = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e"
+	tests := []struct {
+		name     string
+		data     any
+		expected voice.PermissionsChanged
+	}{
+		{
+			name: "pasa todos los miembros con sus permisos (CA2 de SCRUM-51, Unirse a canal de voz de servidor)",
+			data: bus.PermissionsChanged{
+				ServerID: strings.ToUpper(serverID),
+				Members: []bus.MemberPermissions{
+					{UserID: strings.ToUpper(userID), Permissions: domain.PermissionViewChannel},
+					{UserID: otherUserID, Permissions: domain.PermissionViewChannel | domain.PermissionConnect},
+				},
+			},
+			expected: voice.PermissionsChanged{
+				ServerID: serverID,
+				Members: []voice.MemberPermissions{
+					{UserID: userID, Permissions: domain.PermissionViewChannel},
+					{UserID: otherUserID, Permissions: domain.PermissionViewChannel | domain.PermissionConnect},
+				},
+				OccurredAt: occurredAt,
+			},
+		},
+		{
+			name: "los overrides por canal no cambian lo que llega",
+			data: bus.PermissionsChanged{
+				ServerID: serverID,
+				Members: []bus.MemberPermissions{{
+					UserID:           userID,
+					Permissions:      domain.PermissionViewChannel,
+					ChannelOverrides: map[string]int64{channelID: domain.PermissionViewChannel | domain.PermissionConnect},
+				}},
+			},
+			expected: voice.PermissionsChanged{
+				ServerID:   serverID,
+				Members:    []voice.MemberPermissions{{UserID: userID, Permissions: domain.PermissionViewChannel}},
+				OccurredAt: occurredAt,
+			},
+		},
+		{
+			name:     "members vacío",
+			data:     bus.PermissionsChanged{ServerID: serverID, Members: []bus.MemberPermissions{}},
+			expected: voice.PermissionsChanged{ServerID: serverID, Members: []voice.MemberPermissions{}, OccurredAt: occurredAt},
+		},
+		{
+			name:     "members ausente",
+			data:     map[string]any{"serverId": serverID},
+			expected: voice.PermissionsChanged{ServerID: serverID, Members: []voice.MemberPermissions{}, OccurredAt: occurredAt},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			memBus := pubsubtest.New()
+			cutter := subscribedCutter(t, memBus)
+
+			require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventPermissionsChanged, tt.data)))
+
+			require.Len(t, cutter.permissions, 1)
+			assert.Equal(t, tt.expected, cutter.permissions[0])
+			assert.NotNil(t, cutter.permissions[0].Members)
+			assert.Empty(t, memBus.DeadLettered())
+		})
+	}
+}
+
+func TestVoiceAccess_PermissionsCutterErrorIsRetried(t *testing.T) {
+	t.Parallel()
+	memBus := pubsubtest.New()
+	memBus.MaxRetries = 2
+	cutter := subscribedCutter(t, memBus)
+	cutter.err = errCutterDown
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventPermissionsChanged, bus.PermissionsChanged{
+		ServerID: serverID, Members: []bus.MemberPermissions{{UserID: userID}},
+	})))
 
 	assert.Equal(t, 3, cutter.calls(), "un error del servicio es transitorio: se reintenta")
 	assert.Len(t, memBus.DeadLettered(), 1)
