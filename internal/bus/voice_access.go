@@ -11,10 +11,6 @@ import (
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/voice"
 )
 
-// EventUserSuspended lo publica identity al suspender una cuenta
-// (discordia-docs/arquitectura/eventos.md).
-const EventUserSuspended = "identity.user.suspended"
-
 // VoiceAccessQueue nombra la cola COMPARTIDA que corta las llamadas de voz de
 // quien pierde el acceso: sacar a alguien de una sala de LiveKit es una sola
 // llamada, así que la hace una sola instancia. Con SERVICE_NAME=chat es
@@ -30,12 +26,6 @@ type MemberLeft struct {
 	// Reason es "left", "kicked" o "banned". Puede faltar; ausente o
 	// desconocido vale "left".
 	Reason *string `json:"reason,omitempty"`
-}
-
-// UserSuspended es el data de identity.user.suspended.
-type UserSuspended struct {
-	UserID      string `json:"userId"`
-	SuspendedBy string `json:"suspendedBy"`
 }
 
 // MemberAccessCutter corta la llamada de un miembro puntual.
