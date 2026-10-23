@@ -223,7 +223,7 @@ le muestra al usuario por qué salió.
 | `kicked` | Lo expulsaron (`community.member.left` con `reason: kicked`). |
 | `banned` | Lo banearon (`community.member.left` con `reason: banned`). |
 | `suspended` | El staff suspendió su cuenta (`identity.user.suspended`). |
-| `permissions_revoked` | Perdió `VIEW_CHANNEL` o `CONNECT` en el canal (con los permisos de SCRUM-61). |
+| `permissions_revoked` | Perdió `VIEW_CHANNEL` o `CONNECT` en el servidor (`community.member.permissions-changed`). |
 | `channel_deleted` | El canal se borró. **No se escribe**: `chat` borra la sala y el cliente lo deduce porque LiveKit informa `ROOM_DELETED`. |
 
 **Respaldo.** Si el atributo no está (por ejemplo, porque la escritura falló

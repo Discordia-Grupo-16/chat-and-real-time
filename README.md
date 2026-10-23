@@ -157,6 +157,13 @@ en el canal y le devuelve un token para la sala de LiveKit del canal
 El audio no pasa por `chat`: el cliente se conecta directo a LiveKit con ese
 token. El contrato está en `discordia-docs/arquitectura/contratos/chat.yaml`.
 
+Para unirse hace falta ser miembro activo del servidor con `VIEW_CHANNEL` y
+`CONNECT` (si no, `403`). La cola compartida `chat.voice-access` corta la
+llamada de quien pierde el acceso: escucha `community.member.left`,
+`community.channel.deleted`, `community.member.permissions-changed` e
+`identity.user.suspended`, y solo corta sesiones que empezaron antes del
+`occurredAt` del evento (ver [eventos.md](https://github.com/Discordia-Grupo-16/discordia-docs/blob/develop/arquitectura/eventos.md)).
+
 | Variable | Secreta | Para qué |
 |---|---|---|
 | `LIVEKIT_URL` | No | URL de LiveKit: la recibe el cliente y `chat` la usa para la API de salas |
