@@ -71,7 +71,10 @@ func messageSentHandler(out Broadcaster, logger *slog.Logger) pubsub.Handler {
 		// frame le llega a todos los miembros conectados del servidor y
 		// cada cliente filtra por channelId.
 		out.Broadcast(msg.ServerID, frame)
-		logger.Debug("message fanned out",
+		// Info y no Debug: es el otro extremo de "message sent" (la
+		// instancia que recibió el envío), y el correlationId en los logs de
+		// las dos es lo que permite seguir un mensaje entre instancias.
+		logger.Info("message fanned out",
 			"eventId", event.EventID,
 			"correlationId", event.CorrelationID,
 			"channelId", msg.ChannelID,

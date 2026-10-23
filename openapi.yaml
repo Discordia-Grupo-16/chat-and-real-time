@@ -33,7 +33,7 @@ paths:
   /readyz:
     get:
       summary: Readiness — el proceso puede recibir tráfico real
-      description: Verifica Mongo y (cuando exista INF-06) el broker.
+      description: Verifica Mongo y el broker.
       security: []
       responses:
         "200":
@@ -48,6 +48,100 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /channels/{channelId}/messages:
+    get:
+      summary: Get message history for a channel
+      description: >
+        Returns messages for the channel in ascending order (oldest first).
+        Without query params: returns the last 50 messages (carga inicial).
+        ?before=<messageId>: messages older than that cursor (scroll-up pagination).
+        ?after=<messageId>: messages newer than that cursor (reconnect resync).
+          Returns 404 if the anchor message does not exist in this channel.
+        ?limit=N: overrides the page size (max 100, only applies to before/no-params).
+      parameters:
+        - name: channelId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Cursor for backwards pagination (scroll up). Messages older than this ID.
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Cursor for reconnection resync. Messages newer than this ID. Returns 404 if the anchor is not found in the channel.
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+          description: Tamaño de página. Solo aplica a requests con ?before o sin parámetros. Devuelve 400 si supera 100.
+      responses:
+        "200":
+          description: Messages retrieved successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, hasMore]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Message"
+                  hasMore:
+                    type: boolean
+                    description: >
+                      True when there are more messages available beyond the returned page.
+                      For ?after requests, true means the client must paginate further to
+                      catch up completely.
+        "400":
+          description: Parámetros inválidos (UUID mal formado, limit no positivo, limit > 100, before y after simultáneos).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Falta X-User-Id o no es un UUID válido.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: >
+            El usuario no es miembro activo del servidor dueño del canal, o no
+            tiene VIEW_CHANNEL en ese servidor (ADR-0011). Los dos casos son el
+            mismo 403 a propósito: distinguirlos le diría a quien no puede ver
+            si el canal existe y si está adentro del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Canal no encontrado, o el ancla ?after/?before no existe en este canal.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error interno del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /ws:
     get:
@@ -88,6 +182,72 @@ paths:
               schema:
                 $ref: "#/components/schemas/HttpError"
 
+  /channels/{channelId}/voice-tokens:
+    post:
+      summary: Emitir un token para unirse a un canal de voz
+      description: >
+        SCRUM-51. Valida contra la proyección local que el canal exista, que
+        el usuario sea miembro activo del servidor con `VIEW_CHANNEL` y
+        `CONNECT` en el servidor, y que el canal sea de voz, en ese orden
+        (404, 403, 422). Si pasa, firma un token de LiveKit de
+        vida corta que solo permite publicar el micrófono en la sala del
+        canal (ADR-0005). Sin body. Si el usuario tenía otra sala firmada,
+        `chat` lo saca de ella con el motivo `other_device`
+        (ver VoiceDisconnectReason).
+      operationId: createVoiceToken
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ChannelId'
+      responses:
+        '200':
+          description: Token emitido.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/VoiceToken'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >
+            El usuario no es miembro activo del servidor del canal, o le falta
+            `VIEW_CHANNEL` o `CONNECT` en el servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: El canal no existe o fue borrado.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: El canal existe pero no es de voz.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: La voz no está configurada en este entorno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -95,7 +255,55 @@ components:
       scheme: bearer
       bearerFormat: JWT
 
+  parameters:
+    XUserId:
+      in: header
+      name: X-User-Id
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: >
+        Id del usuario autenticado, propagado por el API Gateway a partir
+        del JWT ya validado (ver JwtClaims en identity.yaml). Usado tanto
+        para autorizar el historial de mensajes como para el handshake de
+        upgrade a WebSocket; el gateway valida el JWT antes de completar el
+        upgrade (RNF — Autorización para unirse a un canal).
+    ChannelId:
+      in: path
+      name: channelId
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Debe referenciar un Channel existente en `community`.
+
   schemas:
+    Message:
+      type: object
+      required: [messageId, channelId, serverId, authorId, content, createdAt, clientMessageId]
+      properties:
+        messageId:
+          type: string
+          format: uuid
+        channelId:
+          type: string
+          format: uuid
+        serverId:
+          type: string
+          format: uuid
+        authorId:
+          type: string
+          format: uuid
+        content:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        clientMessageId:
+          type: string
+          format: uuid
+
     HealthStatus:
       type: object
       required: [status]
@@ -263,3 +471,58 @@ components:
                 Datos adicionales según `code`. Para `MESSAGE_TOO_LONG`,
                 `{ "maxLength": 2000 }` con el límite real configurado en el
                 servidor.
+
+    VoiceToken:
+      type: object
+      description: Credencial para conectarse a la sala de LiveKit del canal de voz (ADR-0005).
+      required: [token, url, roomName, expiresAt]
+      properties:
+        token:
+          type: string
+          description: JWT de acceso firmado para LiveKit. Solo permite publicar el micrófono.
+        url:
+          type: string
+          description: URL `wss://` de LiveKit a la que se conecta el cliente.
+        roomName:
+          type: string
+          description: Nombre de la sala; es igual al `channelId`.
+        expiresAt:
+          type: string
+          format: date-time
+          description: Vencimiento del token, en UTC. Solo limita la conexión inicial; una llamada ya conectada no se corta al vencer.
+
+    VoiceDisconnectReason:
+      type: string
+      description: >
+        Motivo de una salida forzada de un canal de voz. No viaja por HTTP:
+        antes de sacar al participante, `chat` lo escribe en el atributo
+        `disconnectReason` del participante de LiveKit, y el cliente lo lee
+        de su participante local al recibir la desconexión. Si el atributo
+        no está, el cliente muestra un texto genérico según el motivo de
+        desconexión de LiveKit. `channel_deleted` no se escribe como
+        atributo: el cliente lo deduce porque LiveKit informa que la sala se
+        borró (ROOM_DELETED).
+      enum:
+        - other_device
+        - left_server
+        - kicked
+        - banned
+        - suspended
+        - permissions_revoked
+        - channel_deleted
+
+    ErrorResponse:
+      type: object
+      required: [type, title, status, detail, instance]
+      properties:
+        type:
+          type: string
+          enum: [about:blank]
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string

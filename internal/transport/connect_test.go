@@ -53,6 +53,22 @@ func TestSubscriptionsOnConnect_SubscribesToEveryActiveServer(t *testing.T) {
 	assert.Equal(t, []string{"s1", "s2"}, subs.servers)
 }
 
+// TestSubscriptionsOnConnect_NothingVisible_OpensWithoutSubscriptions fija
+// dónde vive el filtro por VIEW_CHANNEL: en `ActiveServers`, no acá. El
+// handler suscribe exactamente lo que le devuelven, y una lista vacía —alguien
+// que no puede ver ningún servidor— abre la conexión igual.
+//
+// Cerrarla sería peor: el cliente reconectaría en loop, y el permiso puede
+// volver en cualquier momento por el relevo.
+func TestSubscriptionsOnConnect_NothingVisible_OpensWithoutSubscriptions(t *testing.T) {
+	handler := transport.NewSubscriptionsOnConnect(&serversStub{servers: nil}, discardLogger())
+	subs := &subscriberRecorder{}
+
+	require.NoError(t, handler.HandleConnect(context.Background(), subs, testUserID))
+
+	assert.Empty(t, subs.servers)
+}
+
 func TestSubscriptionsOnConnect_ProjectionError_IsReturned(t *testing.T) {
 	handler := transport.NewSubscriptionsOnConnect(&serversStub{err: errors.New("mongo down")}, discardLogger())
 	subs := &subscriberRecorder{}

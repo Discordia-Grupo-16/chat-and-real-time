@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -35,6 +36,7 @@ type projectionRecorder struct {
 	channels    []domain.Channel
 	deleted     []string
 	memberships []domain.Membership
+	permissions []memberPermissions
 	occurred    []time.Time
 	failures    int
 	stale       bool
@@ -83,21 +85,65 @@ func (p *projectionRecorder) ApplyMembership(_ context.Context, m domain.Members
 	return !p.stale, nil
 }
 
+// memberPermissions es un ApplyMemberPermissions registrado.
+type memberPermissions struct {
+	serverID    string
+	userID      string
+	permissions int64
+}
+
+func (p *projectionRecorder) ApplyMemberPermissions(
+	_ context.Context, serverID, userID string, permissions int64, at time.Time,
+) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fail() {
+		return false, errMongoDown
+	}
+	p.permissions = append(p.permissions, memberPermissions{serverID, userID, permissions})
+	p.occurred = append(p.occurred, at)
+	return !p.stale, nil
+}
+
 func (p *projectionRecorder) IsActiveMember(_ context.Context, serverID, userID string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.isActive(serverID, userID), nil
+}
+
+// CanViewServer replica la regla de la proyección real: miembro activo y con
+// VIEW_CHANNEL.
+func (p *projectionRecorder) CanViewServer(_ context.Context, serverID, userID string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.isActive(serverID, userID) {
+		return false, nil
+	}
+	return domain.HasPermission(p.lastPermissions(serverID, userID), domain.PermissionViewChannel), nil
+}
+
+func (p *projectionRecorder) isActive(serverID, userID string) bool {
 	for i := len(p.memberships) - 1; i >= 0; i-- {
 		if m := p.memberships[i]; m.ServerID == serverID && m.UserID == userID {
-			return m.Status == domain.MembershipActive, nil
+			return m.Status == domain.MembershipActive
 		}
 	}
-	return false, nil
+	return false
+}
+
+func (p *projectionRecorder) lastPermissions(serverID, userID string) int64 {
+	for i := len(p.permissions) - 1; i >= 0; i-- {
+		if e := p.permissions[i]; e.serverID == serverID && e.userID == userID {
+			return e.permissions
+		}
+	}
+	return 0
 }
 
 func (p *projectionRecorder) calls() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return len(p.channels) + len(p.deleted) + len(p.memberships)
+	return len(p.channels) + len(p.deleted) + len(p.memberships) + len(p.permissions)
 }
 
 func communityEvent(t *testing.T, eventType string, data any) pubsub.Envelope {
@@ -176,6 +222,10 @@ func TestCommunityProjection_InvalidPayload_GoesToDeadLetterWithoutRetries(t *te
 		"userId faltante":           communityEvent(t, bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID}),
 		"deleted sin channelId":     communityEvent(t, bus.EventChannelDeleted, bus.ChannelDeleted{}),
 		"serverId que no es string": communityEvent(t, bus.EventMemberLeft, map[string]any{"serverId": 123, "userId": userID}),
+		"permisos con un userId que no es uuid": communityEvent(t, bus.EventPermissionsChanged, bus.PermissionsChanged{
+			ServerID: serverID,
+			Members:  []bus.MemberPermissions{{UserID: "no-soy-un-uuid", Permissions: 1}},
+		}),
 	}
 	for name, event := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -234,4 +284,57 @@ func TestSubscribeCommunityProjection_SubscribeFailureIsReturned(t *testing.T) {
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errBrokerDown)
+}
+
+// --- community.member.permissions-changed (ADR-0011, SCRUM-61 paso 6) ---
+
+func TestCommunityProjection_PermissionsChanged_AppliesEveryMember(t *testing.T) {
+	// Un evento por servidor con todos los miembros afectados, no uno por
+	// miembro: editar un rol que tienen cincuenta personas publica uno solo.
+	memBus := pubsubtest.New()
+	proj := subscribedProjection(t, memBus)
+	other := uuid.NewString()
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventPermissionsChanged, bus.PermissionsChanged{
+		ServerID: serverID,
+		Members: []bus.MemberPermissions{
+			{UserID: userID, Permissions: domain.PermissionViewChannel | domain.PermissionSendMessages},
+			{UserID: other, Permissions: domain.PermissionViewChannel},
+		},
+	})))
+
+	require.Len(t, proj.permissions, 2)
+	assert.Equal(t, memberPermissions{serverID, userID, domain.PermissionViewChannel | domain.PermissionSendMessages}, proj.permissions[0])
+	assert.Equal(t, memberPermissions{serverID, other, domain.PermissionViewChannel}, proj.permissions[1])
+}
+
+func TestCommunityProjection_PermissionsChanged_RelaysOnePerMember(t *testing.T) {
+	// El relevo es por (servidor, usuario), así que un evento con dos
+	// miembros publica dos: cada uno puede estar conectado a otra instancia.
+	memBus := pubsubtest.New()
+	subscribedProjection(t, memBus)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventPermissionsChanged, bus.PermissionsChanged{
+		ServerID: serverID,
+		Members: []bus.MemberPermissions{
+			{UserID: userID, Permissions: domain.PermissionViewChannel},
+			{UserID: uuid.NewString(), Permissions: 0},
+		},
+	})))
+
+	assert.Len(t, memBus.PublishedOf(bus.EventMembershipChanged), 2)
+}
+
+func TestCommunityProjection_PermissionsChanged_WithoutMembers_IsAccepted(t *testing.T) {
+	// community no debería publicarlo vacío, pero si lo hace no es un payload
+	// inválido: no hay nada que aplicar y no tiene que ir a la DLQ.
+	memBus := pubsubtest.New()
+	proj := subscribedProjection(t, memBus)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventPermissionsChanged, bus.PermissionsChanged{
+		ServerID: serverID,
+	})))
+
+	assert.Empty(t, proj.permissions)
+	assert.Empty(t, memBus.PublishedOf(bus.EventMembershipChanged))
 }

@@ -1,0 +1,266 @@
+package voice
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/access"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+)
+
+// Service emite tokens de voz y corta llamadas por pérdida de acceso.
+type Service struct {
+	auth       access.Projection
+	sessions   SessionStore
+	signer     TokenSigner
+	rooms      RoomAdmin
+	apiTimeout time.Duration
+	now        func() time.Time
+	logger     *slog.Logger
+}
+
+// Option configura un Service.
+type Option func(*Service)
+
+// WithLiveKit habilita la voz. Sin esta opción, IssueToken devuelve
+// domain.ErrVoiceUnavailable. apiTimeout limita cada llamada a la API de
+// salas.
+func WithLiveKit(signer TokenSigner, rooms RoomAdmin, apiTimeout time.Duration) Option {
+	return func(s *Service) {
+		s.signer = signer
+		s.rooms = rooms
+		s.apiTimeout = apiTimeout
+	}
+}
+
+// WithClock reemplaza el reloj, para los tests. Default: time.Now.
+func WithClock(now func() time.Time) Option {
+	return func(s *Service) {
+		s.now = now
+	}
+}
+
+// WithLogger reemplaza el logger. Default: slog.Default().
+func WithLogger(logger *slog.Logger) Option {
+	return func(s *Service) {
+		s.logger = logger
+	}
+}
+
+// New arma el servicio con la proyección de autorización y el registro de
+// sesiones. La voz queda deshabilitada salvo que se pase WithLiveKit.
+func New(auth access.Projection, sessions SessionStore, opts ...Option) *Service {
+	s := &Service{
+		auth:     auth,
+		sessions: sessions,
+		now:      time.Now,
+		logger:   slog.Default(),
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
+}
+
+// MemberLeft es un community.member.left ya parseado.
+type MemberLeft struct {
+	ServerID   string
+	UserID     string
+	Reason     domain.VoiceDisconnectReason
+	OccurredAt time.Time // el del envelope
+}
+
+// UserSuspended es un identity.user.suspended ya parseado.
+type UserSuspended struct {
+	UserID     string
+	OccurredAt time.Time // el del envelope
+}
+
+// PermissionsChanged es un community.member.permissions-changed ya parseado.
+type PermissionsChanged struct {
+	ServerID   string
+	Members    []MemberPermissions // nunca nil
+	OccurredAt time.Time           // el del envelope
+}
+
+// MemberPermissions es una entrada de PermissionsChanged, sin tags JSON.
+type MemberPermissions struct {
+	UserID      string
+	Permissions int64 // bitmask de servidor ya resuelto por community (ADR-0011)
+}
+
+// joinPermissions son los permisos de servidor que pide estar en un canal de
+// voz.
+const joinPermissions = domain.PermissionViewChannel | domain.PermissionConnect
+
+// revocationLeeway es cuánto antes de la firma nueva corta la revocación de
+// los tokens de la sala anterior, para que el token recién firmado no quede
+// alcanzado aunque los relojes de chat y LiveKit difieran un poco.
+const revocationLeeway = time.Second
+
+// IssueToken autoriza a userID en channelID y le firma un token para la sala
+// del canal (CA1 y CA2 de SCRUM-51, Unirse a canal de voz de servidor). Si
+// tenía otra sala, lo saca de ella (CA3 de SCRUM-51); si eso falla, lo
+// registra con correlationID y entrega el token igual, para no bloquear la
+// unión.
+//
+// Devuelve domain.ErrVoiceUnavailable, domain.ErrChannelNotFound,
+// access.ErrForbidden, domain.ErrNotVoiceChannel o un error de
+// infraestructura.
+func (s *Service) IssueToken(ctx context.Context, userID, channelID, correlationID string) (domain.VoiceToken, error) {
+	if !s.isVoiceEnabled() {
+		return domain.VoiceToken{}, domain.ErrVoiceUnavailable
+	}
+
+	channel, err := access.AuthorizeChannel(ctx, s.auth, channelID, userID, joinPermissions)
+	if err != nil {
+		return domain.VoiceToken{}, err
+	}
+	if channel.Type != domain.ChannelTypeVoice {
+		return domain.VoiceToken{}, domain.ErrNotVoiceChannel
+	}
+
+	now := s.now().UTC()
+	previous, err := s.sessions.Swap(ctx, domain.VoiceSession{
+		UserID:    userID,
+		ChannelID: channel.ID,
+		ServerID:  channel.ServerID,
+		JoinedAt:  now,
+	})
+	if err != nil {
+		return domain.VoiceToken{}, fmt.Errorf("swap voice session: %w", err)
+	}
+	if previous != nil && previous.ChannelID != channel.ID {
+		s.evictFromPreviousRoom(ctx, *previous, now, correlationID)
+	}
+
+	token, err := s.signer.Sign(userID, channel.ID)
+	if err != nil {
+		return domain.VoiceToken{}, fmt.Errorf("sign voice token: %w", err)
+	}
+	return token, nil
+}
+
+// evictFromPreviousRoom saca al usuario de la sala anterior. Un fallo se
+// registra y no se devuelve: la unión nueva sigue igual.
+func (s *Service) evictFromPreviousRoom(ctx context.Context, previous domain.VoiceSession, now time.Time, correlationID string) {
+	ctx, cancel := context.WithTimeout(ctx, s.apiTimeout)
+	defer cancel()
+
+	err := s.rooms.Evict(ctx, Eviction{
+		RoomName:     previous.ChannelID,
+		Identity:     previous.UserID,
+		Reason:       domain.VoiceDisconnectReasonOtherDevice,
+		RevokeBefore: now.Add(-revocationLeeway),
+	})
+	if err != nil {
+		s.logger.WarnContext(ctx, "evict from previous voice room failed",
+			"correlationId", correlationID,
+			"userId", previous.UserID,
+			"channelId", previous.ChannelID,
+			"error", err,
+		)
+	}
+}
+
+// isVoiceEnabled dice si se configuró LiveKit con WithLiveKit.
+func (s *Service) isVoiceEnabled() bool {
+	return s.signer != nil && s.rooms != nil
+}
+
+// OnMemberLeft corta la llamada de quien dejó el servidor, si su sesión de
+// voz es de ese servidor y empezó antes del evento. Un error de LiveKit se
+// devuelve, para que el evento se reintente.
+func (s *Service) OnMemberLeft(ctx context.Context, e MemberLeft) error {
+	return s.cutSession(ctx, e.UserID, e.OccurredAt, e.Reason, func(session domain.VoiceSession) bool {
+		return session.ServerID == e.ServerID
+	})
+}
+
+// OnChannelDeleted corta a todos los participantes del canal borrado y borra
+// sus sesiones. Un error de LiveKit se devuelve, para que el evento se
+// reintente.
+func (s *Service) OnChannelDeleted(ctx context.Context, channelID string) error {
+	if !s.isVoiceEnabled() {
+		return nil
+	}
+
+	roomCtx, cancel := context.WithTimeout(ctx, s.apiTimeout)
+	defer cancel()
+	if err := s.rooms.DeleteRoom(roomCtx, channelID); err != nil {
+		return fmt.Errorf("delete voice room: %w", err)
+	}
+	if err := s.sessions.DeleteByChannel(ctx, channelID); err != nil {
+		return fmt.Errorf("delete voice sessions of channel: %w", err)
+	}
+	return nil
+}
+
+// OnUserSuspended corta la llamada de la cuenta suspendida, si empezó antes
+// del evento. Un error de LiveKit se devuelve, para que el evento se
+// reintente.
+func (s *Service) OnUserSuspended(ctx context.Context, e UserSuspended) error {
+	return s.cutSession(ctx, e.UserID, e.OccurredAt, domain.VoiceDisconnectReasonSuspended, nil)
+}
+
+// OnPermissionsChanged corta, con permissions_revoked, la llamada de cada
+// miembro de e al que le falta VIEW_CHANNEL o CONNECT en el servidor, si su
+// sesión de voz es de e.ServerID y empezó antes del evento. Un error de
+// LiveKit se devuelve, para que el evento se reintente entero.
+func (s *Service) OnPermissionsChanged(ctx context.Context, e PermissionsChanged) error {
+	sameServer := func(session domain.VoiceSession) bool {
+		return session.ServerID == e.ServerID
+	}
+	for _, member := range e.Members {
+		if domain.HasPermission(member.Permissions, joinPermissions) {
+			continue
+		}
+		err := s.cutSession(ctx, member.UserID, e.OccurredAt, domain.VoiceDisconnectReasonPermissionsRevoked, sameServer)
+		if err != nil {
+			return fmt.Errorf("cut voice session of %s: %w", member.UserID, err)
+		}
+	}
+	return nil
+}
+
+// cutSession saca a userID de su sala con reason y borra su sesión. Solo
+// corta una sesión que empezó antes de occurredAt y que cumple matches (nil
+// acepta cualquiera): así un evento atrasado no corta una unión nueva, y un
+// evento repetido no encuentra nada que cortar.
+func (s *Service) cutSession(
+	ctx context.Context,
+	userID string,
+	occurredAt time.Time,
+	reason domain.VoiceDisconnectReason,
+	matches func(domain.VoiceSession) bool,
+) error {
+	if !s.isVoiceEnabled() {
+		return nil
+	}
+
+	session, err := s.sessions.Get(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("get voice session: %w", err)
+	}
+	if session == nil || !session.JoinedAt.Before(occurredAt) || (matches != nil && !matches(*session)) {
+		return nil
+	}
+
+	roomCtx, cancel := context.WithTimeout(ctx, s.apiTimeout)
+	defer cancel()
+	err = s.rooms.Evict(roomCtx, Eviction{
+		RoomName:     session.ChannelID,
+		Identity:     userID,
+		Reason:       reason,
+		RevokeBefore: s.now().UTC(),
+	})
+	if err != nil {
+		return fmt.Errorf("evict from voice room: %w", err)
+	}
+	if err := s.sessions.DeleteIfUnchanged(ctx, *session); err != nil {
+		return fmt.Errorf("delete voice session: %w", err)
+	}
+	return nil
+}

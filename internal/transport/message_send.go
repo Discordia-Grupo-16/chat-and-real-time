@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/access"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
@@ -14,12 +15,7 @@ import (
 // Authorization es lo que MessageSendHandler necesita de la proyección
 // local de autorización (SCRUM-137). *repository.ProjectionStore la
 // implementa.
-type Authorization interface {
-	// Channel devuelve domain.ErrChannelNotFound si el canal no existe o
-	// está borrado.
-	Channel(ctx context.Context, channelID string) (domain.Channel, error)
-	IsActiveMember(ctx context.Context, serverID, userID string) (bool, error)
-}
+type Authorization = access.Projection
 
 // MessageStore es lo que MessageSendHandler necesita de la persistencia.
 // *repository.MessageStore lo implementa.
@@ -111,29 +107,26 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 	log.Info("message sent", "messageId", stored.ID)
 }
 
-// authorize aplica CA3 contra la proyección local. Regla del CP1: ser
-// miembro activo del servidor dueño del canal habilita a escribir en todos
-// sus canales; roles y permisos por canal son CP2. Devuelve el código de
-// ErrorFrame a contestar, o vacío si el usuario puede escribir.
+// authorize aplica CA3 con access.AuthorizeChannel: ser miembro activo del
+// servidor dueño del canal y tener SEND_MESSAGES ahí (ADR-0011). Devuelve el
+// código de ErrorFrame a contestar, o vacío si el usuario puede escribir.
+//
+// El permiso se chequea acá y no solo en la interfaz: esconder la caja de
+// mensaje evita el error, no la acción. Sin este chequeo una trama armada a
+// mano escribe igual.
 func (h *MessageSendHandler) authorize(ctx context.Context, log *slog.Logger, channelID, userID string) (domain.Channel, string) {
-	channel, err := h.auth.Channel(ctx, channelID)
-	if errors.Is(err, domain.ErrChannelNotFound) {
+	channel, err := access.AuthorizeChannel(ctx, h.auth, channelID, userID, domain.PermissionSendMessages)
+	switch {
+	case err == nil:
+		return channel, ""
+	case errors.Is(err, domain.ErrChannelNotFound):
 		return domain.Channel{}, realtime.ErrorCodeChannelNotFound
-	}
-	if err != nil {
-		log.Error("read channel projection failed", "error", err)
-		return domain.Channel{}, realtime.ErrorCodeInternal
-	}
-
-	member, err := h.auth.IsActiveMember(ctx, channel.ServerID, userID)
-	if err != nil {
-		log.Error("read membership projection failed", "serverId", channel.ServerID, "error", err)
-		return domain.Channel{}, realtime.ErrorCodeInternal
-	}
-	if !member {
+	case errors.Is(err, access.ErrForbidden):
 		return domain.Channel{}, realtime.ErrorCodeForbidden
+	default:
+		log.Error("authorize channel failed", "error", err)
+		return domain.Channel{}, realtime.ErrorCodeInternal
 	}
-	return channel, ""
 }
 
 func messageSentEvent(m domain.Message) bus.MessageSent {

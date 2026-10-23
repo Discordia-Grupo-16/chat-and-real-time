@@ -58,6 +58,17 @@ type Conn struct {
 	servers map[string]struct{}
 	closed  bool
 
+	// closeCode y closeReason también los muta solo Hub.Run (CloseUser).
+	// 0 significa 1001 going away. Se setean antes de close(send), que
+	// happens-before que writePump observe el channel cerrado, así que
+	// writePump los lee sin lock.
+	closeCode   int
+	closeReason string
+
+	// openedAt es el reloj de esta instancia; se compara contra el occurredAt
+	// del evento (E13).
+	openedAt time.Time
+
 	// userID es la identidad ya validada por el gateway (X-User-Id). Se le
 	// pasa tal cual al handler de un MessageSendFrame válido.
 	userID string
@@ -114,6 +125,7 @@ func NewConn(hub *Hub, ws *websocket.Conn, opts ...ConnOption) *Conn {
 		servers:          make(map[string]struct{}),
 		maxMessageLength: defaultMaxMessageLength,
 		handler:          noopMessageSendHandler{},
+		openedAt:         time.Now(),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -268,7 +280,8 @@ func (c *Conn) sendError(code, correlationID string, details *ErrorDetails) {
 
 // writePump drena c.send y escribe cada frame al socket, y manda un ping
 // cada pingPeriod. Cuando el hub cierra c.send (unregister o shutdown),
-// manda el cierre WebSocket ordenado (1001, going away) y termina.
+// manda el cierre WebSocket ordenado y termina: 1001 (going away) salvo que
+// el hub haya fijado closeCode (CloseUser).
 func (c *Conn) writePump() {
 	ticker := time.NewTicker(pingPeriod)
 	defer func() {
@@ -281,9 +294,13 @@ func (c *Conn) writePump() {
 		case payload, ok := <-c.send:
 			_ = c.ws.SetWriteDeadline(time.Now().Add(writeWait))
 			if !ok {
+				code, reason := websocket.CloseGoingAway, ""
+				if c.closeCode != 0 {
+					code, reason = c.closeCode, c.closeReason
+				}
 				_ = c.ws.WriteMessage(
 					websocket.CloseMessage,
-					websocket.FormatCloseMessage(websocket.CloseGoingAway, ""),
+					websocket.FormatCloseMessage(code, reason),
 				)
 				return
 			}

@@ -8,7 +8,7 @@ test:
 # sin ellos se saltan solos. internal/integration levanta sus propios contenedores con
 # testcontainers (necesita Docker corriendo, no un broker ya levantado).
 test-integration:
-	go test ./... -run Integration -count=1 -v
+	go test -tags integration ./... -run Integration -count=1 -v
 
 # Cobertura con reporte por función; el umbral del 70% (DoD) se valida en CI (INF-07).
 # Sin -race: en algunos entornos Windows con mingw/gcc desalineado el race detector
@@ -24,11 +24,11 @@ test-cover:
 # vez de en el host, así funciona igual en cualquier SO de quien lo ejecute y
 # en CI.
 test-race:
-	docker run --rm -v "$(CURDIR)":/src -w /src golang:1.25-alpine sh -c \
+	docker run --rm -v "$(CURDIR)":/src -w /src golang:1.26-alpine sh -c \
 		"apk add --no-cache gcc musl-dev >/dev/null && CGO_ENABLED=1 go test -race ./..."
 
 lint:
-	docker run --rm -v "$(CURDIR)":/src -w /src golangci/golangci-lint:v2.7.0 golangci-lint run
+	docker run --rm -v "$(CURDIR)":/src -w /src golangci/golangci-lint:$(GOLANGCI_LINT_VERSION) golangci-lint run
 
 docker-build:
 	docker build -t discordia-chat:local .
@@ -43,8 +43,9 @@ compose-down:
 
 # Security tooling is pinned: an analyser that updates itself turns an unrelated
 # push red, and CI must run exactly what a developer can run locally.
-GOSEC_VERSION       := v2.29.0
-GOVULNCHECK_VERSION := v1.3.0
+GOLANGCI_LINT_VERSION := v2.9.0
+GOSEC_VERSION         := v2.29.0
+GOVULNCHECK_VERSION   := v1.3.0
 
 # The assignment requires at least 70% coverage on backend services.
 # CI overrides it with `make cover COVER_MIN=<n>`.

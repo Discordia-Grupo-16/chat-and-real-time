@@ -23,10 +23,11 @@ import (
 // no cambian quién puede escribir en él (regla del CP1), así que la cola no
 // se bindea a ese evento.
 const (
-	EventChannelCreated = "community.channel.created"
-	EventChannelDeleted = "community.channel.deleted"
-	EventMemberJoined   = "community.member.joined"
-	EventMemberLeft     = "community.member.left"
+	EventChannelCreated     = "community.channel.created"
+	EventChannelDeleted     = "community.channel.deleted"
+	EventMemberJoined       = "community.member.joined"
+	EventMemberLeft         = "community.member.left"
+	EventPermissionsChanged = "community.member.permissions-changed"
 )
 
 // CommunityProjectionQueue nombra la cola COMPARTIDA de la proyección: las
@@ -62,6 +63,29 @@ type MemberChanged struct {
 	UserID   string `json:"userId"`
 }
 
+// PermissionsChanged es el `data` de
+// community.member.permissions-changed (ADR-0011). Llega un evento por
+// servidor con todos los miembros afectados, no uno por miembro.
+type PermissionsChanged struct {
+	ServerID string              `json:"serverId"`
+	Members  []MemberPermissions `json:"members"`
+}
+
+// MemberPermissions es una entrada de PermissionsChanged, con el permiso de
+// servidor ya resuelto por community: el OR de los roles del miembro, con el
+// owner y ADMINISTRATOR expandidos. chat no rehace ese cálculo ni conoce los
+// roles (ADR-0011).
+type MemberPermissions struct {
+	UserID      string `json:"userId"`
+	Permissions int64  `json:"permissions"`
+	// ChannelOverrides llevaría el permiso efectivo en los canales donde
+	// difiere del de servidor (ADR-0012). Todavía no se usa: SCRUM-66 quedó
+	// para el CP3 y community no lo manda. Se declara para que el payload
+	// completo esté documentado donde se parsea, y porque es compatible
+	// hacia atrás: permisos(canal) = ChannelOverrides[canal] ?? Permissions.
+	ChannelOverrides map[string]int64 `json:"channelOverrides,omitempty"`
+}
+
 // AuthorizationProjection es donde se aplican los eventos de community.
 // *repository.ProjectionStore la implementa. applied=false quiere decir que
 // el evento era más viejo o igual que el último aplicado a esa entidad
@@ -70,6 +94,7 @@ type AuthorizationProjection interface {
 	ApplyChannelCreated(ctx context.Context, ch domain.Channel, occurredAt time.Time) (applied bool, err error)
 	ApplyChannelDeleted(ctx context.Context, channelID string, occurredAt time.Time) (applied bool, err error)
 	ApplyMembership(ctx context.Context, m domain.Membership, occurredAt time.Time) (applied bool, err error)
+	ApplyMemberPermissions(ctx context.Context, serverID, userID string, permissions int64, occurredAt time.Time) (applied bool, err error)
 }
 
 // SubscribeCommunityProjection registra el consumer de la proyección de
@@ -81,8 +106,12 @@ type AuthorizationProjection interface {
 // payload inválido va directo a la DLQ.
 func SubscribeCommunityProjection(ctx context.Context, bus pubsub.Bus, queue string, proj AuthorizationProjection, logger *slog.Logger) error {
 	spec := pubsub.Subscription{
-		Queue:       pubsub.SharedQueue(queue),
-		BindingKeys: []string{EventChannelCreated, EventChannelDeleted, EventMemberJoined, EventMemberLeft},
+		Queue: pubsub.SharedQueue(queue),
+		BindingKeys: []string{
+			EventChannelCreated, EventChannelDeleted,
+			EventMemberJoined, EventMemberLeft,
+			EventPermissionsChanged,
+		},
 	}
 	if err := bus.Subscribe(ctx, spec, communityProjectionHandler(bus, proj, logger)); err != nil {
 		return fmt.Errorf("subscribe to community events: %w", err)
@@ -175,6 +204,42 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 			return applied, err
 		}
 		return applied, nil
+
+	case EventPermissionsChanged:
+		var data PermissionsChanged
+		if err := event.UnmarshalData(&data); err != nil {
+			return false, pubsub.Permanent(err)
+		}
+		serverID, err := canonicalID(event, "serverId", data.ServerID)
+		if err != nil {
+			return false, err
+		}
+
+		// Un evento trae varios miembros y cada uno es independiente:
+		// applied es true si al menos uno se aplicó. Si uno falla se
+		// devuelve el error y pubsub reintenta el evento entero, que es
+		// seguro porque aplicar de nuevo lo ya aplicado no cambia nada.
+		anyApplied := false
+		for _, member := range data.Members {
+			userID, err := canonicalID(event, "members[].userId", member.UserID)
+			if err != nil {
+				return anyApplied, err
+			}
+			applied, err := proj.ApplyMemberPermissions(ctx, serverID, userID, member.Permissions, event.OccurredAt)
+			if err != nil {
+				return anyApplied, err
+			}
+			anyApplied = anyApplied || applied
+
+			// El mismo relevo que los cambios de membresía: perder
+			// VIEW_CHANNEL tiene que desuscribir la conexión ya abierta, y
+			// recuperarlo volver a suscribirla. Quien lo recibe relee la
+			// proyección, así que no importa qué cambió.
+			if err := publishMembershipChanged(ctx, bus, event, serverID, userID); err != nil {
+				return anyApplied, err
+			}
+		}
+		return anyApplied, nil
 
 	default:
 		// No debería llegar nada más: la cola solo está bindeada a los

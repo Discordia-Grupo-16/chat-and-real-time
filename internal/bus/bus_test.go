@@ -136,6 +136,18 @@ func TestConsumer_ForwardsMessageCreatedFrameToChannel(t *testing.T) {
 	assert.Empty(t, memBus.DeadLettered())
 }
 
+func TestConsumer_LogsCorrelationIDOfTheFannedOutMessage(t *testing.T) {
+	var logs strings.Builder
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	memBus := pubsubtest.New()
+	require.NoError(t, bus.SubscribeMessageSent(context.Background(), memBus, &recorder{}, logger))
+
+	require.NoError(t, bus.NewPublisher(memBus).PublishMessageSent(context.Background(), sampleMessage(), testCorrelationID))
+
+	assert.Contains(t, logs.String(), `"correlationId":"`+testCorrelationID+`"`,
+		"sin esto, el correlationId no se puede seguir hasta la segunda instancia con LOG_LEVEL=info")
+}
+
 func TestConsumer_IgnoresOtherEvents(t *testing.T) {
 	memBus := pubsubtest.New()
 	out := &recorder{}
