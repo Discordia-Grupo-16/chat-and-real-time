@@ -37,6 +37,16 @@ func integrationClient(t *testing.T, cfg pubsub.Config) *pubsub.Client {
 	return client
 }
 
+func TestIntegration_ClientReady_ReportsBrokerConnection(t *testing.T) {
+	client, err := pubsub.Connect(context.Background(), integrationConfig(t), pubsub.WithLogger(discardLogger))
+	require.NoError(t, err)
+
+	assert.NoError(t, client.Ready(context.Background()), "con el broker arriba el /readyz da 200")
+
+	require.NoError(t, client.Close())
+	assert.ErrorIs(t, client.Ready(context.Background()), pubsub.ErrClosed, "sin conexión el /readyz da 503")
+}
+
 func integrationConfig(t *testing.T) pubsub.Config {
 	t.Helper()
 
