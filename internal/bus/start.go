@@ -70,7 +70,7 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 			_ = client.Close()
 			return nil, err
 		}
-  }
+	}
 	if err := SubscribeUserSuspended(ctx, client, hub, logger); err != nil {
 		_ = client.Close()
 		return nil, err
