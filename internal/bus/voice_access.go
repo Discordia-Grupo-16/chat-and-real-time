@@ -49,11 +49,18 @@ type ChannelAccessCutter interface {
 	OnChannelDeleted(ctx context.Context, channelID string) error
 }
 
+// PermissionsAccessCutter corta a los miembros que perdieron los permisos de
+// voz.
+type PermissionsAccessCutter interface {
+	OnPermissionsChanged(ctx context.Context, e voice.PermissionsChanged) error
+}
+
 // VoiceAccessCutter es lo que necesita el consumidor de chat.voice-access.
 // *voice.Service lo implementa.
 type VoiceAccessCutter interface {
 	MemberAccessCutter
 	ChannelAccessCutter
+	PermissionsAccessCutter
 }
 
 // SubscribeVoiceAccess registra el consumidor de cortes de voz sobre la cola

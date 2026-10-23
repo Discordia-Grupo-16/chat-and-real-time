@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -77,6 +78,22 @@ type UserSuspended struct {
 	UserID     string
 	OccurredAt time.Time // el del envelope
 }
+
+// PermissionsChanged es un community.member.permissions-changed ya parseado.
+type PermissionsChanged struct {
+	ServerID   string
+	Members    []MemberPermissions // nunca nil
+	OccurredAt time.Time           // el del envelope
+}
+
+// MemberPermissions es una entrada de PermissionsChanged, sin tags JSON.
+type MemberPermissions struct {
+	UserID      string
+	Permissions int64 // bitmask de servidor ya resuelto por community (ADR-0011)
+}
+
+// errNotImplemented es el cuerpo provisorio de OnPermissionsChanged.
+var errNotImplemented = errors.New("voice: not implemented")
 
 // revocationLeeway es cuánto antes de la firma nueva corta la revocación de
 // los tokens de la sala anterior, para que el token recién firmado no quede
@@ -188,6 +205,14 @@ func (s *Service) OnChannelDeleted(ctx context.Context, channelID string) error 
 // reintente.
 func (s *Service) OnUserSuspended(ctx context.Context, e UserSuspended) error {
 	return s.cutSession(ctx, e.UserID, e.OccurredAt, domain.VoiceDisconnectReasonSuspended, nil)
+}
+
+// OnPermissionsChanged corta, con permissions_revoked, la llamada de cada
+// miembro de e al que le falta VIEW_CHANNEL o CONNECT en el servidor, si su
+// sesión de voz es de e.ServerID y empezó antes del evento. Un error de
+// LiveKit se devuelve, para que el evento se reintente entero.
+func (s *Service) OnPermissionsChanged(_ context.Context, _ PermissionsChanged) error {
+	return errNotImplemented
 }
 
 // cutSession saca a userID de su sala con reason y borra su sesión. Solo

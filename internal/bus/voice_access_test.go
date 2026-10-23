@@ -55,6 +55,10 @@ func (c *cutterRecorder) OnChannelDeleted(_ context.Context, channelID string) e
 	return c.err
 }
 
+func (c *cutterRecorder) OnPermissionsChanged(_ context.Context, _ voice.PermissionsChanged) error {
+	return nil
+}
+
 func (c *cutterRecorder) calls() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
