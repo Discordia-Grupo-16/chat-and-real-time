@@ -13,6 +13,7 @@ import (
 type Hub interface {
 	Broadcaster
 	ConnectedUsers
+	UserCloser
 }
 
 // Projection es lo que Start necesita de la proyección de autorización.
@@ -32,6 +33,8 @@ type Projection interface {
 //   - chat.voice-access, cola compartida: corta las llamadas de voz de quien
 //     pierde el acceso. Solo si voiceCutter no es nil; sin la voz
 //     configurada no se registra, así la cola no se declara ni junta eventos.
+//   - identity.user.suspended, cola por instancia: cierra con 4403 las
+//     conexiones de hub del usuario suspendido.
 //
 // Falla si el broker no está disponible: un servicio de tiempo real que
 // arranca sin bus no entrega nada, y conviene enterarse al arrancar y no con
@@ -67,6 +70,10 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 			_ = client.Close()
 			return nil, err
 		}
+  }
+	if err := SubscribeUserSuspended(ctx, client, hub, logger); err != nil {
+		_ = client.Close()
+		return nil, err
 	}
 
 	logger.Info("bus ready", "exchange", cfg.Exchange)
