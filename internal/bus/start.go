@@ -13,6 +13,7 @@ import (
 type Hub interface {
 	Broadcaster
 	ConnectedUsers
+	UserCloser
 }
 
 // Projection es lo que Start necesita de la proyección de autorización.
@@ -23,12 +24,14 @@ type Projection interface {
 }
 
 // Start conecta al broker con la configuración del entorno (SERVICE_NAME,
-// RABBITMQ_URL, ver README) y deja corriendo los tres consumers de chat:
+// RABBITMQ_URL, ver README) y deja corriendo los cuatro consumers de chat:
 //   - chat.message.sent, cola por instancia: fan-out a las conexiones de hub.
 //   - Los eventos de community, cola compartida: alimentan proj y relevan
 //     cada cambio de membresía como chat.membership.changed.
 //   - chat.membership.changed, cola por instancia: actualiza las
 //     suscripciones de hub.
+//   - identity.user.suspended, cola por instancia: cierra con 4403 las
+//     conexiones de hub del usuario suspendido.
 //
 // Falla si el broker no está disponible: un servicio de tiempo real que
 // arranca sin bus no entrega nada, y conviene enterarse al arrancar y no con
@@ -56,6 +59,10 @@ func Start(ctx context.Context, hub Hub, proj Projection, logger *slog.Logger) (
 		return nil, err
 	}
 	if err := SubscribeMembershipChanged(ctx, client, hub, proj, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+	if err := SubscribeUserSuspended(ctx, client, hub, logger); err != nil {
 		_ = client.Close()
 		return nil, err
 	}

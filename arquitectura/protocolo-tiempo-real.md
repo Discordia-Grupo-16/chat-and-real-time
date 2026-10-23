@@ -3,7 +3,7 @@
 > Complementa a [`openapi.yaml`](../openapi.yaml), que define el handshake
 > (`GET /api/v1/ws`) y la forma de cada frame como `components/schemas`.
 > Acá va la semántica: cuándo va cada frame, la máquina de estados y los
-> códigos de error. Decisión de fondo (por qué el proxy pasa por el gateway
+> códigos de error y de cierre. Decisión de fondo (por qué el proxy pasa por el gateway
 > y no es una excepción al asíncrono-por-defecto): ADR-0008 en
 > `discordia-docs/adr/`.
 
@@ -68,6 +68,16 @@ es `MessageCreatedFrame`, y ese sí viaja igual para todos.
    (vuelve a CONNECTING)
 ```
 
+Hay una salida que no vuelve: el servidor puede cerrar el socket con un
+código terminal (4400–4499, hoy solo 4403) y el cliente no reconecta.
+
+```
+   ┌──────┐   close frame 4403        ┌────────────────────┐
+   │ OPEN │ ────────────────────────► │ CLOSED (terminal)  │
+   └──────┘   cuenta suspendida       └────────────────────┘
+                                       sin reconexión
+```
+
 - **Heartbeat:** ping/pong a nivel WebSocket (no son frames de la tabla de
   arriba). Si no llega `pong` antes del deadline, la conexión se considera
   muerta y se cierra del lado servidor.
@@ -79,6 +89,9 @@ es `MessageCreatedFrame`, y ese sí viaja igual para todos.
 - **Cierre ordenado:** al recibir señal de shutdown, el servidor manda
   cierre WebSocket normal (código 1001, "going away") a todas las
   conexiones abiertas antes de terminar el proceso.
+- **Cierre terminal:** si el staff suspende la cuenta, el servidor cierra
+  los sockets del usuario con 4403 (ver "Códigos de cierre"). El cliente no
+  reconecta: el gateway ya rechaza el token en el handshake.
 
 ## Quién recibe qué
 
@@ -202,6 +215,32 @@ que se lee de Mongo, son iguales.
 | `EMPTY_MESSAGE` | `content` vacío o solo espacios (CA2). | Reintentable con contenido no vacío. |
 | `MESSAGE_TOO_LONG` | `content` excede `MAX_MESSAGE_LENGTH` (CA4). | Reintentable recortando a `details.maxLength`. |
 | `INTERNAL_ERROR` | Falla leyendo la proyección o persistiendo en Mongo. | Reintentable (mismo `clientMessageId`, ver idempotencia). |
+
+## Códigos de cierre
+
+Cuando el servidor cierra el socket manda un close frame con un código y un
+`reason`. El cliente decide si reconecta según el código:
+
+| Código | `reason` | Quién lo manda | Cuándo | ¿Reconecta? |
+| --- | --- | --- | --- | --- |
+| 1000 | — | cliente | Cierre normal que inicia el cliente. | No aplica: lo pidió él. |
+| 1001 | vacío | servidor | La instancia se apaga (shutdown, "going away"). | Sí, con backoff. |
+| 1011 | `subscriptions unavailable` | servidor | No se pudo leer la foto de servidores al conectar (Mongo caído). | Sí, con backoff. |
+| **4403** | `account_suspended` | servidor | El staff suspendió la cuenta (`identity.user.suspended`). | **No.** |
+
+**Los códigos 4400–4499 son terminales:** el cliente no reconecta. Es una
+regla de este protocolo, no de WebSocket (4000–4999 es el rango privado de la
+aplicación). El 403 del nombre imita al HTTP: reconectar solo recibiría un 401
+del gateway, que valida el token únicamente en el handshake.
+
+Al recibir `identity.user.suspended`, cada instancia cierra con 4403 las
+conexiones del usuario que tiene abiertas **antes** del `occurredAt` del
+evento. Una conexión más nueva (el usuario ya fue reactivado y volvió a
+entrar) no se toca, así un evento atrasado o duplicado no corta la sesión
+vigente. Detalle y contrato: nota ⁵ de
+[`discordia-docs/arquitectura/eventos.md`](https://github.com/Discordia-Grupo-16/docs/blob/develop/arquitectura/eventos.md)
+y [`discordia-docs/arquitectura/contratos/chat.yaml`](https://github.com/Discordia-Grupo-16/docs/blob/develop/arquitectura/contratos/chat.yaml)
+(regla 4400–4499, contrato D4 de INF-20).
 
 ## Historial y reconexión sin pérdida de mensajes
 
