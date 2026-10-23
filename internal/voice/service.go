@@ -2,7 +2,6 @@ package voice
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -92,8 +91,9 @@ type MemberPermissions struct {
 	Permissions int64 // bitmask de servidor ya resuelto por community (ADR-0011)
 }
 
-// errNotImplemented es el cuerpo provisorio de OnPermissionsChanged.
-var errNotImplemented = errors.New("voice: not implemented")
+// joinPermissions son los permisos de servidor que pide estar en un canal de
+// voz.
+const joinPermissions = domain.PermissionViewChannel | domain.PermissionConnect
 
 // revocationLeeway es cuánto antes de la firma nueva corta la revocación de
 // los tokens de la sala anterior, para que el token recién firmado no quede
@@ -114,9 +114,7 @@ func (s *Service) IssueToken(ctx context.Context, userID, channelID, correlation
 		return domain.VoiceToken{}, domain.ErrVoiceUnavailable
 	}
 
-	// TODO(SCRUM-51): pedir VIEW_CHANNEL y CONNECT cuando domain tenga el bit
-	// de CONNECT. Hasta entonces alcanza con ser miembro activo.
-	channel, err := access.AuthorizeChannel(ctx, s.auth, channelID, userID, 0)
+	channel, err := access.AuthorizeChannel(ctx, s.auth, channelID, userID, joinPermissions)
 	if err != nil {
 		return domain.VoiceToken{}, err
 	}
@@ -211,8 +209,20 @@ func (s *Service) OnUserSuspended(ctx context.Context, e UserSuspended) error {
 // miembro de e al que le falta VIEW_CHANNEL o CONNECT en el servidor, si su
 // sesión de voz es de e.ServerID y empezó antes del evento. Un error de
 // LiveKit se devuelve, para que el evento se reintente entero.
-func (s *Service) OnPermissionsChanged(_ context.Context, _ PermissionsChanged) error {
-	return errNotImplemented
+func (s *Service) OnPermissionsChanged(ctx context.Context, e PermissionsChanged) error {
+	sameServer := func(session domain.VoiceSession) bool {
+		return session.ServerID == e.ServerID
+	}
+	for _, member := range e.Members {
+		if domain.HasPermission(member.Permissions, joinPermissions) {
+			continue
+		}
+		err := s.cutSession(ctx, member.UserID, e.OccurredAt, domain.VoiceDisconnectReasonPermissionsRevoked, sameServer)
+		if err != nil {
+			return fmt.Errorf("cut voice session of %s: %w", member.UserID, err)
+		}
+	}
+	return nil
 }
 
 // cutSession saca a userID de su sala con reason y borra su sesión. Solo

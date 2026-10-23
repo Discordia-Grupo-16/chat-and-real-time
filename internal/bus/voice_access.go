@@ -64,14 +64,16 @@ type VoiceAccessCutter interface {
 }
 
 // SubscribeVoiceAccess registra el consumidor de cortes de voz sobre la cola
-// compartida queue (ver VoiceAccessQueue). No bloquea.
+// compartida queue (ver VoiceAccessQueue): community.member.left,
+// community.channel.deleted, community.member.permissions-changed e
+// identity.user.suspended. No bloquea.
 //
 // Un payload inválido va directo a la DLQ; un error del cutter (por ejemplo,
 // LiveKit caído) se reintenta con el backoff de pubsub.
 func SubscribeVoiceAccess(ctx context.Context, bus pubsub.Bus, queue string, cutter VoiceAccessCutter, logger *slog.Logger) error {
 	spec := pubsub.Subscription{
 		Queue:       pubsub.SharedQueue(queue),
-		BindingKeys: []string{EventMemberLeft, EventChannelDeleted, EventUserSuspended},
+		BindingKeys: []string{EventMemberLeft, EventChannelDeleted, EventPermissionsChanged, EventUserSuspended},
 	}
 	if err := bus.Subscribe(ctx, spec, voiceAccessHandler(cutter, logger)); err != nil {
 		return fmt.Errorf("subscribe to voice access events: %w", err)
@@ -126,6 +128,13 @@ func cutVoiceAccess(ctx context.Context, cutter VoiceAccessCutter, event pubsub.
 		}
 		return cutter.OnChannelDeleted(ctx, channelID)
 
+	case EventPermissionsChanged:
+		e, err := voicePermissionsChanged(event)
+		if err != nil {
+			return err
+		}
+		return cutter.OnPermissionsChanged(ctx, e)
+
 	case EventUserSuspended:
 		var data UserSuspended
 		if err := event.UnmarshalData(&data); err != nil {
@@ -141,6 +150,28 @@ func cutVoiceAccess(ctx context.Context, cutter VoiceAccessCutter, event pubsub.
 		// La cola solo está bindeada a los eventos de arriba.
 		return pubsub.Permanent(fmt.Errorf("unexpected event type %s", event.EventType))
 	}
+}
+
+// voicePermissionsChanged parsea un community.member.permissions-changed. Los
+// overrides por canal se ignoran: la voz usa los permisos de servidor.
+func voicePermissionsChanged(event pubsub.Envelope) (voice.PermissionsChanged, error) {
+	var data PermissionsChanged
+	if err := event.UnmarshalData(&data); err != nil {
+		return voice.PermissionsChanged{}, pubsub.Permanent(err)
+	}
+	serverID, err := canonicalID(event, "serverId", data.ServerID)
+	if err != nil {
+		return voice.PermissionsChanged{}, err
+	}
+	members := make([]voice.MemberPermissions, 0, len(data.Members))
+	for _, m := range data.Members {
+		userID, err := canonicalID(event, "members[].userId", m.UserID)
+		if err != nil {
+			return voice.PermissionsChanged{}, err
+		}
+		members = append(members, voice.MemberPermissions{UserID: userID, Permissions: m.Permissions})
+	}
+	return voice.PermissionsChanged{ServerID: serverID, Members: members, OccurredAt: event.OccurredAt}, nil
 }
 
 // memberLeftReason traduce el reason de community.member.left al motivo que
