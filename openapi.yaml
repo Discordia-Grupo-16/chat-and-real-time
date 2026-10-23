@@ -33,7 +33,7 @@ paths:
   /readyz:
     get:
       summary: Readiness — el proceso puede recibir tráfico real
-      description: Verifica Mongo y (cuando exista INF-06) el broker.
+      description: Verifica Mongo y el broker.
       security: []
       responses:
         "200":

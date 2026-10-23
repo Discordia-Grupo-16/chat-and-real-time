@@ -108,7 +108,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)
-	mux.HandleFunc("/readyz", transport.Readyz(repository.MongoChecker{Client: client}))
+	mux.HandleFunc("/readyz", transport.Readyz(repository.MongoChecker{Client: client}, busClient))
 	mux.HandleFunc("/ws", transport.WebSocket(hub,
 		transport.NewSubscriptionsOnConnect(projection, logger),
 		messageSend, logger, cfg.MaxMessageLength))

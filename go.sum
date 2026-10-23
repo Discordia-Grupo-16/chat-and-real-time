@@ -12,8 +12,8 @@ github.com/AdaLogics/go-fuzz-headers v0.0.0-20240806141605-e8a1dd7889d6 h1:He8af
 github.com/AdaLogics/go-fuzz-headers v0.0.0-20240806141605-e8a1dd7889d6/go.mod h1:8o94RPi1/7XTJvwPpRSzSUedZrtlirdB3r9Z20bi2f8=
 github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c h1:udKWzYgxTojEKWjV8V+WSxDXJ4NFATAsZjh8iIbsQIg=
 github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c/go.mod h1:xomTg63KZ2rFqZQzSB4Vz2SUXa1BpHTVz9L5PTmPC4E=
-github.com/Discordia-Grupo-16/pubsub v0.0.0-20260914022000-0b984b0ddcea h1:q8emwHz8NJpFJeQ7eWWHxRCo1TSneggdzlZkWz1QhmA=
-github.com/Discordia-Grupo-16/pubsub v0.0.0-20260914022000-0b984b0ddcea/go.mod h1:Y7MYSDhAipPMgjXqZh9jhpdkUxQbXqYxa7gOi9HI1b8=
+github.com/Discordia-Grupo-16/pubsub v0.0.0-20261002144135-879c0d16e0b7 h1:muY5lsGMqPfYwrLVxa/YwKsOSxKcYNuRvQFXbAaCHAA=
+github.com/Discordia-Grupo-16/pubsub v0.0.0-20261002144135-879c0d16e0b7/go.mod h1:Y7MYSDhAipPMgjXqZh9jhpdkUxQbXqYxa7gOi9HI1b8=
 github.com/Microsoft/go-winio v0.6.3-0.20251027160822-ad3df93bed29 h1:0kQAzHq8vLs7Pptv+7TxjdETLf/nIqJpIB4oC6Ba4vY=
 github.com/Microsoft/go-winio v0.6.3-0.20251027160822-ad3df93bed29/go.mod h1:ZWa7ssZJT30CCDGJ7fk/2SBTq9BIQrrVjrcss0UW2s0=
 github.com/antlr4-go/antlr/v4 v4.13.1 h1:SqQKkuVZ+zWkMMNkjy5FZe5mr5WURWnlpmOuzYWrPrQ=

@@ -5,7 +5,7 @@ go 1.26.9
 toolchain go1.26.10
 
 require (
-	github.com/Discordia-Grupo-16/pubsub v0.0.0-20260914022000-0b984b0ddcea
+	github.com/Discordia-Grupo-16/pubsub v0.0.0-20261002144135-879c0d16e0b7
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/livekit/protocol v1.51.1-0.20260910121219-271d9cde3897
