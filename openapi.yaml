@@ -160,6 +160,10 @@ paths:
         (servidor → cliente). Ver
         [`arquitectura/protocolo-tiempo-real.md`](arquitectura/protocolo-tiempo-real.md)
         para la máquina de estados completa.
+
+        Frames que `chat` envía por esta conexión además de los mensajes:
+        `VoiceParticipantsUpdatedFrame` (`voice-participants.updated`,
+        SCRUM-54), cuando cambia quién está conectado a un canal de voz.
       responses:
         "101":
           description: >
@@ -530,6 +534,56 @@ components:
                 Datos adicionales según `code`. Para `MESSAGE_TOO_LONG`,
                 `{ "maxLength": 2000 }` con el límite real configurado en el
                 servidor.
+
+    VoiceParticipantsUpdatedFrame:
+      type: object
+      description: >
+        Frame (SCRUM-54, ADR-0017) que `chat` envía por el WebSocket de chat
+        (`/ws`) cuando cambia quién está conectado a un
+        canal de voz. Se entrega con `Broadcast(serverId)` a las conexiones
+        suscriptas a ese servidor (ADR-0011), y lleva la lista completa y no
+        un delta. Un `participants` vacío significa que el canal quedó vacío.
+        Nace del evento `chat.voice.participants-changed`.
+      required: [type, serverId, channelId, participants, syncedAt]
+      properties:
+        type:
+          type: string
+          enum: [voice-participants.updated]
+        serverId:
+          type: string
+          format: uuid
+        channelId:
+          type: string
+          format: uuid
+        participants:
+          type: array
+          items:
+            $ref: '#/components/schemas/VoiceParticipant'
+        syncedAt:
+          type: string
+          format: date-time
+          description: >
+            Hora, en UTC, tomada **antes** de leer la sala a LiveKit. El
+            cliente aplica un frame solo si su `syncedAt` es mayor que el que
+            ya tiene para ese canal.
+
+    VoiceParticipant:
+      type: object
+      description: Un usuario conectado a la sala de voz de un canal.
+      required: [userId, joinedAt]
+      properties:
+        userId:
+          type: string
+          format: uuid
+          description: >
+            Referencia a User.id en `identity`. Es la identidad del
+            participante en LiveKit. El cliente resuelve nombre y avatar vía
+            `identity`. No incluye mute ni "está hablando": son estados de la
+            llamada y se ven estando adentro.
+        joinedAt:
+          type: string
+          format: date-time
+          description: Momento en que el participante se unió a la sala, según LiveKit, en UTC.
 
     VoiceToken:
       type: object

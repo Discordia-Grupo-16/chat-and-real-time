@@ -35,6 +35,8 @@ type Projection interface {
 //     configurada no se registra, así la cola no se declara ni junta eventos.
 //   - identity.user.suspended, cola por instancia: cierra con 4403 las
 //     conexiones de hub del usuario suspendido.
+//   - chat.voice.participants-changed, cola por instancia: fan-out a las
+//     conexiones de hub del frame voice-participants.updated.
 //
 // Falla si el broker no está disponible: un servicio de tiempo real que
 // arranca sin bus no entrega nada, y conviene enterarse al arrancar y no con
@@ -72,6 +74,11 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 		}
 	}
 	if err := SubscribeUserSuspended(ctx, client, hub, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+
+	if err := SubscribeVoiceParticipantsChanged(ctx, client, hub, logger); err != nil {
 		_ = client.Close()
 		return nil, err
 	}

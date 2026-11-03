@@ -2,12 +2,15 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/Discordia-Grupo-16/pubsub"
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/voice"
 )
 
@@ -70,4 +73,76 @@ func (p *Publisher) PublishVoiceParticipantsChanged(ctx context.Context, room do
 		return fmt.Errorf("publish %s: %w", EventVoiceParticipantsChanged, err)
 	}
 	return nil
+}
+
+// SubscribeVoiceParticipantsChanged registra el consumer de
+// chat.voice.participants-changed de esta instancia y no bloquea: vive hasta
+// que se cancela ctx o se cierra el cliente del bus.
+//
+// Igual que chat.message.sent, usa una cola POR INSTANCIA (W10): el webhook
+// le llega a una sola instancia, pero los clientes que miran el servidor
+// están repartidos entre todas. Con una cola compartida, solo una se
+// enteraría.
+//
+// Tampoco toca ninguna base: el evento lleva la lista completa y el cliente
+// descarta un frame atrasado o repetido por su syncedAt (W13), así que un
+// evento repetido o fuera de orden no rompe nada.
+func SubscribeVoiceParticipantsChanged(ctx context.Context, bus pubsub.Bus, out Broadcaster, logger *slog.Logger) error {
+	spec := pubsub.Subscription{
+		Queue:       pubsub.PerInstanceQueue(),
+		BindingKeys: []string{EventVoiceParticipantsChanged},
+	}
+	if err := bus.Subscribe(ctx, spec, voiceParticipantsChangedHandler(out, logger)); err != nil {
+		return fmt.Errorf("subscribe to %s: %w", EventVoiceParticipantsChanged, err)
+	}
+	return nil
+}
+
+func voiceParticipantsChangedHandler(out Broadcaster, logger *slog.Logger) pubsub.Handler {
+	return func(_ context.Context, event pubsub.Envelope) error {
+		var changed VoiceParticipantsChanged
+		if err := event.UnmarshalData(&changed); err != nil {
+			// Un payload que no parsea no se arregla reintentando.
+			return pubsub.Permanent(err)
+		}
+		if changed.ServerID == "" || changed.ChannelID == "" {
+			return pubsub.Permanent(fmt.Errorf("event %s has no serverId or channelId", event.EventID))
+		}
+		// Una lista vacía ([]) es válida: el canal quedó vacío. Una lista que
+		// falta (nil) no: transmitirla como vacía borraría a todos de la
+		// pantalla de los clientes por un evento mal armado. Sin syncedAt el
+		// cliente no puede ordenar el frame (W13).
+		if changed.Participants == nil || changed.SyncedAt.IsZero() {
+			return pubsub.Permanent(fmt.Errorf("event %s has no participants or syncedAt", event.EventID))
+		}
+
+		participants := make([]realtime.VoiceParticipant, 0, len(changed.Participants))
+		for _, participant := range changed.Participants {
+			participants = append(participants, realtime.VoiceParticipant{
+				UserID:   participant.UserID,
+				JoinedAt: participant.JoinedAt.UTC(),
+			})
+		}
+		frame, err := json.Marshal(realtime.VoiceParticipantsUpdatedFrame{
+			Type:         realtime.FrameTypeVoiceParticipantsUpdated,
+			ServerID:     changed.ServerID,
+			ChannelID:    changed.ChannelID,
+			Participants: participants,
+			SyncedAt:     changed.SyncedAt.UTC(),
+		})
+		if err != nil {
+			return pubsub.Permanent(fmt.Errorf("encode voice-participants.updated frame: %w", err))
+		}
+
+		// Las conexiones se suscriben por servidor (W11): el frame le llega a
+		// todos los miembros conectados y cada cliente filtra por channelId.
+		out.Broadcast(changed.ServerID, frame)
+		logger.Info("voice participants fanned out",
+			"eventId", event.EventID,
+			"correlationId", event.CorrelationID,
+			"channelId", changed.ChannelID,
+			"participants", len(participants),
+		)
+		return nil
+	}
 }

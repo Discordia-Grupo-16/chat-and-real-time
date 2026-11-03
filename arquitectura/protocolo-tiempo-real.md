@@ -253,6 +253,72 @@ Estos no los escribe `chat`; los usa el cliente para cortes propios:
 | --- | --- |
 | `connection_lost` | Se perdió la conexión y la reconexión del SDK no la recuperó. |
 | `app_backgrounded` | Mobile: la app pasó a segundo plano y cortó la llamada. |
+
+### Participantes de cada canal
+
+Para pintar quién está conectado a cada canal de voz sin estar adentro
+(SCRUM-54), `chat` guarda una foto de cada sala y empuja un frame cuando cambia.
+Es un camino aparte del `message.send`: lo dispara LiveKit, no un cliente.
+
+```
+Cliente de A ──se une a la sala (token de SCRUM-51)──▶ LiveKit
+LiveKit ──POST /api/v1/webhooks/livekit (participant_joined, firmado)──▶ api-gateway
+api-gateway ──POST /webhooks/livekit (Authorization y body intactos)──▶ chat, instancia 1
+
+chat, instancia 1
+  1. valida la firma y el sha256 del body            (401 si no cierra)
+  2. syncedAt = ahora (UTC, en ms)                   (antes de llamar a LiveKit)
+  3. ListParticipants(sala) ──▶ LiveKit
+  4. guarda la foto en Mongo si syncedAt es más nuevo (si no, la descarta y corta)
+  5. publica chat.voice.participants-changed ──▶ RabbitMQ
+  6. responde 200                                    (5xx si falla 3, 4 o 5: LiveKit reintenta)
+
+RabbitMQ ──cola por instancia──▶ chat, instancia 1  ┐
+RabbitMQ ──cola por instancia──▶ chat, instancia 2  ┴─▶ Broadcast(serverId) del frame
+                                                         voice-participants.updated
+                                                         ──▶ clientes conectados (Cliente de B)
+
+Cliente de B, al abrir el servidor o al reconectar:
+  GET /servers/{serverId}/voice-participants
+```
+
+El mismo evento llega por la cola de cada instancia, incluida la que recibió el
+webhook: la instancia 1 también empuja el frame a sus propios clientes.
+
+**El webhook solo dispara (W1).** LiveKit no garantiza la entrega: reintenta,
+después abandona, y puede repetir. Por eso `chat` no aplica el delta del evento
+(`+userId` / `-userId`): ante cada `participant_joined`, `participant_left`,
+`participant_connection_aborted` o `room_finished` relee la sala entera con
+`ListParticipants` y guarda esa foto. Un `left` perdido no deja un fantasma
+para siempre, porque cualquier evento posterior repara la lista; un evento
+repetido escribe lo mismo. Si guardar o publicar falla, `chat` responde `5xx` y
+LiveKit reintenta. El evento y el frame llevan la lista completa por la misma
+razón.
+
+**La marca de agua `syncedAt` (W7).** Dos instancias pueden procesar dos avisos
+de la misma sala a la vez. Cada una toma `syncedAt` (en UTC, truncado a
+milisegundos) **antes** de llamar a LiveKit y solo guarda su foto si ese valor
+es mayor que el de la que ya está en Mongo; si no, la descarta y no publica. Una
+sala vacía queda guardada con `participants: []` y no se borra (se borra solo
+con el canal): borrarla perdería la marca y una foto atrasada volvería a
+crearla con gente que ya se fue.
+
+**Carrera residual.** `syncedAt` ordena por cuándo empezó cada lectura, no por
+qué estado vio. Si dos lecturas se solapan, la que empezó después puede llegar a
+LiveKit antes y ver un estado más viejo; la que empezó antes lo ve más nuevo
+pero, como su `syncedAt` es menor, se descarta. Entonces una foto apenas más
+vieja gana. La ventana es lo que dura un `ListParticipants` y se corrige sola
+con el próximo aviso de esa sala, que relee todo. Se acepta.
+
+**Qué hace el cliente con el frame (W13).** `voice-participants.updated` llega
+con `Broadcast(serverId)`, o sea a las conexiones de los miembros activos del
+servidor (ver "Quién recibe qué"), y cada cliente filtra por `channelId`. El
+bus no garantiza el orden entre instancias, así que el cliente aplica un frame
+solo si su `syncedAt` es **mayor** que el que ya tiene para ese canal; uno
+atrasado o repetido no pisa a uno más nuevo. El snapshot HTTP respeta la misma
+regla por canal. Un `participants` vacío es un frame válido: el canal quedó
+vacío.
+
 ## Códigos de cierre
 
 Cuando el servidor cierra el socket manda un close frame con un código y un
