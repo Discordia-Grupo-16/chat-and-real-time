@@ -80,12 +80,14 @@ func (f *issueFixture) service(withLiveKit bool) *Service {
 	opts := []Option{
 		WithClock(now),
 		WithLogger(slog.New(slog.NewJSONHandler(f.logs, nil))),
-		WithParticipants(f.roster, f.publisher),
+		WithRoster(f.roster),
 	}
 	if withLiveKit {
 		opts = append(opts, WithLiveKit(f.signer, f.rooms, apiTimeout))
 	}
-	return New(f.projection, f.sessions, opts...)
+	service := New(f.projection, f.sessions, opts...)
+	service.SetPublisher(f.publisher)
+	return service
 }
 
 // logRecords devuelve las líneas de log, decodificadas.

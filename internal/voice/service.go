@@ -38,14 +38,27 @@ func WithLiveKit(signer TokenSigner, rooms RoomAdmin, apiTimeout time.Duration) 
 	}
 }
 
-// WithParticipants habilita el roster de participantes (SCRUM-54): SyncRoom
-// guarda la foto de la sala en roster y la publica con publisher. Sin esta
-// opción, SyncRoom no hace nada y OnChannelDeleted no toca el roster.
-func WithParticipants(roster RosterStore, publisher ParticipantsPublisher) Option {
+// WithRoster habilita el roster de participantes (SCRUM-54): SyncRoom guarda
+// ahí la foto de la sala y OnChannelDeleted la borra. Va en el constructor,
+// antes de arrancar los consumidores del bus, porque OnChannelDeleted corre
+// desde ellos. Sin esta opción, SyncRoom no hace nada y OnChannelDeleted no
+// toca el roster.
+func WithRoster(roster RosterStore) Option {
 	return func(s *Service) {
 		s.roster = roster
-		s.publisher = publisher
 	}
+}
+
+// SetPublisher le da a SyncRoom el publisher de chat.voice.participants-changed.
+// No puede ir en el constructor: el publisher se arma sobre el cliente que
+// devuelve bus.Start, y bus.Start necesita este servicio para registrar los
+// consumidores.
+//
+// Se llama una sola vez, después de bus.Start y antes de servir requests: solo
+// lo lee SyncRoom, que solo llama el handler del webhook, así que no necesita
+// sincronización. Sin publisher, SyncRoom no hace nada.
+func (s *Service) SetPublisher(publisher ParticipantsPublisher) {
+	s.publisher = publisher
 }
 
 // WithClock reemplaza el reloj, para los tests. Default: time.Now.
@@ -183,7 +196,7 @@ func (s *Service) isVoiceEnabled() bool {
 	return s.signer != nil && s.rooms != nil
 }
 
-// isRosterEnabled dice si se configuró el roster con WithParticipants.
+// isRosterEnabled dice si hay roster (WithRoster) y publisher (SetPublisher).
 func (s *Service) isRosterEnabled() bool {
 	return s.roster != nil && s.publisher != nil
 }
