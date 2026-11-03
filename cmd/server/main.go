@@ -101,12 +101,15 @@ func main() {
 	// ackea al emisor y publica chat.message.sent, que vuelve a esta y a las
 	// demás instancias por el consumer de arriba.
 	messageStore := repository.NewMessageStore(db)
+	readStateStore := repository.NewReadStateStore(db)
 	messageSend := transport.NewMessageSendHandler(
 		projection,
 		messageStore,
 		bus.NewPublisher(busClient),
 		logger,
+		transport.WithReadStates(readStateStore),
 	)
+	readStates := transport.NewReadStates(projection, messageStore, readStateStore, logger)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)
@@ -116,6 +119,9 @@ func main() {
 		messageSend, logger, cfg.MaxMessageLength))
 	mux.HandleFunc("GET /channels/{channelId}/messages", transport.Messages(projection, messageStore, logger))
 	mux.HandleFunc("POST /channels/{channelId}/voice-tokens", transport.VoiceToken(voiceService, logger))
+	mux.HandleFunc("GET /users/me/unread", readStates.Unread)
+	mux.HandleFunc("PUT /channels/{channelId}/read", readStates.MarkRead)
+	mux.HandleFunc("PUT /users/me/read-all", readStates.MarkAllRead)
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
