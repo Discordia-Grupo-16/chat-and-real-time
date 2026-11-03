@@ -68,11 +68,11 @@ func (a *RoomAdmin) DeleteRoom(ctx context.Context, roomName string) error {
 	return nil
 }
 
-// ListParticipants returns who is connected to the room, ordered by JoinedAt
-// (ties broken by user id so the order is stable). Participants in the
-// DISCONNECTED state are dropped: right after a participant_left the room can
-// still list the one that is leaving. A room that does not exist (it already
-// closed) is an empty list.
+// ListParticipants devuelve quién está conectado a la sala, ordenado por
+// JoinedAt (el empate se desempata por userId, para que el orden sea estable).
+// Descarta a los participantes DISCONNECTED: justo después de un
+// participant_left la sala puede seguir listando al que se está yendo. Una
+// sala que no existe (ya cerró) es una lista vacía.
 func (a *RoomAdmin) ListParticipants(ctx context.Context, roomName string) ([]domain.VoiceParticipant, error) {
 	res, err := a.client.ListParticipants(ctx, &livekit.ListParticipantsRequest{Room: roomName})
 	if isNotFound(err) {

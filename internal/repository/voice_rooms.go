@@ -13,16 +13,16 @@ import (
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/voice"
 )
 
-// VoiceRoomsCollection holds the last snapshot of who is in each voice room:
-// one document per channel, with _id = channelId (SCRUM-54, W6).
+// VoiceRoomsCollection guarda la última foto de quién está en cada sala de
+// voz: un documento por canal, con _id = channelId (SCRUM-54, W6).
 const VoiceRoomsCollection = "voiceRooms"
 
-// voiceRoomWatermark is the field applyIfNewer compares to decide whether a
-// snapshot is newer than the stored one (W7).
+// voiceRoomWatermark es el campo que compara applyIfNewer para saber si una
+// foto es más nueva que la guardada (W7).
 const voiceRoomWatermark = "syncedAt"
 
-// VoiceRoomsIndexes is the index ByServer uses: all the rooms of a server
-// without scanning the collection.
+// VoiceRoomsIndexes es el índice que usa ByServer: todas las salas de un
+// servidor sin recorrer la colección.
 func VoiceRoomsIndexes() []mongo.IndexModel {
 	return []mongo.IndexModel{
 		{Keys: bson.D{{Key: "serverId", Value: 1}}},
@@ -41,26 +41,26 @@ type voiceRoomDoc struct {
 	SyncedAt     time.Time             `bson:"syncedAt"`
 }
 
-// VoiceRoomStore implements voice.RosterStore on MongoDB.
+// VoiceRoomStore implementa voice.RosterStore sobre MongoDB.
 type VoiceRoomStore struct {
 	rooms *mongo.Collection
 }
 
 var _ voice.RosterStore = (*VoiceRoomStore)(nil)
 
-// NewVoiceRoomStore builds the roster on db.
+// NewVoiceRoomStore arma el roster sobre db.
 func NewVoiceRoomStore(db *mongo.Database) *VoiceRoomStore {
 	return &VoiceRoomStore{rooms: db.Collection(VoiceRoomsCollection)}
 }
 
-// Save stores the snapshot of room if its SyncedAt is newer than the stored
-// one, reusing the conditional upsert of the authorization projection. Two
-// instances can process two webhooks of the same room at once, and without the
-// watermark the older snapshot could overwrite the newer one.
+// Save guarda la foto de room si su SyncedAt es más nuevo que el guardado, con
+// el mismo upsert condicional de la proyección de autorización. Dos instancias
+// pueden procesar a la vez dos webhooks de la misma sala, y sin la marca de
+// agua la foto más vieja podría pisar a la más nueva.
 //
-// An empty room is saved with participants: [] and never deleted: deleting it
-// would lose the watermark, and a late snapshot would then recreate the
-// document with people who already left (W8).
+// Una sala vacía se guarda con participants: [] y no se borra: borrarla
+// perdería la marca de agua, y una foto atrasada volvería a crear el documento
+// con gente que ya se fue (W8).
 func (s *VoiceRoomStore) Save(ctx context.Context, room domain.VoiceRoom) (bool, error) {
 	doc := toVoiceRoomDoc(room)
 	return applyIfNewer(ctx, s.rooms, doc.ChannelID, voiceRoomWatermark, doc.SyncedAt, bson.D{
@@ -69,8 +69,8 @@ func (s *VoiceRoomStore) Save(ctx context.Context, room domain.VoiceRoom) (bool,
 	})
 }
 
-// ByServer returns the rooms of serverID that have at least one participant,
-// ordered by channel id.
+// ByServer devuelve las salas de serverID con al menos un participante,
+// ordenadas por id de canal.
 func (s *VoiceRoomStore) ByServer(ctx context.Context, serverID string) ([]domain.VoiceRoom, error) {
 	cursor, err := s.rooms.Find(ctx, bson.D{
 		{Key: "serverId", Value: serverID},
@@ -92,7 +92,7 @@ func (s *VoiceRoomStore) ByServer(ctx context.Context, serverID string) ([]domai
 	return rooms, nil
 }
 
-// DeleteByChannel deletes the snapshot of a deleted channel.
+// DeleteByChannel borra la foto de un canal borrado.
 func (s *VoiceRoomStore) DeleteByChannel(ctx context.Context, channelID string) error {
 	if _, err := s.rooms.DeleteOne(ctx, bson.D{{Key: "_id", Value: channelID}}); err != nil {
 		return fmt.Errorf("delete voice room of channel: %w", err)
@@ -100,9 +100,10 @@ func (s *VoiceRoomStore) DeleteByChannel(ctx context.Context, channelID string) 
 	return nil
 }
 
-// toVoiceRoomDoc truncates the dates to milliseconds, the precision Mongo
-// stores, so the watermark compares the same before and after a round trip.
-// Participants is never nil, so an empty room is stored as [] and not as null.
+// toVoiceRoomDoc trunca las fechas a milisegundos, la precisión con la que
+// Mongo las guarda, para que la marca de agua compare igual antes y después de
+// ir y volver de la base. Participants nunca es nil: una sala vacía se guarda
+// como [] y no como null.
 func toVoiceRoomDoc(r domain.VoiceRoom) voiceRoomDoc {
 	participants := make([]voiceParticipantDoc, 0, len(r.Participants))
 	for _, p := range r.Participants {

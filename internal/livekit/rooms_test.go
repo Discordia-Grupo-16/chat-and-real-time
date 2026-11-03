@@ -35,7 +35,7 @@ type fakeRoomService struct {
 	calls        []roomCall
 	errors       map[string]twirp.ErrorCode
 	delay        time.Duration
-	participants []*livekit.ParticipantInfo // what ListParticipants answers
+	participants []*livekit.ParticipantInfo // lo que responde ListParticipants
 }
 
 func (f *fakeRoomService) ServeHTTP(w http.ResponseWriter, r *http.Request) {

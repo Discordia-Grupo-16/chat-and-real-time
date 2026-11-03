@@ -18,8 +18,8 @@ import (
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/repository"
 )
 
-// voiceRoomsForTest builds a VoiceRoomStore on a database of its own and drops
-// it when the test ends. It is skipped when there is no reachable Mongo.
+// voiceRoomsForTest arma un VoiceRoomStore sobre una base propia del test y la
+// borra al terminar.
 func voiceRoomsForTest(t *testing.T) (*repository.VoiceRoomStore, *mongo.Database) {
 	t.Helper()
 
@@ -107,8 +107,8 @@ func TestVoiceRoomStore_EmptyRoomIsStoredEmptyAndKeepsItsWatermark(t *testing.T)
 	require.NoError(t, err)
 	assert.True(t, applied)
 
-	// The document stays, with [] and not null, so a late snapshot cannot
-	// bring back people who already left (W8).
+	// El documento queda, con [] y no null, para que una foto atrasada no
+	// traiga de vuelta a gente que ya se fue (W8).
 	var doc bson.M
 	require.NoError(t, db.Collection(repository.VoiceRoomsCollection).
 		FindOne(ctx, bson.D{{Key: "_id", Value: channelID}}).Decode(&doc))
