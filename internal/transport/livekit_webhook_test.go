@@ -82,7 +82,7 @@ func (f *webhookFixture) serve(r *http.Request) *httptest.ResponseRecorder {
 	handler := transport.LiveKitWebhook(
 		f.syncer,
 		auth.NewSimpleKeyProvider(webhookAPIKey, webhookAPISecret),
-		slog.New(slog.NewJSONHandler(f.logs, nil)),
+		slog.New(slog.NewJSONHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, r)
@@ -116,6 +116,15 @@ func TestLiveKitWebhook_RoomChangeEventsSyncTheRoom(t *testing.T) {
 
 			assert.Equal(t, http.StatusOK, rec.Code)
 			assert.Equal(t, []syncCall{{roomName: webhookRoomName, correlationID: webhookCorrelationID}}, f.syncer.calls)
+
+			var record map[string]any
+			require.NoError(t, json.Unmarshal(bytes.TrimSpace(f.logs.Bytes()), &record), "one log line, at info")
+			assert.Equal(t, "INFO", record["level"])
+			assert.Equal(t, "livekit webhook processed", record["msg"])
+			assert.Equal(t, webhookCorrelationID, record["correlationId"])
+			assert.Equal(t, webhookEventID, record["eventId"])
+			assert.Equal(t, event, record["event"])
+			assert.Equal(t, webhookRoomName, record["roomName"])
 		})
 	}
 }
@@ -132,6 +141,14 @@ func TestLiveKitWebhook_IgnoredEventsAnswer200WithoutSyncing(t *testing.T) {
 
 			assert.Equal(t, http.StatusOK, rec.Code)
 			assert.Empty(t, f.syncer.calls)
+
+			var record map[string]any
+			require.NoError(t, json.Unmarshal(bytes.TrimSpace(f.logs.Bytes()), &record), "one log line, at debug")
+			assert.Equal(t, "DEBUG", record["level"], "an ignored event must not show at info")
+			assert.Equal(t, "livekit webhook ignored", record["msg"])
+			assert.Equal(t, webhookCorrelationID, record["correlationId"])
+			assert.Equal(t, event, record["event"])
+			assert.Equal(t, webhookRoomName, record["roomName"])
 		})
 	}
 }

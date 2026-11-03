@@ -303,6 +303,55 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /servers/{serverId}/voice-participants:
+    get:
+      summary: Listar quién está conectado a los canales de voz de un servidor
+      description: >
+        SCRUM-54. Foto inicial al abrir un servidor, y relectura al
+        reconectar el WebSocket o volver a la app (ADR-0017): los frames que
+        se perdieron con el socket caído no se reenvían. Valida contra la
+        proyección local que el usuario sea miembro activo del servidor con
+        `VIEW_CHANNEL` (403 si no). Devuelve solo las salas que tienen gente;
+        un canal ausente de la lista está vacío. Si la voz no está
+        configurada en el entorno responde `200` con `data: []`. Cada sala
+        trae su `syncedAt`, con el que el cliente descarta fotos más viejas
+        que la que ya tiene.
+      operationId: getServerVoiceParticipants
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ServerId'
+      responses:
+        '200':
+          description: Salas del servidor con al menos un participante.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/VoiceRoomParticipants'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: El usuario no es miembro activo del servidor, o le falta `VIEW_CHANNEL`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -340,6 +389,14 @@ components:
         type: string
         format: uuid
       description: Debe referenciar un Channel existente en `community`.
+    ServerId:
+      in: path
+      name: serverId
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Debe referenciar un Server existente en `community`.
 
   schemas:
     Message:
@@ -584,6 +641,28 @@ components:
           type: string
           format: date-time
           description: Momento en que el participante se unió a la sala, según LiveKit, en UTC.
+
+    VoiceRoomParticipants:
+      type: object
+      description: Quién está conectado a la sala de voz de un canal, según la última foto que `chat` guardó.
+      required: [channelId, participants, syncedAt]
+      properties:
+        channelId:
+          type: string
+          format: uuid
+          description: Canal de voz; es igual al nombre de la sala de LiveKit.
+        participants:
+          type: array
+          items:
+            $ref: '#/components/schemas/VoiceParticipant'
+          description: Ordenados por `joinedAt`.
+        syncedAt:
+          type: string
+          format: date-time
+          description: >
+            Hora, en UTC, tomada **antes** de leer la sala a LiveKit. El
+            cliente aplica una foto solo si su `syncedAt` es mayor que el que
+            ya tiene para ese canal.
 
     VoiceToken:
       type: object

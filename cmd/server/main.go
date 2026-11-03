@@ -67,9 +67,10 @@ func main() {
 	// El roster va en el constructor, antes de bus.Start: OnChannelDeleted lo
 	// usa y corre desde los consumidores. El publisher no puede ir acá (se arma
 	// sobre el cliente del bus); se le da con SetPublisher después de Start.
+	voiceRooms := repository.NewVoiceRoomStore(db)
 	voiceOpts := []voice.Option{
 		voice.WithLogger(logger),
-		voice.WithRoster(repository.NewVoiceRoomStore(db)),
+		voice.WithRoster(voiceRooms),
 	}
 	if cfg.VoiceEnabled() {
 		voiceOpts = append(voiceOpts, voice.WithLiveKit(
@@ -128,6 +129,13 @@ func main() {
 		messageSend, logger, cfg.MaxMessageLength))
 	mux.HandleFunc("GET /channels/{channelId}/messages", transport.Messages(projection, messageStore, logger))
 	mux.HandleFunc("POST /channels/{channelId}/voice-tokens", transport.VoiceToken(voiceService, logger))
+	// Sin voz no hay nadie en ninguna sala: el snapshot responde 200 con data
+	// vacío en vez de 503. Se pasa un nil sin tipo, no un *VoiceRoomStore.
+	var voiceRoster transport.VoiceRosterReader
+	if cfg.VoiceEnabled() {
+		voiceRoster = voiceRooms
+	}
+	mux.HandleFunc("GET /servers/{serverId}/voice-participants", transport.VoiceParticipants(projection, voiceRoster, logger))
 	// Sin LiveKit no hay a quién escuchar. La autenticación es la firma de
 	// LiveKit, con las mismas claves con las que chat firma los tokens.
 	if cfg.VoiceEnabled() {

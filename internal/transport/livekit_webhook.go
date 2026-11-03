@@ -69,12 +69,20 @@ func LiveKitWebhook(syncer RoomSyncer, keys auth.KeyProvider, logger *slog.Logge
 			return
 		}
 
+		roomName := event.GetRoom().GetName()
 		if _, relevant := roomChangeEvents[event.GetEvent()]; !relevant {
+			// Debug: LiveKit manda muchos avisos que no cambian la lista
+			// (track_*, room_started) y no hay nada que seguir en ellos.
+			logger.DebugContext(r.Context(), "livekit webhook ignored",
+				"correlationId", correlationID,
+				"eventId", event.GetId(),
+				"event", event.GetEvent(),
+				"roomName", roomName,
+			)
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 
-		roomName := event.GetRoom().GetName()
 		if err := syncer.SyncRoom(r.Context(), roomName, correlationID); err != nil {
 			logger.ErrorContext(r.Context(), "sync voice room failed",
 				"correlationId", correlationID,
@@ -86,6 +94,15 @@ func LiveKitWebhook(syncer RoomSyncer, keys auth.KeyProvider, logger *slog.Logge
 			problem.Write(w, r, http.StatusInternalServerError, "Error interno", "No pudimos procesar el aviso de la sala de voz.")
 			return
 		}
+		// Info: es lo que dice qué instancia atendió el webhook. El "fanned
+		// out" del consumer lo loguean todas las instancias, no distingue a
+		// ésta. El correlationId lo une con el de las demás.
+		logger.InfoContext(r.Context(), "livekit webhook processed",
+			"correlationId", correlationID,
+			"eventId", event.GetId(),
+			"event", event.GetEvent(),
+			"roomName", roomName,
+		)
 		w.WriteHeader(http.StatusOK)
 	}
 }

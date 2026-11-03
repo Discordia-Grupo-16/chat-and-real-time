@@ -191,6 +191,82 @@ voz no necesitan LiveKit.
 La sesión de voz de cada usuario se guarda en la colección `voiceSessions`
 (una por usuario): unirse a otro canal saca al usuario del anterior.
 
+### Participantes de cada canal
+
+Para ver quién está en un canal de voz sin estar adentro (SCRUM-54), `chat`
+guarda una foto de cada sala en la colección `voiceRooms` (un documento por
+canal) y la mantiene al día con los avisos de LiveKit:
+
+- `POST /webhooks/livekit` lo llama LiveKit, no un cliente. Se autentica por
+  la firma del header `Authorization` (el mismo secret que firma los tokens),
+  así que en el gateway va como ruta pública. Con `participant_joined`,
+  `participant_left`, `participant_connection_aborted` o `room_finished`
+  relee la sala entera y guarda esa foto; cualquier otro evento responde `200`
+  sin hacer nada. Si algo falla responde `500` y LiveKit reintenta. Solo
+  existe si la voz está configurada.
+- Después de guardar publica `chat.voice.participants-changed`; cada
+  instancia lo recibe y empuja el frame `voice-participants.updated` a sus
+  clientes conectados al servidor.
+- `GET /servers/{serverId}/voice-participants` devuelve la foto actual (solo
+  las salas con gente) a quien sea miembro activo del servidor con
+  `VIEW_CHANNEL`; si no, `403`. Sin voz configurada responde `200` con
+  `data: []`.
+
+El diseño completo (por qué se relee la sala, la marca de agua `syncedAt` y
+qué hace el cliente con cada frame) está en
+[`arquitectura/protocolo-tiempo-real.md`](arquitectura/protocolo-tiempo-real.md).
+
+**Cómo se ve en los logs.** La instancia que atiende el webhook deja una línea
+en `info` cuando termina de procesarlo, y solo ella:
+
+```json
+{"time":"…","level":"INFO","msg":"livekit webhook processed","correlationId":"…","eventId":"EV_…","event":"participant_joined","roomName":"<channelId>"}
+```
+
+Con varias instancias (`docker-compose.multichat`), el prefijo de
+`docker compose logs` dice cuál fue (`chat-service` o `chat-service-2`).
+Después, **todas** las instancias loguean el reparto del evento a sus propios
+clientes, con el mismo `correlationId`, así que ése es el hilo para seguirlo
+entre instancias; pero no distingue a la que atendió el webhook:
+
+```json
+{"level":"INFO","msg":"voice participants fanned out","eventId":"…","correlationId":"…","channelId":"…","participants":1}
+```
+
+Los avisos que no cambian la lista (`track_published`, `room_started`, etc.)
+se responden `200` y solo dejan `livekit webhook ignored` con
+`LOG_LEVEL=debug`. Un aviso con firma inválida deja `livekit webhook rejected`
+(warn) y uno que falló al procesarse, `sync voice room failed` (error), los
+dos con `correlationId`. Que la sala no sea un canal de voz conocido también
+termina en `livekit webhook processed`, porque la respuesta es `200`; el
+motivo (`voice room sync skipped`) solo se ve con `LOG_LEVEL=debug`. Del lado
+de LiveKit, cada aviso queda como `sent webhook` con el `event` y el
+`statusCode` que contestó `chat`:
+
+```bash
+docker compose logs -f livekit chat-service
+```
+
+**Cómo probarlo con dos navegadores.** Con el compose levantado:
+
+1. En el navegador A, iniciá sesión con un usuario y unite a un canal de voz.
+2. En los logs de `livekit` tiene que aparecer `sent webhook` con
+   `"event": "participant_joined"` y `"statusCode": 200`; en los de `chat`,
+   `livekit webhook processed` (la instancia que lo atendió) y
+   `voice participants fanned out` con `"participants": 1` (todas).
+3. En el navegador B (otro usuario, miembro del mismo servidor), abrí el
+   servidor: tiene que ver al usuario A en el canal, sin haberse unido.
+4. Si el cliente todavía no pinta la lista, pedí la foto a mano. El `X-User-Id`
+   es el del usuario B; en el compose de este repo no hay gateway, así que se
+   le pasa directo a `chat`:
+
+   ```bash
+   curl -H "X-User-Id: <uuid del usuario B>"      http://localhost:8080/servers/<serverId>/voice-participants
+   ```
+
+5. Cerrá la pestaña de A: `participant_left` y un frame nuevo con la lista
+   vacía. La sala queda guardada con `participants: []`, no se borra.
+
 ## Docker
 
 ```bash
@@ -234,6 +310,21 @@ actualizá el `.env` y volvé a levantar.
 Con la IP de la red también se conecta un teléfono en el mismo Wi-Fi (dejá
 pasar 7880, 7881 y 7882/udp en el firewall); un navegador de otra máquina
 necesita HTTPS para usar el micrófono.
+
+**Webhook hacia `chat`.** El `livekit` local manda sus avisos de sala a la URL
+de `LIVEKIT_WEBHOOK_URL` (en el `.env`; ver `.env.example`). El compose se la
+pasa a LiveKit en la variable `LIVEKIT_CONFIG`, que lleva la sección `webhook`
+del config en YAML, así no hace falta montar un archivo y `--dev` sigue
+poniendo las claves `devkey`/`secret`. Tiene que ser una URL que alcance el
+contenedor de `livekit`, no `localhost`:
+
+| Cómo se levanta | `LIVEKIT_WEBHOOK_URL` |
+|---|---|
+| Compose de este repo, sin gateway (default si no la definís) | `http://chat-service:8080/webhooks/livekit` |
+| Stack completo de `discordia-docs/infra`, por el gateway | `http://api-gateway:8080/api/v1/webhooks/livekit` |
+
+Con LiveKit Cloud no se usa: el webhook se configura en el panel del proyecto
+apuntando a una URL pública del gateway.
 
 Para probar contra **LiveKit Cloud**, poné en `LIVEKIT_URL`, `LIVEKIT_API_KEY`
 y `LIVEKIT_API_SECRET` la URL `wss://` y las claves del proyecto (son
