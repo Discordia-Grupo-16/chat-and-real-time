@@ -8,6 +8,9 @@ import (
 // ChannelTypeVoice es el tipo de un canal de voz en la proyección.
 const ChannelTypeVoice = "voice"
 
+// ChannelTypeText es el tipo de un canal de texto en la proyección.
+const ChannelTypeText = "text"
+
 // VoiceDisconnectReason es el valor del atributo "disconnectReason" que chat
 // escribe en el participante de LiveKit antes de sacarlo (SCRUM-51). El
 // cliente lo lee para explicarle al usuario por qué salió de la llamada. El

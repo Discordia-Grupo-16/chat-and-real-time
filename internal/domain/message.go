@@ -10,6 +10,11 @@ import (
 var ErrAfterAnchorNotFound = errors.New("after anchor not found in channel")
 var ErrBeforeAnchorNotFound = errors.New("before anchor not found in channel")
 
+// ErrMessageNotFound es un mensaje que no existe en el canal pedido. Un
+// mensaje de otro canal cuenta como inexistente: el id solo se resuelve dentro
+// del canal contra el que se autorizó.
+var ErrMessageNotFound = errors.New("message not found in channel")
+
 // Message es un mensaje ya aceptado en un canal: pasó CA2/CA4 (y CA3 cuando
 // exista la proyección de SCRUM-137). Es lo que se persiste en la colección
 // messages y lo que viaja en chat.message.sent.

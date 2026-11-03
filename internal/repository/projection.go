@@ -40,6 +40,15 @@ func MembershipsIndexes() []mongo.IndexModel {
 	}
 }
 
+// ChannelsIndexes es el índice que usa TextChannels: los canales de un conjunto
+// de servidores, sin recorrer la colección. Hasta SCRUM-75 channels se
+// consultaba solo por _id.
+func ChannelsIndexes() []mongo.IndexModel {
+	return []mongo.IndexModel{
+		{Keys: bson.D{{Key: "serverId", Value: 1}}},
+	}
+}
+
 // ProjectionStore es la proyección local de autorización: la copia de
 // canales y membresías que chat arma con los eventos de community.
 //
@@ -229,6 +238,38 @@ func (s *ProjectionStore) Channel(ctx context.Context, channelID string) (domain
 		return domain.Channel{}, domain.ErrChannelNotFound
 	}
 	return domain.Channel{ID: doc.ID, ServerID: doc.ServerID, Name: doc.Name, Type: doc.Type}, nil
+}
+
+// TextChannels devuelve los canales de texto no borrados de serverIDs. Son los
+// que pueden tener mensajes sin leer: un canal de voz no tiene historial.
+//
+// Quien llama pasa los servidores que el usuario puede ver (ActiveServers), así
+// que esta consulta no autoriza nada.
+func (s *ProjectionStore) TextChannels(ctx context.Context, serverIDs []string) ([]domain.Channel, error) {
+	if len(serverIDs) == 0 {
+		return nil, nil
+	}
+
+	cur, err := s.channels.Find(ctx, bson.D{
+		{Key: "serverId", Value: bson.D{{Key: "$in", Value: serverIDs}}},
+		{Key: "type", Value: domain.ChannelTypeText},
+		{Key: "deletedAt", Value: nil},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("find text channels: %w", err)
+	}
+	defer cur.Close(ctx)
+
+	var docs []channelDoc
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, fmt.Errorf("decode text channels: %w", err)
+	}
+
+	channels := make([]domain.Channel, len(docs))
+	for i, d := range docs {
+		channels[i] = domain.Channel{ID: d.ID, ServerID: d.ServerID, Name: d.Name, Type: d.Type}
+	}
+	return channels, nil
 }
 
 // IsActiveMember indica si userID es miembro activo de serverID.

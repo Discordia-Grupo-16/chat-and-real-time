@@ -47,6 +47,8 @@ func main() {
 	if err := repository.EnsureIndexes(ctx, db, repository.IndexSpecs{
 		repository.MessagesCollection:      repository.MessagesIndexes(),
 		repository.MembershipsCollection:   repository.MembershipsIndexes(),
+		repository.ChannelsCollection:      repository.ChannelsIndexes(),
+		repository.ReadStatesCollection:    repository.ReadStatesIndexes(),
 		repository.VoiceSessionsCollection: repository.VoiceSessionsIndexes(),
 	}); err != nil {
 		logger.Error("mongo ensure indexes failed", "error", err)
