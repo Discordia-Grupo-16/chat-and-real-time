@@ -32,6 +32,24 @@ type RoomAdmin interface {
 	Evict(ctx context.Context, e Eviction) error
 	// DeleteRoom corta a todos los participantes. "No encontrado" devuelve nil.
 	DeleteRoom(ctx context.Context, roomName string) error
+	// ListParticipants returns who is connected to the room, ordered by
+	// JoinedAt. Participants that are already DISCONNECTED are left out, and a
+	// room that no longer exists is an empty list, not an error (SCRUM-54, W9).
+	ListParticipants(ctx context.Context, roomName string) ([]domain.VoiceParticipant, error)
+}
+
+// RosterStore keeps the last snapshot of each voice room, so that any instance
+// can answer who is connected without asking LiveKit (SCRUM-54, W6).
+// *repository.VoiceRoomStore implements it.
+type RosterStore interface {
+	// Save stores room only if its SyncedAt is newer than the one already
+	// stored. applied is false when a newer snapshot was already there, which
+	// is not an error. An empty room is stored as empty, not deleted (W8).
+	Save(ctx context.Context, room domain.VoiceRoom) (applied bool, err error)
+	// ByServer returns the rooms of serverID that have at least one participant.
+	ByServer(ctx context.Context, serverID string) ([]domain.VoiceRoom, error)
+	// DeleteByChannel deletes the snapshot of a deleted channel.
+	DeleteByChannel(ctx context.Context, channelID string) error
 }
 
 // SessionSwapper registra la sala nueva de un usuario.

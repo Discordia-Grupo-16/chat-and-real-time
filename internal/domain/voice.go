@@ -41,6 +41,26 @@ type VoiceSession struct {
 	JoinedAt  time.Time // UTC, momento de la firma
 }
 
+// VoiceParticipant is someone connected to a voice room. UserID is the LiveKit
+// identity, which the token signer sets to the userId (SCRUM-51). It carries no
+// mute or speaking state: those belong to the call (SCRUM-54, W15).
+type VoiceParticipant struct {
+	UserID   string
+	JoinedAt time.Time // UTC, as reported by LiveKit
+}
+
+// VoiceRoom is the last snapshot chat saved of who is in a voice channel's room.
+// The room name is the ChannelID.
+type VoiceRoom struct {
+	ChannelID    string
+	ServerID     string
+	Participants []VoiceParticipant // ordered by JoinedAt; empty when the room is empty
+	// SyncedAt is taken before reading the room from LiveKit, and it is the
+	// watermark that keeps an older snapshot from overwriting a newer one
+	// (SCRUM-54, W7).
+	SyncedAt time.Time
+}
+
 // VoiceToken es lo que se le devuelve al cliente para conectarse a la sala.
 type VoiceToken struct {
 	Token     string

@@ -48,6 +48,7 @@ func main() {
 		repository.MessagesCollection:      repository.MessagesIndexes(),
 		repository.MembershipsCollection:   repository.MembershipsIndexes(),
 		repository.VoiceSessionsCollection: repository.VoiceSessionsIndexes(),
+		repository.VoiceRoomsCollection:    repository.VoiceRoomsIndexes(),
 	}); err != nil {
 		logger.Error("mongo ensure indexes failed", "error", err)
 		os.Exit(1)

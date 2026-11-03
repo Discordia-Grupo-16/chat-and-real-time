@@ -1,9 +1,13 @@
 package livekit
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/livekit/protocol/livekit"
 	lksdk "github.com/livekit/server-sdk-go/v2"
@@ -62,6 +66,36 @@ func (a *RoomAdmin) DeleteRoom(ctx context.Context, roomName string) error {
 		return fmt.Errorf("livekit: delete room: %w", err)
 	}
 	return nil
+}
+
+// ListParticipants returns who is connected to the room, ordered by JoinedAt
+// (ties broken by user id so the order is stable). Participants in the
+// DISCONNECTED state are dropped: right after a participant_left the room can
+// still list the one that is leaving. A room that does not exist (it already
+// closed) is an empty list.
+func (a *RoomAdmin) ListParticipants(ctx context.Context, roomName string) ([]domain.VoiceParticipant, error) {
+	res, err := a.client.ListParticipants(ctx, &livekit.ListParticipantsRequest{Room: roomName})
+	if isNotFound(err) {
+		return []domain.VoiceParticipant{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("livekit: list participants: %w", err)
+	}
+
+	participants := make([]domain.VoiceParticipant, 0, len(res.GetParticipants()))
+	for _, p := range res.GetParticipants() {
+		if p.GetState() == livekit.ParticipantInfo_DISCONNECTED {
+			continue
+		}
+		participants = append(participants, domain.VoiceParticipant{
+			UserID:   p.GetIdentity(),
+			JoinedAt: time.Unix(p.GetJoinedAt(), 0).UTC(),
+		})
+	}
+	slices.SortFunc(participants, func(x, y domain.VoiceParticipant) int {
+		return cmp.Or(x.JoinedAt.Compare(y.JoinedAt), strings.Compare(x.UserID, y.UserID))
+	})
+	return participants, nil
 }
 
 // isNotFound dice si LiveKit respondió que la sala o el participante no
