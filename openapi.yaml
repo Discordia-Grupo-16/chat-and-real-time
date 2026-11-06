@@ -156,8 +156,9 @@ paths:
 
         Una vez abierto el socket, los frames que viajan por él son
         `MessageSendFrame` (cliente → servidor) y
-        `MessageAckFrame` / `MessageCreatedFrame` / `ErrorFrame`
-        (servidor → cliente). Ver
+        `MessageAckFrame` / `MessageCreatedFrame` / `InvalidateFrame` /
+        `ErrorFrame` (servidor → cliente). Un cliente ignora los frames de
+        un `type` que no conoce, así que sumar frames no rompe a los viejos. Ver
         [`arquitectura/protocolo-tiempo-real.md`](arquitectura/protocolo-tiempo-real.md)
         para la máquina de estados completa.
       responses:
@@ -436,6 +437,55 @@ components:
             Presente siempre, para que el emisor (y solo el emisor) pueda
             reconciliar este frame contra su propio envío optimista. Los
             demás clientes lo ignoran.
+
+    InvalidateFrame:
+      type: object
+      description: >
+        Servidor → cliente. Avisa que algo que el cliente tiene cargado quedó
+        viejo (ADR-0017). **No lleva el dato nuevo**: el cliente lo vuelve a
+        pedir por HTTP con la misma función que ya usa, porque la fuente es
+        `community` o `identity` y no `chat`. Un aviso repetido o fuera de
+        orden solo provoca una relectura.
+
+        Llega por dos caminos: a las conexiones suscriptas a `serverId`
+        (cambios de un servidor), o a todas las conexiones de un usuario sin
+        importar sus suscripciones (cambios que lo afectan a él, como perder
+        el acceso a un servidor). El cliente no distingue el camino.
+
+        Se genera al aplicar eventos del bus
+        (`discordia-docs/arquitectura/eventos.md`, nota 7). Los eventos que
+        todavía no existen no producen avisos. Un cliente que estuvo
+        desconectado se perdió los avisos: al reconectar vuelve a pedir todo
+        lo que tiene cargado.
+      required: [type, resources]
+      properties:
+        type:
+          type: string
+          enum: [invalidate]
+        resources:
+          type: array
+          minItems: 1
+          description: >
+            Qué hay que volver a pedir. Es un conjunto abierto: el cliente
+            ignora los valores que no conoce. `servers` y `profile` no son de
+            un servidor y van sin `serverId`; los demás van con él.
+          items:
+            type: string
+            example: members
+            description: >
+              Hoy: `servers`, `server`, `channels`, `permissions`, `members`,
+              `bans`, `profile` y `ownershipTransfers`.
+        serverId:
+          type: string
+          format: uuid
+          description: Servidor al que se refieren los recursos.
+        userId:
+          type: string
+          format: uuid
+          description: >
+            De quién cambió el perfil. Solo está cuando un perfil es la causa
+            del aviso, para que el cliente descarte el que tiene guardado de
+            esa persona antes de volver a pedir los miembros.
 
     ErrorFrame:
       type: object

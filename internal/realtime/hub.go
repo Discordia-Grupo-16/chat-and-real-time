@@ -20,9 +20,14 @@ import (
 // membresía (SubscribeUser / UnsubscribeUser, que dispara el relevo
 // chat.membership.changed del bus).
 //
-// En CP2, con permisos por canal, un miembro puede no ver todos los canales
-// del servidor: ahí el broadcast tiene que filtrar por canal o la
-// suscripción bajar a ese nivel.
+// Con permisos por canal (ADR-0012, SCRUM-66, todavía sin implementar) un
+// miembro puede no ver todos los canales del servidor: ahí el broadcast tiene
+// que filtrar por canal o la suscripción bajar a ese nivel.
+//
+// Además del servidor, un frame puede ir a un usuario (SendToUser): llega a
+// todas sus conexiones sin pasar por las suscripciones. Lo necesitan los
+// avisos que no pueden depender de ellas, como el de quien acaba de perder el
+// acceso a un servidor y ya fue desuscripto (ADR-0017).
 //
 // Además de broadcast y suscripciones, el hub cierra las conexiones de un
 // usuario a pedido del bus (CloseUser), con el código de cierre que le pasen.
@@ -34,6 +39,7 @@ type Hub struct {
 	hasUserCh    chan hasUserQuery
 	closeUserCh  chan closeUserRequest
 	broadcastCh  chan broadcastMsg
+	userCastCh   chan userCastMsg
 	unicastCh    chan unicastMsg
 	shutdownCh   chan chan struct{}
 
@@ -73,6 +79,11 @@ type broadcastMsg struct {
 	payload  []byte
 }
 
+type userCastMsg struct {
+	userID  string
+	payload []byte
+}
+
 type unicastMsg struct {
 	conn    *Conn
 	payload []byte
@@ -89,6 +100,7 @@ func NewHub() *Hub {
 		hasUserCh:    make(chan hasUserQuery),
 		closeUserCh:  make(chan closeUserRequest),
 		broadcastCh:  make(chan broadcastMsg),
+		userCastCh:   make(chan userCastMsg),
 		unicastCh:    make(chan unicastMsg),
 		shutdownCh:   make(chan chan struct{}),
 		conns:        make(map[*Conn]struct{}),
@@ -152,6 +164,16 @@ func (h *Hub) Run(ctx context.Context) {
 				default:
 					// Cliente lento: en vez de bloquear el broadcast para
 					// todos los demás suscriptos, se lo descarta.
+					h.closeConn(c)
+				}
+			}
+		case msg := <-h.userCastCh:
+			for c := range h.users[msg.userID] {
+				select {
+				case c.send <- msg.payload:
+				default:
+					// Mismo criterio que Broadcast. closeConn saca a c de
+					// h.users[msg.userID] mientras se itera: válido en Go.
 					h.closeConn(c)
 				}
 			}
@@ -291,6 +313,15 @@ func (h *Hub) CloseUser(userID string, openedBefore time.Time, code int, reason 
 // lleno se descarta en vez de dejar que trabe el broadcast.
 func (h *Hub) Broadcast(serverID string, payload []byte) {
 	h.broadcastCh <- broadcastMsg{serverID: serverID, payload: payload}
+}
+
+// SendToUser encola payload para todas las conexiones abiertas de userID en
+// esta instancia (un usuario puede tener varias pestañas), estén o no
+// suscriptas a algún servidor. Que el usuario no tenga ninguna es el caso
+// normal en las N-1 instancias que no lo tienen conectado, no un error. Un
+// buffer de salida lleno descarta la conexión, igual que en Broadcast.
+func (h *Hub) SendToUser(userID string, payload []byte) {
+	h.userCastCh <- userCastMsg{userID: userID, payload: payload}
 }
 
 // SendToConn encola payload para c en particular, no para todos los

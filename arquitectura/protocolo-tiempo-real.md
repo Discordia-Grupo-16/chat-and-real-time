@@ -30,13 +30,14 @@ del emisor es la única que valida, persiste y hace de origen del evento;
 las demás instancias se enteran por el bus, igual que la propia instancia
 emisora en su rol de suscriptora.
 
-## Los cuatro frames
+## Los frames
 
 | Frame | Dirección | Cuándo |
 | --- | --- | --- |
 | `MessageSendFrame` | cliente → servidor | El usuario manda un mensaje. |
 | `MessageAckFrame` | servidor → emisor | Justo después de persistir en Mongo, antes del round-trip por el bus. Confirma `clientMessageId` → `messageId`. |
 | `MessageCreatedFrame` | servidor → todas las conexiones de los miembros del servidor del canal, incluido el emisor (ver "Quién recibe qué") | Cuando la instancia recibe `chat.message.sent` del bus (para el emisor, es el mismo camino que para cualquier otro cliente — sin eco local). |
+| `InvalidateFrame` | servidor → los suscriptos a un servidor, o todas las conexiones de un usuario (ver "Avisos de UI") | Cuando cambió algo de `community` o `identity` que el cliente tiene cargado. No lleva el dato: el cliente lo vuelve a pedir por HTTP. |
 | `ErrorFrame` | servidor → emisor | Si `MessageSendFrame` no pasa validación. Siempre síncrono, nunca pasa por el bus. |
 
 **Por qué existen dos confirmaciones distintas para el emisor** (`ack` y
@@ -155,6 +156,43 @@ nada.
 - **Irse de un servidor borra el bitmask.** Quien vuelve a entrar no recupera
   los permisos que tenía: hacen falta los nuevos. Es a propósito, porque el
   rol por defecto pudo haber cambiado mientras no estaba.
+
+## Avisos de UI
+
+Decisión en el [ADR-0017](https://github.com/Discordia-Grupo-16/discordia-docs/blob/develop/adr/0017-eventos-de-ui-por-el-websocket.md)
+(`discordia-docs`). Reemplaza el polling de 5 s del front: cuando cambia algo
+que el cliente tiene cargado, `chat` le manda un `InvalidateFrame` y el
+cliente vuelve a pedirlo por HTTP.
+
+```json
+{ "type": "invalidate", "serverId": "0f4e…", "resources": ["members", "bans"] }
+```
+
+- **El frame no lleva el dato.** Si el dato es de `community` o `identity`,
+  esos servicios siguen siendo la única fuente y por el bus no viaja nada
+  personal. Los frames con datos (mensajes, lectura, voz) son los que tienen
+  a `chat` como fuente, y los define cada historia.
+- **Dos formas de entregarlo.** A los suscriptos a un servidor (`Hub.Broadcast`),
+  para los cambios del servidor, o a todas las conexiones de un usuario
+  (`Hub.SendToUser`), para los que lo afectan a él. La segunda existe porque
+  hay avisos que no pueden depender de las suscripciones: a quien expulsan, el
+  relevo `chat.membership.changed` lo desuscribe de forma asincrónica y un
+  `Broadcast` puede llegarle o no.
+- **`resources` es un conjunto abierto.** El cliente ignora los valores que no
+  conoce, igual que ignora un `type` de frame que no conoce. Hoy: `servers`,
+  `server`, `channels`, `permissions`, `members`, `bans`, `profile` y
+  `ownershipTransfers`. `servers` y `profile` van sin `serverId`.
+- **`userId` es opcional** y solo está cuando un perfil es la causa: sirve
+  para que el cliente descarte el perfil guardado de esa persona.
+- **Idempotente por construcción.** Un aviso repetido o fuera de orden solo
+  provoca una relectura.
+- **Los avisos no se reponen.** Una conexión cortada se pierde los que pasaron
+  mientras tanto, y el bus no tiene replay. Por eso el cliente, al reconectar
+  y al volver a la pestaña, vuelve a pedir todo lo que tiene cargado, y deja
+  un polling de respaldo cada 60 s.
+- **Quién no está suscripto a un servidor** (por ejemplo, sin `VIEW_CHANNEL`)
+  no recibe los avisos con alcance de servidor; sí los que le llegan por
+  `SendToUser`.
 
 ## Ciclo de vida de un `MessageSendFrame`
 

@@ -15,6 +15,40 @@ const (
 
 	// FrameTypeError es el discriminador de ErrorFrame.
 	FrameTypeError = "error"
+
+	// FrameTypeInvalidate es el discriminador de InvalidateFrame.
+	FrameTypeInvalidate = "invalidate"
+)
+
+// Recursos de InvalidateFrame.Resources (ADR-0017): lo que el cliente tiene
+// que volver a pedir por HTTP. Es un conjunto abierto: el cliente ignora los
+// que no conoce, así que sumar uno no rompe a un cliente viejo.
+const (
+	// ResourceServers es la lista de servidores del usuario.
+	ResourceServers = "servers"
+
+	// ResourceServer es el servidor en sí (nombre, ícono, dueño).
+	ResourceServer = "server"
+
+	// ResourceChannels es la lista de canales de un servidor.
+	ResourceChannels = "channels"
+
+	// ResourcePermissions son los permisos efectivos del usuario en un
+	// servidor.
+	ResourcePermissions = "permissions"
+
+	// ResourceMembers es la lista de miembros de un servidor.
+	ResourceMembers = "members"
+
+	// ResourceBans es la lista de baneos de un servidor.
+	ResourceBans = "bans"
+
+	// ResourceProfile es el perfil del propio usuario.
+	ResourceProfile = "profile"
+
+	// ResourceOwnershipTransfers son las transferencias de propiedad
+	// pendientes que tiene el usuario como destinatario.
+	ResourceOwnershipTransfers = "ownershipTransfers"
 )
 
 // Códigos de ErrorFrame.error.code, del contrato en openapi.yaml.
@@ -63,6 +97,22 @@ type MessageCreatedFrame struct {
 	Content         string    `json:"content"`
 	CreatedAt       time.Time `json:"createdAt"`
 	ClientMessageID string    `json:"clientMessageId"`
+}
+
+// InvalidateFrame avisa que algo que el cliente tiene cargado quedó viejo. No
+// lleva el dato nuevo: el cliente lo vuelve a pedir por HTTP a quien es su
+// fuente (community, identity), así chat no copia datos de otros servicios y
+// un aviso repetido o desordenado solo provoca una relectura (ADR-0017). Forma:
+// `components/schemas/InvalidateFrame` en openapi.yaml.
+type InvalidateFrame struct {
+	Type string `json:"type"`
+	// ServerID es el servidor al que se refieren los recursos. Falta con
+	// ResourceServers y ResourceProfile, que no son de un servidor.
+	ServerID  string   `json:"serverId,omitempty"`
+	Resources []string `json:"resources"`
+	// UserID es de quién cambió el perfil. Solo va cuando un perfil es la
+	// causa, para que el cliente descarte el que tiene guardado de esa persona.
+	UserID string `json:"userId,omitempty"`
 }
 
 // ErrorFrame es el rechazo de un MessageSendFrame, siempre al mismo socket
