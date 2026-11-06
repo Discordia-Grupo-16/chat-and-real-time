@@ -379,6 +379,74 @@ func TestUnread_EachChannelCarriesItsServerSoTheClientCanDeriveTheServerIndicato
 	assert.Equal(t, testServerID, got[secondChannel].ServerID)
 }
 
+// rawUnreadItem devuelve el elemento del canal tal como viaja en el JSON, para
+// ver lo que un struct esconde: un campo en null y uno ausente se leen igual.
+func (f *readFixture) rawUnreadItem(t *testing.T, userID, channelID string) map[string]any {
+	t.Helper()
+	resp, raw := f.do(t, http.MethodGet, "/users/me/unread", userID, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var body struct {
+		Data []map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+	for _, item := range body.Data {
+		if item["channelId"] == channelID {
+			return item
+		}
+	}
+	require.Failf(t, "channel missing", "got = %s, want an item for %s", raw, channelID)
+	return nil
+}
+
+// El cliente ordena lo leído contra el último mensaje por (fecha, id), porque
+// los UUID v4 no se pueden ordenar. Sin las dos fechas no sabría qué hacer con
+// un read-state.updated que apunta a un mensaje distinto del último.
+func TestUnread_CarriesTheDatesTheClientOrdersReadsBy(t *testing.T) {
+	first := readMsg(1, testChannelID, testServerID, otherUserID)
+	second := readMsg(2, testChannelID, testServerID, otherUserID)
+	f := newReadFixture(t, first)
+	path, body := putRead(testChannelID, first.ID)
+	resp, raw := f.do(t, http.MethodPut, path, testUserID, body)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	f.messages.msgs = append(f.messages.msgs, second)
+
+	item := f.rawUnreadItem(t, testUserID, testChannelID)
+
+	assert.Equal(t, second.CreatedAt.Format(time.RFC3339Nano), item["lastMessageAt"],
+		"lastMessageAt has to be the date of the channel's last message")
+	assert.Equal(t, first.CreatedAt.Format(time.RFC3339Nano), item["lastReadAt"],
+		"lastReadAt has to be the date of the read message, not the time it was marked")
+}
+
+// null y no ausente: el contrato lo declara obligatorio, igual que
+// lastReadMessageId.
+func TestUnread_NeverReadChannelHasNullLastReadAt(t *testing.T) {
+	f := newReadFixture(t, readMsg(1, testChannelID, testServerID, otherUserID))
+
+	item := f.rawUnreadItem(t, testUserID, testChannelID)
+
+	value, present := item["lastReadAt"]
+	assert.True(t, present, "got = no lastReadAt key, want null")
+	assert.Nil(t, value)
+	assert.NotEmpty(t, item["lastMessageAt"], "a channel with messages always has a last message date")
+}
+
+// Las fechas salen en UTC, igual que las de los PUT y las del frame.
+func TestUnread_DatesAreInUTC(t *testing.T) {
+	msg := readMsg(1, testChannelID, testServerID, otherUserID)
+	msg.CreatedAt = msg.CreatedAt.In(time.FixedZone("ART", -3*60*60))
+	f := newReadFixture(t, msg)
+	path, body := putRead(testChannelID, msg.ID)
+	resp, raw := f.do(t, http.MethodPut, path, testUserID, body)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+
+	item := f.rawUnreadItem(t, testUserID, testChannelID)
+
+	want := msg.CreatedAt.UTC().Format(time.RFC3339Nano)
+	assert.Equal(t, want, item["lastMessageAt"])
+	assert.Equal(t, want, item["lastReadAt"])
+}
+
 func TestUnread_NothingToShowIsAnEmptyArrayNotNull(t *testing.T) {
 	f := newReadFixture(t)
 

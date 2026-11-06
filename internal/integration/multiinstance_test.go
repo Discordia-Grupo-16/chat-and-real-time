@@ -232,6 +232,7 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 	mux.HandleFunc("GET /api/v1/channels/{channelId}/messages",
 		transport.Messages(projection, messages, discardLogger))
 	mux.HandleFunc("PUT /channels/{channelId}/read", readStates.MarkRead)
+	mux.HandleFunc("GET /users/me/unread", readStates.Unread)
 
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -494,6 +495,7 @@ func TestIntegration_ReadStateReachesTheOtherSessionOnAnotherInstance(t *testing
 	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
+	var frameReadAt any
 	for name, session := range map[string]*websocket.Conn{"instancia A": sessionOnA, "instancia B": sessionOnB} {
 		frame := readFrame(t, session)
 		assert.Equal(t, realtime.FrameTypeReadStateUpdated, frame["type"], name)
@@ -506,5 +508,25 @@ func TestIntegration_ReadStateReachesTheOtherSessionOnAnotherInstance(t *testing
 		assert.Equal(t, channelID, state["channelId"], name)
 		assert.Equal(t, serverID, state["serverId"], name)
 		assert.Equal(t, stored.ID, state["lastReadMessageId"], name)
+		frameReadAt = state["lastReadAt"]
 	}
+
+	// Una sesión que se perdió el frame se pone al día con este GET al reconectar.
+	// El cliente compara una fecha con la otra, así que el mismo avance tiene que
+	// dar la misma fecha por los dos caminos, ya guardado en Mongo.
+	unreadReq, err := http.NewRequestWithContext(ctx, http.MethodGet, instanceB.httpURL+"/users/me/unread", nil)
+	require.NoError(t, err)
+	unreadReq.Header.Set("X-User-Id", reader)
+	unreadResp, err := http.DefaultClient.Do(unreadReq)
+	require.NoError(t, err)
+	defer func() { _ = unreadResp.Body.Close() }()
+	require.Equal(t, http.StatusOK, unreadResp.StatusCode)
+	var unread struct {
+		Data []map[string]any `json:"data"`
+	}
+	require.NoError(t, json.NewDecoder(unreadResp.Body).Decode(&unread))
+	require.Len(t, unread.Data, 1)
+	assert.Equal(t, frameReadAt, unread.Data[0]["lastReadAt"],
+		"got a different date than the frame for the same read")
+	assert.Equal(t, stored.CreatedAt.Format(time.RFC3339Nano), unread.Data[0]["lastMessageAt"])
 }
