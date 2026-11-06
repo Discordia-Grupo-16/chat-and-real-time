@@ -204,6 +204,71 @@ func (s *MessageStore) GetAfter(ctx context.Context, channelID, afterID string) 
 	return msgs, hasMore, nil
 }
 
+// Find devuelve el mensaje messageID del canal, o domain.ErrMessageNotFound si
+// no existe o es de otro canal. Filtrar por canal no es un detalle: es lo que
+// impide marcar como leído un canal con el id de un mensaje de uno al que el
+// usuario sí puede acceder.
+func (s *MessageStore) Find(ctx context.Context, channelID, messageID string) (domain.Message, error) {
+	var doc messageDoc
+	err := s.coll.FindOne(ctx, bson.D{
+		{Key: "_id", Value: messageID},
+		{Key: "channelId", Value: channelID},
+	}).Decode(&doc)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.Message{}, domain.ErrMessageNotFound
+	}
+	if err != nil {
+		return domain.Message{}, fmt.Errorf("find message: %w", err)
+	}
+	return toMessage(doc), nil
+}
+
+// LastMessages devuelve el último mensaje de cada canal de channelIDs, por
+// channelId. Un canal sin mensajes no aparece en el mapa.
+//
+// Es un $sort descendente por la misma tupla del índice {channelId, createdAt,
+// _id} seguido de un $group con $first: así Mongo recorre el índice al revés y
+// toma un solo mensaje por canal en vez de ordenar todos. "Último" usa el mismo
+// orden (createdAt, _id) que el historial y que domain.ReadState.Advances.
+func (s *MessageStore) LastMessages(ctx context.Context, channelIDs []string) (map[string]domain.Message, error) {
+	last := make(map[string]domain.Message, len(channelIDs))
+	if len(channelIDs) == 0 {
+		return last, nil
+	}
+
+	cur, err := s.coll.Aggregate(ctx, lastMessagesPipeline(channelIDs))
+	if err != nil {
+		return nil, fmt.Errorf("aggregate last messages: %w", err)
+	}
+	defer cur.Close(ctx)
+
+	var rows []struct {
+		Message messageDoc `bson:"message"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("decode last messages: %w", err)
+	}
+	for _, r := range rows {
+		last[r.Message.ChannelID] = toMessage(r.Message)
+	}
+	return last, nil
+}
+
+func lastMessagesPipeline(channelIDs []string) mongo.Pipeline {
+	return mongo.Pipeline{
+		{{Key: "$match", Value: bson.D{{Key: "channelId", Value: bson.D{{Key: "$in", Value: channelIDs}}}}}},
+		{{Key: "$sort", Value: bson.D{
+			{Key: "channelId", Value: -1},
+			{Key: "createdAt", Value: -1},
+			{Key: "_id", Value: -1},
+		}}},
+		{{Key: "$group", Value: bson.D{
+			{Key: "_id", Value: "$channelId"},
+			{Key: "message", Value: bson.D{{Key: "$first", Value: "$$ROOT"}}},
+		}}},
+	}
+}
+
 func toMessage(d messageDoc) domain.Message {
 	return domain.Message{
 		ID:              d.ID,

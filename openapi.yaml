@@ -249,6 +249,160 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /users/me/unread:
+    get:
+      summary: Estado de no leídos del usuario en todos sus canales
+      description: >
+        SCRUM-75. Un elemento por cada canal de texto no borrado, de un
+        servidor donde el usuario es miembro activo con `VIEW_CHANNEL`, que
+        tenga al menos un mensaje, ordenados por `channelId`. El indicador por
+        servidor (CA2) lo arma el cliente: un servidor es no leído si alguno
+        de sus canales lo es.
+
+        `unread` es `true` si el último mensaje del canal es de otro usuario y
+        es posterior al último leído, o si el canal nunca se marcó. Un canal
+        cuyo último mensaje es del propio usuario nunca es no leído.
+        `mentionCount` vale siempre `0` hasta que exista la optativa
+        "Menciones" (CA3).
+      operationId: getUnread
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+      responses:
+        '200':
+          description: Estado de lectura de cada canal visible con mensajes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ChannelUnread'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /channels/{channelId}/read:
+    put:
+      summary: Marcar un canal como leído hasta un mensaje
+      description: >
+        SCRUM-76, CA1. Adelanta el estado de lectura del usuario en el canal
+        hasta `messageId`. El estado solo avanza: si el usuario ya había leído
+        un mensaje igual o posterior, no cambia nada y la respuesta es `200`
+        con el estado vigente, que puede ser más nuevo que el pedido (un
+        reintento, o dos pestañas que marcan a la vez; no es un error).
+
+        Se autoriza antes de leer el body, con `VIEW_CHANNEL` (leer no pide
+        poder escribir): 404 por canal, 403 por membresía o permiso, y recién
+        después 400 por el body y 404 por el mensaje.
+      operationId: markChannelRead
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ChannelId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [messageId]
+              properties:
+                messageId:
+                  type: string
+                  format: uuid
+                  description: Último mensaje que el usuario vio. Tiene que ser de este canal.
+      responses:
+        '200':
+          description: Estado de lectura vigente del canal.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ReadState'
+        '400':
+          description: El body no es JSON o `messageId` no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >
+            El usuario no es miembro activo del servidor del canal, o le falta
+            `VIEW_CHANNEL`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: El canal no existe o fue borrado, o el mensaje no existe en ese canal.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /users/me/read-all:
+    put:
+      summary: Marcar como leídos todos los canales del usuario
+      description: >
+        SCRUM-76, CA2. Deja leído todo lo que hoy figura como no leído, en
+        todos los servidores. Es global: no hay variante por servidor. Sin
+        body. Solo avanza los canales que figuraban no leídos, así que es
+        idempotente: si no queda nada, responde `data: []`.
+      operationId: markAllRead
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+      responses:
+        '200':
+          description: Los estados que cambiaron, uno por canal que avanzó.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ReadState'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -560,6 +714,55 @@ components:
         - suspended
         - permissions_revoked
         - channel_deleted
+
+    ReadState:
+      type: object
+      required: [channelId, serverId, lastReadMessageId, lastReadAt]
+      description: >
+        Hasta qué mensaje leyó el usuario un canal. Es lo que devuelven los
+        `PUT` de lectura.
+      properties:
+        channelId:
+          type: string
+          format: uuid
+        serverId:
+          type: string
+          format: uuid
+        lastReadMessageId:
+          type: string
+          format: uuid
+        lastReadAt:
+          type: string
+          format: date-time
+          description: >
+            `createdAt` del mensaje `lastReadMessageId`, no la hora en que se
+            marcó. Junto con el id es la tupla que ordena los avances.
+
+    ChannelUnread:
+      type: object
+      required: [channelId, serverId, lastMessageId, lastReadMessageId, unread, mentionCount]
+      properties:
+        channelId:
+          type: string
+          format: uuid
+        serverId:
+          type: string
+          format: uuid
+        lastMessageId:
+          type: string
+          format: uuid
+          description: Último mensaje del canal.
+        lastReadMessageId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Último mensaje leído, o `null` si el usuario nunca marcó el canal.
+        unread:
+          type: boolean
+        mentionCount:
+          type: integer
+          minimum: 0
+          description: Siempre `0` hasta que exista la optativa "Menciones" (CA3 de SCRUM-75).
 
     ErrorResponse:
       type: object
