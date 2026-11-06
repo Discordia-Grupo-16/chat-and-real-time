@@ -102,14 +102,15 @@ func main() {
 	// demás instancias por el consumer de arriba.
 	messageStore := repository.NewMessageStore(db)
 	readStateStore := repository.NewReadStateStore(db)
+	publisher := bus.NewPublisher(busClient)
 	messageSend := transport.NewMessageSendHandler(
 		projection,
 		messageStore,
-		bus.NewPublisher(busClient),
+		publisher,
 		logger,
 		transport.WithReadStates(readStateStore),
 	)
-	readStates := transport.NewReadStates(projection, messageStore, readStateStore, logger)
+	readStates := transport.NewReadStates(projection, messageStore, readStateStore, publisher, logger)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)

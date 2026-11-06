@@ -206,6 +206,7 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 	require.NoError(t, repository.EnsureIndexes(ctx, db, repository.IndexSpecs{
 		repository.MessagesCollection:    repository.MessagesIndexes(),
 		repository.MembershipsCollection: repository.MembershipsIndexes(),
+		repository.ReadStatesCollection:  repository.ReadStatesIndexes(),
 	}))
 
 	projection := repository.NewProjectionStore(db)
@@ -220,7 +221,9 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = busClient.Close() })
 
-	sendHandler := transport.NewMessageSendHandler(projection, messages, bus.NewPublisher(busClient), discardLogger)
+	publisher := bus.NewPublisher(busClient)
+	sendHandler := transport.NewMessageSendHandler(projection, messages, publisher, discardLogger)
+	readStates := transport.NewReadStates(projection, messages, repository.NewReadStateStore(db), publisher, discardLogger)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", transport.WebSocket(hub,
@@ -228,6 +231,7 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 		sendHandler, discardLogger, cfg.MaxMessageLength))
 	mux.HandleFunc("GET /api/v1/channels/{channelId}/messages",
 		transport.Messages(projection, messages, discardLogger))
+	mux.HandleFunc("PUT /channels/{channelId}/read", readStates.MarkRead)
 
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -410,4 +414,97 @@ func TestIntegration_AbruptDisconnect_SystemRemainsStableAndMessageIsPersisted(t
 	require.NoError(t, json.NewDecoder(httpResp2.Body).Decode(&emptyBody))
 	assert.Empty(t, emptyBody.Data, "no debe haber mensajes después del segundo")
 	assert.False(t, emptyBody.HasMore)
+}
+
+// TestIntegration_ReadStateReachesTheOtherSessionOnAnotherInstance prueba el
+// CA1 de SCRUM-76 entre réplicas: el usuario tiene una sesión en cada instancia
+// y marca un canal contra una; la otra sesión pierde el indicador sin recargar.
+//
+// Es el test que protege la cola por instancia de chat.read-state.updated. Con
+// una cola compartida el evento lo consumiría una sola réplica y una de las dos
+// sesiones no recibiría nada. Con una sola instancia no se notaría.
+func TestIntegration_ReadStateReachesTheOtherSessionOnAnotherInstance(t *testing.T) {
+	testcontainers.SkipIfProviderIsNotHealthy(t)
+
+	ctx := context.Background()
+	suffix := uuid.NewString()[:8]
+
+	mongoContainer, err := tcmongodb.Run(ctx, "mongo:7")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mongoContainer.Terminate(ctx) })
+
+	rabbitContainer, err := tcrabbitmq.Run(ctx, "rabbitmq:4-management")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rabbitContainer.Terminate(ctx) })
+
+	mongoURI, err := mongoContainer.ConnectionString(ctx)
+	require.NoError(t, err)
+	amqpURL, err := rabbitContainer.AmqpURL(ctx)
+	require.NoError(t, err)
+
+	t.Setenv("SERVICE_NAME", "chat")
+	t.Setenv("RABBITMQ_URL", amqpURL)
+	t.Setenv("RABBITMQ_EXCHANGE", "discordia.events.chat-itest-"+suffix)
+	t.Setenv("RABBITMQ_DEAD_LETTER_EXCHANGE", "discordia.events.chat-itest-"+suffix+".dlx")
+
+	cfg := config.Config{
+		MongoURI:                    mongoURI,
+		MongoDB:                     "discordia_chat_itest_" + suffix,
+		MongoMaxPoolSize:            20,
+		MongoConnectTimeout:         10 * time.Second,
+		MongoServerSelectionTimeout: 10 * time.Second,
+		MongoOperationTimeout:       10 * time.Second,
+		MaxMessageLength:            2000,
+	}
+	instanceA := newServiceInstance(ctx, t, cfg)
+	instanceB := newServiceInstance(ctx, t, cfg)
+
+	serverID := uuid.NewString()
+	channelID := uuid.NewString()
+	reader := uuid.NewString()
+	author := uuid.NewString()
+	seedCommunityState(ctx, t, instanceA.busClient, instanceA.projection, serverID, channelID, reader, author)
+
+	// El mensaje se guarda directo: un envío por WebSocket les llevaría también
+	// un message.created a los sockets, y acá solo importa el frame de lectura.
+	stored, _, err := instanceA.messages.Create(ctx, domain.NewMessage(domain.Message{
+		ChannelID:       channelID,
+		ServerID:        serverID,
+		AuthorID:        author,
+		Content:         "para leer",
+		ClientMessageID: uuid.NewString(),
+	}, time.Now()))
+	require.NoError(t, err)
+
+	sessionOnA := instanceA.connectAs(t, reader)
+	sessionOnB := instanceB.connectAs(t, reader)
+	// El dial vuelve antes de que el hub registre la conexión, y SendToUser solo
+	// le llega a las registradas.
+	require.Eventually(t, func() bool {
+		return instanceA.hub.HasUser(reader) && instanceB.hub.HasUser(reader)
+	}, 5*time.Second, 20*time.Millisecond)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut,
+		instanceA.httpURL+"/channels/"+channelID+"/read",
+		strings.NewReader(`{"messageId":"`+stored.ID+`"}`))
+	require.NoError(t, err)
+	req.Header.Set("X-User-Id", reader)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	for name, session := range map[string]*websocket.Conn{"instancia A": sessionOnA, "instancia B": sessionOnB} {
+		frame := readFrame(t, session)
+		assert.Equal(t, realtime.FrameTypeReadStateUpdated, frame["type"], name)
+		assert.Equal(t, reader, frame["userId"], name)
+		states, ok := frame["states"].([]any)
+		require.True(t, ok, "%s: got = %v, want a list of states", name, frame["states"])
+		require.Len(t, states, 1, name)
+		state, ok := states[0].(map[string]any)
+		require.True(t, ok, name)
+		assert.Equal(t, channelID, state["channelId"], name)
+		assert.Equal(t, serverID, state["serverId"], name)
+		assert.Equal(t, stored.ID, state["lastReadMessageId"], name)
+	}
 }
