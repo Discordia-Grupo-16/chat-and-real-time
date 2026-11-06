@@ -23,8 +23,8 @@ import (
 
 const (
 	webhookAPIKey        = "devkey"
-	webhookAPISecret     = "secret-de-prueba-con-largo-suficiente" //nolint:gosec // clave falsa, solo para firmar en los tests
-	webhookOtherSecret   = "otro-secret-de-prueba-con-largo-suficiente"
+	webhookAPISecret     = "secret-de-prueba-con-largo-suficiente"      //nolint:gosec // clave falsa, solo para firmar en los tests
+	webhookOtherSecret   = "otro-secret-de-prueba-con-largo-suficiente" //nolint:gosec // clave falsa, solo para probar una firma inválida
 	webhookRoomName      = "9f1c0b6e-2a4d-4c1e-9b7a-1d2e3f4a5b6c"
 	webhookEventID       = "EV_test123"
 	webhookCorrelationID = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"
