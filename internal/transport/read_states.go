@@ -1,0 +1,320 @@
+package transport
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"sort"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/access"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/problem"
+)
+
+// ReadProjection es lo que los endpoints de lectura necesitan de la proyección
+// local: la autorización de un canal (para marcarlo) y los canales que el
+// usuario ve (para saber cuáles tienen no leídos). *repository.ProjectionStore
+// la implementa.
+type ReadProjection interface {
+	Authorization
+	ActiveServers(ctx context.Context, userID string) ([]string, error)
+	TextChannels(ctx context.Context, serverIDs []string) ([]domain.Channel, error)
+}
+
+// ReadMessages es lo que los endpoints de lectura necesitan de los mensajes.
+// *repository.MessageStore la implementa.
+type ReadMessages interface {
+	Find(ctx context.Context, channelID, messageID string) (domain.Message, error)
+	LastMessages(ctx context.Context, channelIDs []string) (map[string]domain.Message, error)
+}
+
+// ReadStateStore es el estado de lectura persistido. *repository.ReadStateStore
+// lo implementa.
+type ReadStateStore interface {
+	Advance(ctx context.Context, state domain.ReadState) (domain.ReadState, bool, error)
+	ListByUser(ctx context.Context, userID string) ([]domain.ReadState, error)
+	AdvanceMany(ctx context.Context, userID string, states []domain.ReadState) ([]domain.ReadState, error)
+}
+
+// maxReadBody acota el body del PUT: lleva un UUID, no hay nada que leer más
+// allá de unos cientos de bytes.
+const maxReadBody = 1 << 10
+
+// ReadStates atiende los endpoints de no leídos (SCRUM-75) y de marcar como
+// leído (SCRUM-76).
+type ReadStates struct {
+	projection ReadProjection
+	messages   ReadMessages
+	states     ReadStateStore
+	logger     *slog.Logger
+}
+
+// NewReadStates arma los handlers.
+func NewReadStates(projection ReadProjection, messages ReadMessages, states ReadStateStore, logger *slog.Logger) *ReadStates {
+	return &ReadStates{projection: projection, messages: messages, states: states, logger: logger}
+}
+
+type readStateResponse struct {
+	ChannelID         string    `json:"channelId"`
+	ServerID          string    `json:"serverId"`
+	LastReadMessageID string    `json:"lastReadMessageId"`
+	LastReadAt        time.Time `json:"lastReadAt"`
+}
+
+type channelUnreadResponse struct {
+	ChannelID         string  `json:"channelId"`
+	ServerID          string  `json:"serverId"`
+	LastMessageID     string  `json:"lastMessageId"`
+	LastReadMessageID *string `json:"lastReadMessageId"`
+	Unread            bool    `json:"unread"`
+	// MentionCount vale siempre 0 hasta que exista la optativa "Menciones":
+	// el CA3 de SCRUM-75 depende de ella. Está en el contrato desde ahora para
+	// que el cliente no cambie cuando llegue.
+	MentionCount int `json:"mentionCount"`
+}
+
+func toReadStateResponse(s domain.ReadState) readStateResponse {
+	return readStateResponse{
+		ChannelID:         s.ChannelID,
+		ServerID:          s.ServerID,
+		LastReadMessageID: s.LastReadMessageID,
+		LastReadAt:        s.LastReadAt.UTC(),
+	}
+}
+
+// Unread atiende GET /users/me/unread: un elemento por cada canal de texto
+// visible que tiene mensajes.
+func (h *ReadStates) Unread(w http.ResponseWriter, r *http.Request) {
+	userID, ok := requestUser(w, r)
+	if !ok {
+		return
+	}
+
+	snapshot, err := h.snapshot(r.Context(), userID)
+	if err != nil {
+		h.fail(w, r, "unread snapshot failed", err)
+		return
+	}
+
+	data := make([]channelUnreadResponse, len(snapshot))
+	for i, c := range snapshot {
+		item := channelUnreadResponse{
+			ChannelID:     c.channel.ID,
+			ServerID:      c.channel.ServerID,
+			LastMessageID: c.last.ID,
+			Unread:        c.unread,
+		}
+		if c.saved != nil {
+			id := c.saved.LastReadMessageID
+			item.LastReadMessageID = &id
+		}
+		data[i] = item
+	}
+	writeJSON(w, map[string]any{"data": data})
+}
+
+// MarkRead atiende PUT /channels/{channelId}/read: deja leído el canal hasta
+// el mensaje del body.
+//
+// Primero se autoriza y después se lee el body, en el mismo orden que el
+// historial: quien no puede ver el canal recibe 403 o 404 sin que se le mire
+// el pedido. Se pide VIEW_CHANNEL y no SEND_MESSAGES: leer no necesita poder
+// escribir.
+//
+// Que el estado ya estuviera más adelante no es un error. Contesta 200 con el
+// estado vigente, que es lo que el cliente necesita para quedar consistente.
+func (h *ReadStates) MarkRead(w http.ResponseWriter, r *http.Request) {
+	userID, ok := requestUser(w, r)
+	if !ok {
+		return
+	}
+	channelID := r.PathValue("channelId")
+
+	channel, err := access.AuthorizeChannel(r.Context(), h.projection, channelID, userID, domain.PermissionViewChannel)
+	switch {
+	case err == nil:
+	case errors.Is(err, domain.ErrChannelNotFound):
+		problem.NotFound(w, r, "canal no encontrado")
+		return
+	case errors.Is(err, access.ErrForbidden):
+		problem.Forbidden(w, r, "no tenés permiso para ver este canal")
+		return
+	default:
+		h.fail(w, r, "authorize channel failed", err)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxReadBody)
+	var body struct {
+		MessageID string `json:"messageId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		problem.BadRequest(w, r, "el body debe ser un JSON con messageId")
+		return
+	}
+	messageID, err := uuid.Parse(body.MessageID)
+	if err != nil {
+		problem.BadRequest(w, r, "messageId debe ser un UUID válido")
+		return
+	}
+
+	msg, err := h.messages.Find(r.Context(), channelID, messageID.String())
+	if errors.Is(err, domain.ErrMessageNotFound) {
+		problem.NotFound(w, r, "mensaje no encontrado en este canal")
+		return
+	}
+	if err != nil {
+		h.fail(w, r, "find message failed", err)
+		return
+	}
+
+	current, _, err := h.states.Advance(r.Context(), readStateOf(userID, channel, msg))
+	if err != nil {
+		h.fail(w, r, "advance read state failed", err)
+		return
+	}
+	writeJSON(w, map[string]any{"data": toReadStateResponse(current)})
+}
+
+// MarkAllRead atiende PUT /users/me/read-all: deja leído todo lo que hoy figura
+// como no leído, en todos los servidores (CA2 de SCRUM-76).
+//
+// Solo avanza los canales que figuraban no leídos. Uno cuyo último mensaje es
+// del propio usuario ya se ve leído, y tocarlo haría que "no había nada para
+// leer" respondiera con estados y, más adelante, publicara avisos de balde.
+func (h *ReadStates) MarkAllRead(w http.ResponseWriter, r *http.Request) {
+	userID, ok := requestUser(w, r)
+	if !ok {
+		return
+	}
+
+	snapshot, err := h.snapshot(r.Context(), userID)
+	if err != nil {
+		h.fail(w, r, "read-all snapshot failed", err)
+		return
+	}
+
+	var toRead []domain.ReadState
+	for _, c := range snapshot {
+		if c.unread {
+			toRead = append(toRead, readStateOf(userID, c.channel, c.last))
+		}
+	}
+	changed, err := h.states.AdvanceMany(r.Context(), userID, toRead)
+	if err != nil {
+		h.fail(w, r, "advance read states failed", err)
+		return
+	}
+
+	data := make([]readStateResponse, len(changed))
+	for i, s := range changed {
+		data[i] = toReadStateResponse(s)
+	}
+	writeJSON(w, map[string]any{"data": data})
+}
+
+// channelStatus es el estado de un canal visible para el usuario: su último
+// mensaje, hasta dónde leyó y si le falta leer.
+type channelStatus struct {
+	channel domain.Channel
+	last    domain.Message
+	saved   *domain.ReadState
+	unread  bool
+}
+
+// snapshot arma el estado de cada canal de texto que el usuario ve y que tiene
+// mensajes, ordenado por canal para que la respuesta sea estable.
+//
+// Los canales salen de ActiveServers, que ya exige membresía activa con
+// VIEW_CHANNEL: un servidor que el usuario no puede ver no aparece ni cuenta
+// para ningún indicador.
+func (h *ReadStates) snapshot(ctx context.Context, userID string) ([]channelStatus, error) {
+	servers, err := h.projection.ActiveServers(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("active servers: %w", err)
+	}
+	channels, err := h.projection.TextChannels(ctx, servers)
+	if err != nil {
+		return nil, fmt.Errorf("text channels: %w", err)
+	}
+	ids := make([]string, len(channels))
+	for i, c := range channels {
+		ids[i] = c.ID
+	}
+	lastByChannel, err := h.messages.LastMessages(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("last messages: %w", err)
+	}
+	saved, err := h.states.ListByUser(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("read states: %w", err)
+	}
+	savedByChannel := make(map[string]*domain.ReadState, len(saved))
+	for i := range saved {
+		savedByChannel[saved[i].ChannelID] = &saved[i]
+	}
+
+	out := make([]channelStatus, 0, len(channels))
+	for _, ch := range channels {
+		last, ok := lastByChannel[ch.ID]
+		if !ok {
+			continue
+		}
+		st := savedByChannel[ch.ID]
+		out = append(out, channelStatus{channel: ch, last: last, saved: st, unread: isUnread(userID, ch, last, st)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].channel.ID < out[j].channel.ID })
+	return out, nil
+}
+
+// isUnread: el último mensaje es de otro y está después de lo leído. Un canal
+// sin estado de lectura cuenta como no leído, y uno cuyo último mensaje es del
+// propio usuario nunca lo es: nadie tiene que "leer" lo que acaba de escribir.
+func isUnread(userID string, ch domain.Channel, last domain.Message, saved *domain.ReadState) bool {
+	if last.AuthorID == userID {
+		return false
+	}
+	if saved == nil {
+		return true
+	}
+	return readStateOf(userID, ch, last).Advances(*saved)
+}
+
+// readStateOf es el estado de lectura que deja al usuario al día hasta msg.
+func readStateOf(userID string, ch domain.Channel, msg domain.Message) domain.ReadState {
+	return domain.ReadState{
+		UserID:            userID,
+		ChannelID:         ch.ID,
+		ServerID:          ch.ServerID,
+		LastReadMessageID: msg.ID,
+		LastReadAt:        msg.CreatedAt,
+	}
+}
+
+// requestUser lee la identidad que puso el gateway. Contesta 401 y devuelve
+// false si falta o no es un UUID.
+func requestUser(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id, err := uuid.Parse(r.Header.Get("X-User-Id"))
+	if err != nil {
+		problem.Unauthorized(w, r, "falta X-User-Id o no es válido")
+		return "", false
+	}
+	return id.String(), true
+}
+
+// fail loguea la causa con el correlationId y contesta un 500 genérico: el
+// motivo va a los logs, no al cuerpo de la respuesta.
+func (h *ReadStates) fail(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	h.logger.ErrorContext(r.Context(), msg,
+		"correlationId", r.Header.Get("X-Correlation-Id"),
+		"channelId", r.PathValue("channelId"),
+		"error", err,
+	)
+	problem.Internal(w, r)
+}

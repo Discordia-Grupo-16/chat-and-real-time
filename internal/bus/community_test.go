@@ -122,6 +122,12 @@ func (p *projectionRecorder) CanViewServer(_ context.Context, serverID, userID s
 	return domain.HasPermission(p.lastPermissions(serverID, userID), domain.PermissionViewChannel), nil
 }
 
+// ActiveServers cumple bus.UserServersReader. Estos tests no miran los avisos
+// de perfil, que son los únicos que lo usan: ver ui_events_test.go.
+func (p *projectionRecorder) ActiveServers(context.Context, string) ([]string, error) {
+	return nil, nil
+}
+
 func (p *projectionRecorder) isActive(serverID, userID string) bool {
 	for i := len(p.memberships) - 1; i >= 0; i-- {
 		if m := p.memberships[i]; m.ServerID == serverID && m.UserID == userID {

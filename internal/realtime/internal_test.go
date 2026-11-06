@@ -258,3 +258,77 @@ func TestHub_SubscribeAfterTheHubClosedTheConnection_IsIgnored(t *testing.T) {
 	// esto además confirma que sigue atendiendo.
 	assert.False(t, hub.HasUser("user-1"))
 }
+
+func TestHub_SendToUser_DeliversToEveryConnectionOfThatUserOnly(t *testing.T) {
+	hub := runHub(t)
+	tab1 := rawConn(t, hub, "user-1")
+	tab2 := rawConn(t, hub, "user-1")
+	other := rawConn(t, hub, "user-2")
+
+	hub.SendToUser("user-1", []byte("aviso"))
+
+	assert.Equal(t, "aviso", string(received(tab1)))
+	assert.Equal(t, "aviso", string(received(tab2)), "un usuario con dos pestañas recibe en las dos")
+	assert.Nil(t, received(other))
+}
+
+// Es lo que distingue SendToUser de Broadcast: a quien acaban de expulsar el
+// relevo lo desuscribe del servidor, pero igual tiene que enterarse.
+func TestHub_SendToUser_DoesNotDependOnServerSubscriptions(t *testing.T) {
+	hub := runHub(t)
+	conn := rawConn(t, hub, "user-1") // registrada y sin suscribir a ningún servidor
+
+	hub.SendToUser("user-1", []byte("aviso"))
+
+	assert.Equal(t, "aviso", string(received(conn)))
+}
+
+func TestHub_SendToUser_WithoutConnections_IsANoOp(t *testing.T) {
+	hub := runHub(t)
+
+	assert.NotPanics(t, func() { hub.SendToUser("nadie", []byte("aviso")) })
+	// Si el hub se hubiera trabado, esta consulta no volvería.
+	assert.False(t, hub.HasUser("nadie"))
+}
+
+func TestHub_SendToUser_AfterTheConnectionClosed_DeliversNothing(t *testing.T) {
+	hub := runHub(t)
+	conn := rawConn(t, hub, "user-1")
+	hub.Unregister(conn)
+
+	assert.NotPanics(t, func() { hub.SendToUser("user-1", []byte("aviso")) })
+	assert.False(t, hub.HasUser("user-1"))
+}
+
+func TestHub_SendToUser_DropsConnectionOnceSendBufferIsFull(t *testing.T) {
+	origBuffer := sendBuffer
+	sendBuffer = 2
+	t.Cleanup(func() { sendBuffer = origBuffer })
+
+	hub := runHub(t)
+	// Conexión "cruda" a la que nadie le drena send: llena el buffer de
+	// forma determinística (ver TestHub_Broadcast_DropsConnectionOnceSendBufferIsFull).
+	conn := rawConn(t, hub, "user-1")
+
+	for i := 0; i < sendBuffer; i++ {
+		hub.SendToUser("user-1", []byte("msg"))
+	}
+	hub.SendToUser("user-1", []byte("uno de más"))
+	// Esta consulta solo se atiende después de que Run decidió qué hacer con
+	// la conexión, y a diferencia de received no le libera lugar al buffer.
+	assert.False(t, hub.HasUser("user-1"), "el cliente lento tiene que salir del índice por usuario")
+
+	sendClosed := func() bool {
+		for {
+			select {
+			case _, ok := <-conn.send:
+				if !ok {
+					return true
+				}
+			default:
+				return false
+			}
+		}
+	}
+	assert.Eventually(t, sendClosed, time.Second, 10*time.Millisecond)
+}

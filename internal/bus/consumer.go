@@ -17,6 +17,13 @@ type Broadcaster interface {
 	Broadcast(serverID string, payload []byte)
 }
 
+// UserSender empuja un payload a todas las conexiones de un usuario en esta
+// instancia, sin importar a qué servidores esté suscripto. *realtime.Hub lo
+// implementa.
+type UserSender interface {
+	SendToUser(userID string, payload []byte)
+}
+
 // SubscribeMessageSent registra el consumer de chat.message.sent de esta
 // instancia y no bloquea: vive hasta que se cancela ctx o se cierra el
 // cliente del bus.
