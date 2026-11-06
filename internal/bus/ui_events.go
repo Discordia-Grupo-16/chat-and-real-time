@@ -27,6 +27,14 @@ const (
 	// EventProfileUpdated lo publica identity al cambiar un perfil. Lleva solo
 	// { userId }: por el bus no viaja ningún dato personal.
 	EventProfileUpdated = "identity.user.profile-updated"
+
+	// EventOwnershipTransferred lo publica community al aceptarse una
+	// transferencia. Lleva { serverId, previousOwnerId, newOwnerId }.
+	EventOwnershipTransferred = "community.server.ownership-transferred"
+
+	// EventOwnershipTransferChanged lo publica community cuando cambia la
+	// transferencia pendiente de un servidor. Lleva { serverId, fromUserId, toUserId }.
+	EventOwnershipTransferChanged = "community.server.ownership-transfer-changed"
 )
 
 // UIHub es lo que el consumidor de avisos necesita del hub de esta instancia.
