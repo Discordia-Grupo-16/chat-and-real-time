@@ -74,6 +74,7 @@ func SubscribeUIEvents(ctx context.Context, bus pubsub.Bus, hub UIHub, servers U
 			EventMemberJoined, EventMemberLeft,
 			EventPermissionsChanged,
 			EventProfileUpdated,
+			EventOwnershipTransferred, EventOwnershipTransferChanged,
 		},
 	}
 	if err := bus.Subscribe(ctx, spec, uiEventsHandler(hub, servers, logger)); err != nil {
@@ -221,6 +222,49 @@ func translate(event pubsub.Envelope) ([]delivery, error) {
 		}
 		// A las otras sesiones del dueño, que no crearon el servidor.
 		return []delivery{userNotice(ownerID, "", realtime.ResourceServers)}, nil
+
+	case EventOwnershipTransferred:
+		var data struct {
+			ServerID string `json:"serverId"`
+		}
+		if err := event.UnmarshalData(&data); err != nil {
+			return nil, pubsub.Permanent(err)
+		}
+		serverID, err := canonicalID(event, "serverId", data.ServerID)
+		if err != nil {
+			return nil, err
+		}
+		// Todos los miembros tienen que ver la corona en el nuevo owner. Los
+		// permisos de los dos llegan por permissions-changed, por usuario.
+		return []delivery{serverNotice(serverID, realtime.ResourceServer)}, nil
+
+	case EventOwnershipTransferChanged:
+		var data struct {
+			ServerID   string `json:"serverId"`
+			FromUserID string `json:"fromUserId"`
+			ToUserID   string `json:"toUserId"`
+		}
+		if err := event.UnmarshalData(&data); err != nil {
+			return nil, pubsub.Permanent(err)
+		}
+		serverID, err := canonicalID(event, "serverId", data.ServerID)
+		if err != nil {
+			return nil, err
+		}
+		toUserID, err := canonicalID(event, "toUserId", data.ToUserID)
+		if err != nil {
+			return nil, err
+		}
+		fromUserID, err := canonicalID(event, "fromUserId", data.FromUserID)
+		if err != nil {
+			return nil, err
+		}
+		// Por usuario y no por servidor: es de ellos dos, y el destinatario
+		// relee sus pendientes y el owner la última transferencia del servidor.
+		return []delivery{
+			userNotice(toUserID, serverID, realtime.ResourceOwnershipTransfers),
+			userNotice(fromUserID, serverID, realtime.ResourceOwnershipTransfers),
+		}, nil
 	}
 	return nil, nil
 }
