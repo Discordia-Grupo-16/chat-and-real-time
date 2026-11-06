@@ -16,6 +16,7 @@ import (
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 )
 
 // Estos tests corren contra un RabbitMQ real y se saltan solos si no hay
@@ -217,5 +218,13 @@ func TestIntegration_StartWiresProjectionRelayAndFanOut(t *testing.T) {
 	}
 
 	require.NoError(t, bus.NewPublisher(client).PublishMessageSent(context.Background(), sampleMessage(), testCorrelationID))
-	assert.Equal(t, "hola", readFrame(t, ws)["content"])
+	// Antes del mensaje llegan los avisos de UI de la membresía (ADR-0017), con
+	// un orden que depende de los consumers: lo que importa acá es el fan-out.
+	for {
+		frame := readFrame(t, ws)
+		if frame["type"] == realtime.FrameTypeMessageCreated {
+			assert.Equal(t, "hola", frame["content"])
+			return
+		}
+	}
 }
