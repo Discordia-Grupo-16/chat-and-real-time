@@ -38,6 +38,7 @@ emisora en su rol de suscriptora.
 | `MessageAckFrame` | servidor → emisor | Justo después de persistir en Mongo, antes del round-trip por el bus. Confirma `clientMessageId` → `messageId`. |
 | `MessageCreatedFrame` | servidor → todas las conexiones de los miembros del servidor del canal, incluido el emisor (ver "Quién recibe qué") | Cuando la instancia recibe `chat.message.sent` del bus (para el emisor, es el mismo camino que para cualquier otro cliente — sin eco local). |
 | `InvalidateFrame` | servidor → los suscriptos a un servidor, o todas las conexiones de un usuario (ver "Avisos de UI") | Cuando cambió algo de `community` o `identity` que el cliente tiene cargado. No lleva el dato: el cliente lo vuelve a pedir por HTTP. |
+| `ReadStateUpdatedFrame` | servidor → todas las conexiones del usuario (ver "Estado de lectura") | Cuando el usuario marcó algo como leído desde cualquiera de sus sesiones. Lleva el dato. |
 | `ErrorFrame` | servidor → emisor | Si `MessageSendFrame` no pasa validación. Siempre síncrono, nunca pasa por el bus. |
 
 **Por qué existen dos confirmaciones distintas para el emisor** (`ack` y
@@ -197,6 +198,41 @@ cliente vuelve a pedirlo por HTTP.
 - **Quién no está suscripto a un servidor** (por ejemplo, sin `VIEW_CHANNEL`)
   no recibe los avisos con alcance de servidor; sí los que le llegan por
   `SendToUser`.
+
+## Estado de lectura
+
+Los no leídos se piden por HTTP (`GET /users/me/unread`, ver `openapi.yaml`).
+Este frame mantiene al día a las **otras sesiones** del mismo usuario cuando
+marca algo como leído (SCRUM-76).
+
+```json
+{
+  "type": "read-state.updated",
+  "userId": "a1b2…",
+  "states": [
+    { "channelId": "c3d4…", "serverId": "0f4e…", "lastReadMessageId": "e5f6…", "lastReadAt": "2026-11-05T12:00:00.000Z" }
+  ]
+}
+```
+
+- **Lleva el dato.** El estado de lectura es de `chat`, así que no hay otra
+  fuente a la que volver a pedirlo: no es un `invalidate` (ADR-0017).
+- **Pasa por el bus.** `Hub.SendToUser` solo llega a las conexiones de la
+  instancia, y la otra sesión del usuario puede estar en otra. La instancia que
+  atendió el `PUT` publica `chat.read-state.updated` y cada una, con su cola por
+  instancia, se lo entrega a las conexiones que tiene del usuario. También le
+  llega a la sesión que hizo el `PUT`.
+- **Solo si cambió algo.** Un `PUT` viejo o repetido no publica. "Marcar todo"
+  manda todos los canales que avanzaron en un solo frame.
+- **El autor no lo recibe por escribir.** Enviar un mensaje deja leído el canal
+  para su autor, pero no publica: sus otras sesiones ya reciben el
+  `message.created` con su propio `authorId` y lo deducen.
+- **El cliente aplica solo lo que avanza**, comparando `(lastReadAt,
+  lastReadMessageId)`, la misma tupla que usa el servidor. Por eso un frame
+  repetido o fuera de orden no hace retroceder nada.
+- **No se repone.** Si el publish falla, el `PUT` responde igual, porque el
+  estado ya está guardado. Una sesión que no recibió el frame se pone al día al
+  volver a pedir los no leídos cuando reconecta.
 
 ## Ciclo de vida de un `MessageSendFrame`
 

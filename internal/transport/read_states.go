@@ -13,8 +13,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/access"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/problem"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 )
 
 // ReadProjection es lo que los endpoints de lectura necesitan de la proyección
@@ -42,6 +44,12 @@ type ReadStateStore interface {
 	AdvanceMany(ctx context.Context, userID string, states []domain.ReadState) ([]domain.ReadState, error)
 }
 
+// ReadStatePublisher es lo que los endpoints de lectura necesitan del bus para
+// avisarles a las otras sesiones del usuario. *bus.Publisher lo implementa.
+type ReadStatePublisher interface {
+	PublishReadStateUpdated(ctx context.Context, update bus.ReadStateUpdated, correlationID string) error
+}
+
 // maxReadBody acota el body del PUT: lleva un UUID, no hay nada que leer más
 // allá de unos cientos de bytes.
 const maxReadBody = 1 << 10
@@ -52,12 +60,14 @@ type ReadStates struct {
 	projection ReadProjection
 	messages   ReadMessages
 	states     ReadStateStore
+	publisher  ReadStatePublisher
 	logger     *slog.Logger
 }
 
-// NewReadStates arma los handlers.
-func NewReadStates(projection ReadProjection, messages ReadMessages, states ReadStateStore, logger *slog.Logger) *ReadStates {
-	return &ReadStates{projection: projection, messages: messages, states: states, logger: logger}
+// NewReadStates arma los handlers. publisher es obligatorio: sin él, las otras
+// sesiones del usuario no se enterarían de lo que leyó y nada lo señalaría.
+func NewReadStates(projection ReadProjection, messages ReadMessages, states ReadStateStore, publisher ReadStatePublisher, logger *slog.Logger) *ReadStates {
+	return &ReadStates{projection: projection, messages: messages, states: states, publisher: publisher, logger: logger}
 }
 
 type readStateResponse struct {
@@ -174,10 +184,14 @@ func (h *ReadStates) MarkRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	current, _, err := h.states.Advance(r.Context(), readStateOf(userID, channel, msg))
+	current, applied, err := h.states.Advance(r.Context(), readStateOf(userID, channel, msg))
 	if err != nil {
 		h.fail(w, r, "advance read state failed", err)
 		return
+	}
+	// Si no avanzó, las otras sesiones ya saben algo igual o más nuevo.
+	if applied {
+		h.publish(r, userID, []domain.ReadState{current})
 	}
 	writeJSON(w, map[string]any{"data": toReadStateResponse(current)})
 }
@@ -187,7 +201,7 @@ func (h *ReadStates) MarkRead(w http.ResponseWriter, r *http.Request) {
 //
 // Solo avanza los canales que figuraban no leídos. Uno cuyo último mensaje es
 // del propio usuario ya se ve leído, y tocarlo haría que "no había nada para
-// leer" respondiera con estados y, más adelante, publicara avisos de balde.
+// leer" respondiera con estados y publicara avisos de balde.
 func (h *ReadStates) MarkAllRead(w http.ResponseWriter, r *http.Request) {
 	userID, ok := requestUser(w, r)
 	if !ok {
@@ -211,12 +225,47 @@ func (h *ReadStates) MarkAllRead(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, "advance read states failed", err)
 		return
 	}
+	// Todos en un solo evento: "marcar todo" es una sola acción del usuario, y
+	// un evento por canal sería un frame por canal en cada sesión.
+	if len(changed) > 0 {
+		h.publish(r, userID, changed)
+	}
 
 	data := make([]readStateResponse, len(changed))
 	for i, s := range changed {
 		data[i] = toReadStateResponse(s)
 	}
 	writeJSON(w, map[string]any{"data": data})
+}
+
+// publish les cuenta a las otras sesiones del usuario lo que acaba de leer.
+//
+// Un fallo se loguea y el PUT responde igual: el estado ya está guardado, así
+// que el pedido salió bien, y la otra sesión lo recupera cuando vuelva a pedir
+// los no leídos al reconectar.
+//
+// Sin la cancelación del pedido: si el cliente corta justo después de que se
+// guardó, sus otras sesiones igual tienen que enterarse. El tiempo lo acota el
+// PublishTimeout del cliente de pubsub.
+func (h *ReadStates) publish(r *http.Request, userID string, states []domain.ReadState) {
+	entries := make([]realtime.ReadStateEntry, len(states))
+	for i, s := range states {
+		entries[i] = realtime.ReadStateEntry{
+			ChannelID:         s.ChannelID,
+			ServerID:          s.ServerID,
+			LastReadMessageID: s.LastReadMessageID,
+			LastReadAt:        s.LastReadAt.UTC(),
+		}
+	}
+	correlationID := r.Header.Get("X-Correlation-Id")
+	update := bus.ReadStateUpdated{UserID: userID, States: entries}
+	if err := h.publisher.PublishReadStateUpdated(context.WithoutCancel(r.Context()), update, correlationID); err != nil {
+		h.logger.ErrorContext(r.Context(), "publish chat.read-state.updated failed",
+			"correlationId", correlationID,
+			"states", len(entries),
+			"error", err,
+		)
+	}
 }
 
 // channelStatus es el estado de un canal visible para el usuario: su último

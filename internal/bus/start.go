@@ -40,6 +40,8 @@ type Projection interface {
 //   - Los eventos de community e identity que cambian lo que el front tiene
 //     cargado, cola por instancia: los traduce a avisos de invalidación
 //     (ADR-0017).
+//   - chat.read-state.updated, cola por instancia: lleva el estado de lectura
+//     a las conexiones del usuario en hub.
 //
 // Falla si el broker no está disponible: un servicio de tiempo real que
 // arranca sin bus no entrega nada, y conviene enterarse al arrancar y no con
@@ -81,6 +83,11 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 		return nil, err
 	}
 	if err := SubscribeUIEvents(ctx, client, hub, proj, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+
+	if err := SubscribeReadStates(ctx, client, hub, logger); err != nil {
 		_ = client.Close()
 		return nil, err
 	}

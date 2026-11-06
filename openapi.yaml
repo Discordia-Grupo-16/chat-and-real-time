@@ -157,7 +157,7 @@ paths:
         Una vez abierto el socket, los frames que viajan por él son
         `MessageSendFrame` (cliente → servidor) y
         `MessageAckFrame` / `MessageCreatedFrame` / `InvalidateFrame` /
-        `ErrorFrame` (servidor → cliente). Un cliente ignora los frames de
+        `ReadStateUpdatedFrame` / `ErrorFrame` (servidor → cliente). Un cliente ignora los frames de
         un `type` que no conoce, así que sumar frames no rompe a los viejos. Ver
         [`arquitectura/protocolo-tiempo-real.md`](arquitectura/protocolo-tiempo-real.md)
         para la máquina de estados completa.
@@ -714,6 +714,31 @@ components:
         - suspended
         - permissions_revoked
         - channel_deleted
+
+    ReadStateUpdatedFrame:
+      type: object
+      description: >
+        Servidor → todas las conexiones del usuario. Avisa hasta dónde leyó
+        desde cualquiera de sus sesiones (SCRUM-76). Lleva el dato porque el
+        estado de lectura es de `chat`. Se publica solo si un `PUT` de lectura
+        cambió algo, con todos los canales que avanzaron en un solo frame. El
+        cliente aplica un estado solo si avanza, comparando `(lastReadAt,
+        lastReadMessageId)`, así que un frame repetido o fuera de orden no hace
+        retroceder nada. Quien estuvo desconectado se lo perdió: al reconectar
+        vuelve a pedir `GET /users/me/unread`.
+      required: [type, userId, states]
+      properties:
+        type:
+          type: string
+          enum: [read-state.updated]
+        userId:
+          type: string
+          format: uuid
+        states:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ReadState'
 
     ReadState:
       type: object

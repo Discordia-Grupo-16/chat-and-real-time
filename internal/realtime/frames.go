@@ -18,6 +18,9 @@ const (
 
 	// FrameTypeInvalidate es el discriminador de InvalidateFrame.
 	FrameTypeInvalidate = "invalidate"
+
+	// FrameTypeReadStateUpdated es el discriminador de ReadStateUpdatedFrame.
+	FrameTypeReadStateUpdated = "read-state.updated"
 )
 
 // Recursos de InvalidateFrame.Resources (ADR-0017): lo que el cliente tiene
@@ -113,6 +116,26 @@ type InvalidateFrame struct {
 	// UserID es de quién cambió el perfil. Solo va cuando un perfil es la
 	// causa, para que el cliente descarte el que tiene guardado de esa persona.
 	UserID string `json:"userId,omitempty"`
+}
+
+// ReadStateEntry es hasta qué mensaje leyó un usuario un canal. LastReadAt es
+// el createdAt de ese mensaje, no la hora en que se marcó: junto con el id es
+// la tupla que ordena los avances, y el cliente la necesita para no retroceder.
+type ReadStateEntry struct {
+	ChannelID         string    `json:"channelId"`
+	ServerID          string    `json:"serverId"`
+	LastReadMessageID string    `json:"lastReadMessageId"`
+	LastReadAt        time.Time `json:"lastReadAt"`
+}
+
+// ReadStateUpdatedFrame le cuenta a las sesiones de un usuario hasta dónde
+// leyó desde otra. A diferencia de InvalidateFrame lleva el dato, porque el
+// estado de lectura es de chat y no hay otra fuente a la que volver a pedirlo
+// (ADR-0017). Forma: `components/schemas/ReadStateUpdatedFrame` en openapi.yaml.
+type ReadStateUpdatedFrame struct {
+	Type   string           `json:"type"`
+	UserID string           `json:"userId"`
+	States []ReadStateEntry `json:"states"`
 }
 
 // ErrorFrame es el rechazo de un MessageSendFrame, siempre al mismo socket

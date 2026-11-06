@@ -105,6 +105,10 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
   (ADR-0017, tabla en `internal/bus/ui_events.go`). También en una cola **por
   instancia** y propia: cada réplica tiene sus propias conexiones. No escribe en
   Mongo; solo el de perfil lee la proyección, para saber a qué servidores avisar.
+- **Estado de lectura:** un `PUT` de lectura que cambió algo publica
+  `chat.read-state.updated`, y cada instancia le entrega un frame
+  `read-state.updated` con el dato a las conexiones que tiene del usuario. Cola
+  **por instancia**: la otra sesión del usuario puede estar en otra réplica.
 
 `internal/realtime` valida cada `MessageSendFrame` antes de que llegue a
 ningún handler: CA2 (contenido vacío o solo espacios) y CA4 (más de
