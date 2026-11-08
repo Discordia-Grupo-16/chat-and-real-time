@@ -78,11 +78,16 @@ type readStateResponse struct {
 }
 
 type channelUnreadResponse struct {
-	ChannelID         string  `json:"channelId"`
-	ServerID          string  `json:"serverId"`
-	LastMessageID     string  `json:"lastMessageId"`
-	LastReadMessageID *string `json:"lastReadMessageId"`
-	Unread            bool    `json:"unread"`
+	ChannelID     string `json:"channelId"`
+	ServerID      string `json:"serverId"`
+	LastMessageID string `json:"lastMessageId"`
+	// LastMessageAt y LastReadAt existen para que el cliente pueda ordenar un
+	// read-state.updated contra el último mensaje: los id son UUID v4, así que
+	// solo con ellos no sabría cuál es anterior.
+	LastMessageAt     time.Time  `json:"lastMessageAt"`
+	LastReadMessageID *string    `json:"lastReadMessageId"`
+	LastReadAt        *time.Time `json:"lastReadAt"`
+	Unread            bool       `json:"unread"`
 	// MentionCount vale siempre 0 hasta que exista la optativa "Menciones":
 	// el CA3 de SCRUM-75 depende de ella. Está en el contrato desde ahora para
 	// que el cliente no cambie cuando llegue.
@@ -118,11 +123,14 @@ func (h *ReadStates) Unread(w http.ResponseWriter, r *http.Request) {
 			ChannelID:     c.channel.ID,
 			ServerID:      c.channel.ServerID,
 			LastMessageID: c.last.ID,
+			LastMessageAt: c.last.CreatedAt.UTC(),
 			Unread:        c.unread,
 		}
 		if c.saved != nil {
 			id := c.saved.LastReadMessageID
+			at := c.saved.LastReadAt.UTC()
 			item.LastReadMessageID = &id
+			item.LastReadAt = &at
 		}
 		data[i] = item
 	}
