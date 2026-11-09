@@ -24,6 +24,17 @@ func validateContent(content string, maxLength int) (code string, details *Error
 	return "", nil, true
 }
 
+// ValidateContent aplica al contenido de una edición las mismas reglas que al
+// de un envío, para que las dos no se separen. Si no pasa, devuelve el motivo
+// en texto para el cliente.
+func ValidateContent(content string, maxLength int) (reason string, ok bool) {
+	code, details, ok := validateContent(content, maxLength)
+	if ok {
+		return "", true
+	}
+	return errorMessage(code, details), false
+}
+
 // errorMessage arma el mensaje humano de ErrorFrame.error.message para un
 // código de error.
 func errorMessage(code string, details *ErrorDetails) string {

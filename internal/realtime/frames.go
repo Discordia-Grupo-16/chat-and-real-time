@@ -13,6 +13,9 @@ const (
 	// FrameTypeMessageCreated es el discriminador de MessageCreatedFrame.
 	FrameTypeMessageCreated = "message.created"
 
+	// FrameTypeMessageUpdated es el discriminador de MessageUpdatedFrame.
+	FrameTypeMessageUpdated = "message.updated"
+
 	// FrameTypeError es el discriminador de ErrorFrame.
 	FrameTypeError = "error"
 
@@ -100,6 +103,21 @@ type MessageCreatedFrame struct {
 	Content         string    `json:"content"`
 	CreatedAt       time.Time `json:"createdAt"`
 	ClientMessageID string    `json:"clientMessageId"`
+}
+
+// MessageUpdatedFrame es el frame que se empuja a cada cliente suscripto al
+// servidor cuando se edita un mensaje (SCRUM-44). Lleva el contenido nuevo y
+// no es un invalidate, porque el mensaje es de chat (ADR-0017). Su forma es la
+// de `components/schemas/MessageUpdatedFrame` en openapi.yaml: el payload de
+// chat.message.updated más el discriminador `type`.
+type MessageUpdatedFrame struct {
+	Type      string    `json:"type"`
+	MessageID string    `json:"messageId"`
+	ChannelID string    `json:"channelId"`
+	ServerID  string    `json:"serverId"`
+	AuthorID  string    `json:"authorId"`
+	Content   string    `json:"content"`
+	EditedAt  time.Time `json:"editedAt"`
 }
 
 // InvalidateFrame avisa que algo que el cliente tiene cargado quedó viejo. No

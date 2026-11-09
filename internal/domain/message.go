@@ -15,16 +15,23 @@ var ErrBeforeAnchorNotFound = errors.New("before anchor not found in channel")
 // del canal contra el que se autorizó.
 var ErrMessageNotFound = errors.New("message not found in channel")
 
+// ErrNotMessageAuthor es un usuario que quiso editar un mensaje que existe
+// pero escribió otro. Solo el autor edita (CA2 de SCRUM-44).
+var ErrNotMessageAuthor = errors.New("user is not the message author")
+
 // Message es un mensaje ya aceptado en un canal: pasó CA2/CA4 (y CA3 cuando
 // exista la proyección de SCRUM-137). Es lo que se persiste en la colección
 // messages y lo que viaja en chat.message.sent.
 type Message struct {
-	ID              string
-	ChannelID       string
-	ServerID        string
-	AuthorID        string
-	Content         string
-	CreatedAt       time.Time
+	ID        string
+	ChannelID string
+	ServerID  string
+	AuthorID  string
+	Content   string
+	CreatedAt time.Time
+	// EditedAt es la última edición, en UTC y truncada a milisegundos como
+	// CreatedAt, o nil si nunca se editó. No hay historial: solo la última.
+	EditedAt        *time.Time
 	ClientMessageID string
 }
 

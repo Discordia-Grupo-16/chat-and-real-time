@@ -47,6 +47,29 @@ func (p *Publisher) PublishMessageSent(ctx context.Context, msg MessageSent, cor
 	return nil
 }
 
+// PublishMessageUpdated publica chat.message.updated. La edición ya tiene que
+// estar guardada en Mongo: el evento solo cuenta lo que la base ya sabe.
+// correlationID es el del PATCH que lo originó.
+func (p *Publisher) PublishMessageUpdated(ctx context.Context, msg MessageUpdated, correlationID string) error {
+	var opts []pubsub.EnvelopeOption
+	if correlationID != "" {
+		opts = append(opts, pubsub.WithCorrelationID(correlationID))
+	}
+	// occurredAt es cuándo se editó, no cuándo se publica.
+	if !msg.EditedAt.IsZero() {
+		opts = append(opts, pubsub.WithOccurredAt(msg.EditedAt))
+	}
+
+	event, err := pubsub.NewEnvelope(EventMessageUpdated, Producer, msg, opts...)
+	if err != nil {
+		return fmt.Errorf("build %s: %w", EventMessageUpdated, err)
+	}
+	if err := p.bus.Publish(ctx, event); err != nil {
+		return fmt.Errorf("publish %s: %w", EventMessageUpdated, err)
+	}
+	return nil
+}
+
 // PublishReadStateUpdated publica chat.read-state.updated. El estado ya tiene
 // que estar guardado: el evento solo les cuenta a las otras sesiones del
 // usuario lo que Mongo ya sabe. correlationID es el del PUT que lo originó.
