@@ -14,6 +14,36 @@ import (
 func TestPermissionBits_MatchTheContract(t *testing.T) {
 	assert.Equal(t, int64(1), domain.PermissionViewChannel)
 	assert.Equal(t, int64(2), domain.PermissionSendMessages)
+	assert.Equal(t, int64(4), domain.PermissionConnect)
+	assert.Equal(t, int64(512), domain.PermissionManageMessages, "MANAGE_MESSAGES is 1 << 9 in the community contract")
+}
+
+func TestCanDelete(t *testing.T) {
+	const author, moderator, other = "author", "moderator", "other"
+	msg := domain.Message{ID: "m1", AuthorID: author}
+	view := domain.PermissionViewChannel
+	manage := domain.PermissionManageMessages
+
+	cases := []struct {
+		name   string
+		user   string
+		member domain.MemberAccess
+		want   bool
+	}{
+		{"el autor borra lo suyo (CA1)", author, domain.MemberAccess{Active: true, Permissions: view}, true},
+		{"el autor silenciado (sin SEND_MESSAGES) igual puede retirar lo que dijo", author, domain.MemberAccess{Active: true, Permissions: view}, true},
+		{"un moderador borra lo ajeno (CA2)", moderator, domain.MemberAccess{Active: true, Permissions: view | manage}, true},
+		{"un tercero sin el permiso no puede (CA3)", other, domain.MemberAccess{Active: true, Permissions: view | domain.PermissionSendMessages}, false},
+		{"el moderador sin VIEW_CHANNEL no puede", moderator, domain.MemberAccess{Active: true, Permissions: manage}, false},
+		{"el autor sin VIEW_CHANNEL no puede", author, domain.MemberAccess{Active: true, Permissions: 0}, false},
+		{"el autor que ya no es miembro no puede", author, domain.MemberAccess{Active: false, Permissions: view}, false},
+		{"un ex moderador no puede", moderator, domain.MemberAccess{Active: false, Permissions: view | manage}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, domain.CanDelete(msg, tc.user, tc.member))
+		})
+	}
 }
 
 func TestHasPermission(t *testing.T) {

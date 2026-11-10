@@ -101,3 +101,24 @@ func TestMessageUpdatedFrame_MatchesTheContract(t *testing.T) {
 		"editedAt": "2026-11-09T15:30:00.123Z"
 	}`, string(raw))
 }
+
+// Es lo que lee el cliente, y no lleva contenido: el texto de un mensaje borrado
+// no vuelve a salir de chat.
+func TestMessageDeletedFrame_MatchesTheContract(t *testing.T) {
+	raw, err := json.Marshal(realtime.MessageDeletedFrame{
+		Type:      realtime.FrameTypeMessageDeleted,
+		MessageID: "m0000000-0000-4000-8000-000000000001",
+		ChannelID: "c0000000-0000-4000-8000-000000000003",
+		ServerID:  "50000000-0000-4000-8000-000000000004",
+		DeletedAt: time.Date(2026, 11, 10, 15, 30, 0, 123_000_000, time.UTC),
+	})
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"type": "message.deleted",
+		"messageId": "m0000000-0000-4000-8000-000000000001",
+		"channelId": "c0000000-0000-4000-8000-000000000003",
+		"serverId": "50000000-0000-4000-8000-000000000004",
+		"deletedAt": "2026-11-10T15:30:00.123Z"
+	}`, string(raw))
+}

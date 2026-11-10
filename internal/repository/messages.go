@@ -38,9 +38,11 @@ type messageDoc struct {
 	ClientMessageID string    `bson:"clientMessageId"`
 	// EditedAt falta del documento hasta la primera edición.
 	EditedAt *time.Time `bson:"editedAt,omitempty"`
-	// DeletedAt marca el borrado lógico (SCRUM-45). Ya se lee acá para que
-	// una edición nunca toque un mensaje borrado.
+	// DeletedAt marca el borrado lógico (SCRUM-45). El documento queda, con su
+	// contenido, pero la API no lo devuelve.
 	DeletedAt *time.Time `bson:"deletedAt,omitempty"`
+	// DeletedBy es quién lo borró: el autor o un moderador.
+	DeletedBy string `bson:"deletedBy,omitempty"`
 }
 
 // Create inserta msg y devuelve created=true. Si ya había un mensaje con el
@@ -138,6 +140,46 @@ func (s *MessageStore) Edit(ctx context.Context, channelID, messageID, authorID,
 	return toMessage(doc), false, nil
 }
 
+// SoftDelete marca el mensaje como borrado por deletedBy (SCRUM-45). Es un
+// borrado lógico: el documento y su contenido quedan en Mongo como evidencia de
+// moderación, pero la API ya no lo devuelve.
+//
+// changed=false significa que ya estaba borrado (o que otro lo borró a la vez):
+// no se escribe nada y el llamador no publica, así un reintento es inofensivo.
+// La autorización la hace el llamador antes, contra el autor del mensaje, que no
+// cambia nunca: por eso el filtro solo exige que no esté borrado todavía.
+//
+// Devuelve domain.ErrMessageNotFound si el mensaje no existe en el canal.
+func (s *MessageStore) SoftDelete(ctx context.Context, channelID, messageID, deletedBy string, now time.Time) (deletedAt time.Time, changed bool, err error) {
+	deletedAt = now.UTC().Truncate(time.Millisecond)
+	res, err := s.coll.UpdateOne(ctx,
+		bson.D{
+			{Key: "_id", Value: messageID},
+			{Key: "channelId", Value: channelID},
+			{Key: "deletedAt", Value: bson.D{{Key: "$exists", Value: false}}},
+		},
+		bson.D{{Key: "$set", Value: bson.D{
+			{Key: "deletedAt", Value: deletedAt},
+			{Key: "deletedBy", Value: deletedBy},
+		}}},
+	)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("soft delete message: %w", err)
+	}
+	if res.MatchedCount == 1 {
+		return deletedAt, true, nil
+	}
+	if _, err := s.Find(ctx, channelID, messageID); err != nil {
+		return time.Time{}, false, err
+	}
+	return time.Time{}, false, nil
+}
+
+// notDeleted es la condición que saca del resultado los mensajes borrados. Se
+// aplica a lo que se devuelve y nunca a la búsqueda de un ancla: un cliente cuyo
+// último mensaje visto se borró tiene que poder seguir usándolo como ancla.
+var notDeleted = bson.E{Key: "deletedAt", Value: bson.D{{Key: "$exists", Value: false}}}
+
 // GetHistory devuelve hasta limit mensajes del canal en orden ascendente
 // (más viejo primero). Si beforeID no es nil, trae solo mensajes anteriores
 // a ese cursor — es la paginación hacia arriba del historial. hasMore es true
@@ -146,7 +188,7 @@ func (s *MessageStore) Edit(ctx context.Context, channelID, messageID, authorID,
 // Sin beforeID: carga inicial del canal (los limit mensajes más recientes).
 // Con beforeID: el usuario scrolleó hacia arriba y pide la página anterior.
 func (s *MessageStore) GetHistory(ctx context.Context, channelID string, beforeID *string, limit int) ([]domain.Message, bool, error) {
-	filter := bson.D{{Key: "channelId", Value: channelID}}
+	filter := bson.D{{Key: "channelId", Value: channelID}, notDeleted}
 
 	if beforeID != nil {
 		var anchor messageDoc
@@ -222,6 +264,7 @@ func (s *MessageStore) GetAfter(ctx context.Context, channelID, afterID string) 
 
 	filter := bson.D{
 		{Key: "channelId", Value: channelID},
+		notDeleted,
 		{Key: "$or", Value: bson.A{
 			bson.D{{Key: "createdAt", Value: bson.D{{Key: "$gt", Value: anchor.CreatedAt}}}},
 			bson.D{
@@ -260,7 +303,9 @@ func (s *MessageStore) GetAfter(ctx context.Context, channelID, afterID string) 
 }
 
 // Find devuelve el mensaje messageID del canal, o domain.ErrMessageNotFound si
-// no existe o es de otro canal. Filtrar por canal no es un detalle: es lo que
+// no existe o es de otro canal. Encuentra también los borrados: se puede marcar
+// como leído un mensaje que se borró mientras tanto, y el borrado necesita su
+// autor para autorizar. Filtrar por canal no es un detalle: es lo que
 // impide marcar como leído un canal con el id de un mensaje de uno al que el
 // usuario sí puede acceder.
 func (s *MessageStore) Find(ctx context.Context, channelID, messageID string) (domain.Message, error) {
@@ -304,9 +349,39 @@ func (s *MessageStore) LastMessages(ctx context.Context, channelIDs []string) (m
 		return nil, fmt.Errorf("decode last messages: %w", err)
 	}
 	for _, r := range rows {
-		last[r.Message.ChannelID] = toMessage(r.Message)
+		if r.Message.DeletedAt == nil {
+			last[r.Message.ChannelID] = toMessage(r.Message)
+			continue
+		}
+		// El último mensaje del canal está borrado: es raro, así que se resuelve
+		// con una consulta por canal en vez de filtrar en la agregación, que
+		// perdería el DISTINCT_SCAN (ver messages_explain_test.go).
+		visible, found, err := s.lastVisible(ctx, r.Message.ChannelID)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			last[r.Message.ChannelID] = visible
+		}
 	}
 	return last, nil
+}
+
+// lastVisible es el último mensaje no borrado del canal. found=false si todos
+// están borrados: para los no leídos, el canal queda como uno sin mensajes.
+func (s *MessageStore) lastVisible(ctx context.Context, channelID string) (domain.Message, bool, error) {
+	var doc messageDoc
+	err := s.coll.FindOne(ctx,
+		bson.D{{Key: "channelId", Value: channelID}, notDeleted},
+		options.FindOne().SetSort(bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}),
+	).Decode(&doc)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.Message{}, false, nil
+	}
+	if err != nil {
+		return domain.Message{}, false, fmt.Errorf("find last visible message: %w", err)
+	}
+	return toMessage(doc), true, nil
 }
 
 func lastMessagesPipeline(channelIDs []string) mongo.Pipeline {

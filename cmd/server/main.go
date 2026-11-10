@@ -121,6 +121,8 @@ func main() {
 	mux.HandleFunc("GET /channels/{channelId}/messages", transport.Messages(projection, messageStore, logger))
 	mux.HandleFunc("PATCH /channels/{channelId}/messages/{messageId}",
 		transport.EditMessage(projection, messageStore, publisher, cfg.MaxMessageLength, logger))
+	mux.HandleFunc("DELETE /channels/{channelId}/messages/{messageId}",
+		transport.DeleteMessage(projection, messageStore, publisher, logger))
 	mux.HandleFunc("POST /channels/{channelId}/voice-tokens", transport.VoiceToken(voiceService, logger))
 	mux.HandleFunc("GET /users/me/unread", readStates.Unread)
 	mux.HandleFunc("PUT /channels/{channelId}/read", readStates.MarkRead)

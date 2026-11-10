@@ -29,6 +29,7 @@ type Projection interface {
 // RABBITMQ_URL, ver README) y deja corriendo los consumers de chat:
 //   - chat.message.sent, cola por instancia: fan-out a las conexiones de hub.
 //   - chat.message.updated, cola por instancia: lo mismo para las ediciones.
+//   - chat.message.deleted, cola por instancia: lo mismo para los borrados.
 //   - Los eventos de community, cola compartida: alimentan proj y relevan
 //     cada cambio de membresía como chat.membership.changed.
 //   - chat.membership.changed, cola por instancia: actualiza las
@@ -66,6 +67,10 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 		return nil, err
 	}
 	if err := SubscribeMessageUpdated(ctx, client, hub, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+	if err := SubscribeMessageDeleted(ctx, client, hub, logger); err != nil {
 		_ = client.Close()
 		return nil, err
 	}
