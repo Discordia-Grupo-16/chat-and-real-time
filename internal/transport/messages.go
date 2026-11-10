@@ -157,13 +157,15 @@ func Messages(auth Authorization, store MessageHistoryStore, logger *slog.Logger
 }
 
 type messageResponse struct {
-	MessageID       string    `json:"messageId"`
-	ChannelID       string    `json:"channelId"`
-	ServerID        string    `json:"serverId"`
-	AuthorID        string    `json:"authorId"`
-	Content         string    `json:"content"`
-	CreatedAt       time.Time `json:"createdAt"`
-	ClientMessageID string    `json:"clientMessageId"`
+	MessageID string    `json:"messageId"`
+	ChannelID string    `json:"channelId"`
+	ServerID  string    `json:"serverId"`
+	AuthorID  string    `json:"authorId"`
+	Content   string    `json:"content"`
+	CreatedAt time.Time `json:"createdAt"`
+	// EditedAt es null mientras el mensaje nunca se editó (SCRUM-44).
+	EditedAt        *time.Time `json:"editedAt"`
+	ClientMessageID string     `json:"clientMessageId"`
 }
 
 type historyResponse struct {
@@ -174,17 +176,22 @@ type historyResponse struct {
 func toResponseSlice(msgs []domain.Message) []messageResponse {
 	out := make([]messageResponse, len(msgs))
 	for i, m := range msgs {
-		out[i] = messageResponse{
-			MessageID:       m.ID,
-			ChannelID:       m.ChannelID,
-			ServerID:        m.ServerID,
-			AuthorID:        m.AuthorID,
-			Content:         m.Content,
-			CreatedAt:       m.CreatedAt,
-			ClientMessageID: m.ClientMessageID,
-		}
+		out[i] = toMessageResponse(m)
 	}
 	return out
+}
+
+func toMessageResponse(m domain.Message) messageResponse {
+	return messageResponse{
+		MessageID:       m.ID,
+		ChannelID:       m.ChannelID,
+		ServerID:        m.ServerID,
+		AuthorID:        m.AuthorID,
+		Content:         m.Content,
+		CreatedAt:       m.CreatedAt,
+		EditedAt:        m.EditedAt,
+		ClientMessageID: m.ClientMessageID,
+	}
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

@@ -233,6 +233,8 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 		transport.Messages(projection, messages, discardLogger))
 	mux.HandleFunc("PUT /channels/{channelId}/read", readStates.MarkRead)
 	mux.HandleFunc("GET /users/me/unread", readStates.Unread)
+	mux.HandleFunc("PATCH /channels/{channelId}/messages/{messageId}",
+		transport.EditMessage(projection, messages, publisher, cfg.MaxMessageLength, discardLogger))
 
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -529,4 +531,124 @@ func TestIntegration_ReadStateReachesTheOtherSessionOnAnotherInstance(t *testing
 	assert.Equal(t, frameReadAt, unread.Data[0]["lastReadAt"],
 		"got a different date than the frame for the same read")
 	assert.Equal(t, stored.CreatedAt.Format(time.RFC3339Nano), unread.Data[0]["lastMessageAt"])
+}
+
+// TestIntegration_EditReachesTheOtherInstance prueba el CA3 de SCRUM-44 entre
+// réplicas: el autor edita contra una instancia y un cliente conectado a OTRA
+// recibe message.updated sin recargar.
+//
+// Es el test que protege la cola por instancia de chat.message.updated. Con una
+// cola compartida el evento lo consumiría una sola réplica y el cliente de la
+// otra no vería nada, sin ningún error. Con una sola instancia no se notaría.
+func TestIntegration_EditReachesTheOtherInstance(t *testing.T) {
+	testcontainers.SkipIfProviderIsNotHealthy(t)
+
+	ctx := context.Background()
+	suffix := uuid.NewString()[:8]
+
+	mongoContainer, err := tcmongodb.Run(ctx, "mongo:7")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mongoContainer.Terminate(ctx) })
+
+	rabbitContainer, err := tcrabbitmq.Run(ctx, "rabbitmq:4-management")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rabbitContainer.Terminate(ctx) })
+
+	mongoURI, err := mongoContainer.ConnectionString(ctx)
+	require.NoError(t, err)
+	amqpURL, err := rabbitContainer.AmqpURL(ctx)
+	require.NoError(t, err)
+
+	t.Setenv("SERVICE_NAME", "chat")
+	t.Setenv("RABBITMQ_URL", amqpURL)
+	t.Setenv("RABBITMQ_EXCHANGE", "discordia.events.chat-itest-"+suffix)
+	t.Setenv("RABBITMQ_DEAD_LETTER_EXCHANGE", "discordia.events.chat-itest-"+suffix+".dlx")
+
+	cfg := config.Config{
+		MongoURI:                    mongoURI,
+		MongoDB:                     "discordia_chat_itest_" + suffix,
+		MongoMaxPoolSize:            20,
+		MongoConnectTimeout:         10 * time.Second,
+		MongoServerSelectionTimeout: 10 * time.Second,
+		MongoOperationTimeout:       10 * time.Second,
+		MaxMessageLength:            2000,
+	}
+	instanceA := newServiceInstance(ctx, t, cfg)
+	instanceB := newServiceInstance(ctx, t, cfg)
+
+	serverID := uuid.NewString()
+	channelID := uuid.NewString()
+	author := uuid.NewString()
+	viewer := uuid.NewString()
+	seedCommunityState(ctx, t, instanceA.busClient, instanceA.projection, serverID, channelID, author, viewer)
+
+	// Se guarda directo: un envío por WebSocket les llevaría también un
+	// message.created a los sockets, y acá solo importa el frame de la edición.
+	stored, _, err := instanceA.messages.Create(ctx, domain.NewMessage(domain.Message{
+		ChannelID:       channelID,
+		ServerID:        serverID,
+		AuthorID:        author,
+		Content:         "original",
+		ClientMessageID: uuid.NewString(),
+	}, time.Now()))
+	require.NoError(t, err)
+
+	authorSession := instanceA.connectAs(t, author)
+	viewerSession := instanceB.connectAs(t, viewer)
+	// El dial vuelve antes de que el hub registre la conexión.
+	require.Eventually(t, func() bool {
+		return instanceA.hub.HasUser(author) && instanceB.hub.HasUser(viewer)
+	}, 5*time.Second, 20*time.Millisecond)
+
+	patch := func(instance *serviceInstance, userID, content string) *http.Response {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPatch,
+			instance.httpURL+"/channels/"+channelID+"/messages/"+stored.ID,
+			strings.NewReader(`{"content":"`+content+`"}`))
+		require.NoError(t, err)
+		req.Header.Set("X-User-Id", userID)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return resp
+	}
+
+	// Otro usuario del servidor no puede editar lo del autor (CA2), y su intento
+	// no le llega a nadie: ningún frame antes del de la edición verdadera.
+	forbidden := patch(instanceB, viewer, "pisado")
+	defer func() { _ = forbidden.Body.Close() }()
+	require.Equal(t, http.StatusForbidden, forbidden.StatusCode)
+
+	resp := patch(instanceA, author, "corregido")
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var frameEditedAt any
+	for name, session := range map[string]*websocket.Conn{"autor en la instancia A": authorSession, "lector en la instancia B": viewerSession} {
+		frame := readFrame(t, session)
+		assert.Equal(t, realtime.FrameTypeMessageUpdated, frame["type"], name)
+		assert.Equal(t, stored.ID, frame["messageId"], name)
+		assert.Equal(t, channelID, frame["channelId"], name)
+		assert.Equal(t, serverID, frame["serverId"], name)
+		assert.Equal(t, author, frame["authorId"], name)
+		assert.Equal(t, "corregido", frame["content"], name, "the first frame has to be the real edit, not the rejected one")
+		frameEditedAt = frame["editedAt"]
+	}
+
+	// Una sesión que se perdió el frame se pone al día con el historial. El
+	// cliente compara las fechas como instantes, así que el mismo cambio tiene
+	// que dar la misma fecha por los dos caminos.
+	histReq, err := http.NewRequestWithContext(ctx, http.MethodGet, instanceB.httpURL+"/api/v1/channels/"+channelID+"/messages", nil)
+	require.NoError(t, err)
+	histReq.Header.Set("X-User-Id", viewer)
+	histResp, err := http.DefaultClient.Do(histReq)
+	require.NoError(t, err)
+	defer func() { _ = histResp.Body.Close() }()
+	require.Equal(t, http.StatusOK, histResp.StatusCode)
+	var history struct {
+		Data []map[string]any `json:"data"`
+	}
+	require.NoError(t, json.NewDecoder(histResp.Body).Decode(&history))
+	require.Len(t, history.Data, 1)
+	assert.Equal(t, "corregido", history.Data[0]["content"])
+	assert.Equal(t, frameEditedAt, history.Data[0]["editedAt"], "got a different date than the frame for the same edit")
 }

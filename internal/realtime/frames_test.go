@@ -76,3 +76,28 @@ func TestReadStateUpdatedFrame_MatchesTheContract(t *testing.T) {
 		}]
 	}`, string(raw))
 }
+
+// Es lo que lee el cliente: un nombre de campo distinto deja de actualizar el
+// mensaje editado sin ningún error.
+func TestMessageUpdatedFrame_MatchesTheContract(t *testing.T) {
+	raw, err := json.Marshal(realtime.MessageUpdatedFrame{
+		Type:      realtime.FrameTypeMessageUpdated,
+		MessageID: "m0000000-0000-4000-8000-000000000001",
+		ChannelID: "c0000000-0000-4000-8000-000000000003",
+		ServerID:  "50000000-0000-4000-8000-000000000004",
+		AuthorID:  "a1b20000-0000-4000-8000-000000000002",
+		Content:   "corregido",
+		EditedAt:  time.Date(2026, 11, 9, 15, 30, 0, 123_000_000, time.UTC),
+	})
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"type": "message.updated",
+		"messageId": "m0000000-0000-4000-8000-000000000001",
+		"channelId": "c0000000-0000-4000-8000-000000000003",
+		"serverId": "50000000-0000-4000-8000-000000000004",
+		"authorId": "a1b20000-0000-4000-8000-000000000002",
+		"content": "corregido",
+		"editedAt": "2026-11-09T15:30:00.123Z"
+	}`, string(raw))
+}
