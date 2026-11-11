@@ -10,7 +10,10 @@ import (
 // ActiveServersReader es lo que SubscriptionsOnConnect necesita de la
 // proyección. *repository.ProjectionStore lo implementa.
 type ActiveServersReader interface {
+	// ActiveServers son los servidores cuyos mensajes recibe el usuario.
 	ActiveServers(ctx context.Context, userID string) ([]string, error)
+	// MemberServers son los servidores cuyos avisos de UI recibe (ADR-0019).
+	MemberServers(ctx context.Context, userID string) ([]string, error)
 }
 
 // SubscriptionsOnConnect es el realtime.ConnectHandler de producción: al

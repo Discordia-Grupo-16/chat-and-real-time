@@ -30,6 +30,8 @@ type ConnectedUsers interface {
 	HasUser(userID string) bool
 	SubscribeUser(userID, serverID string)
 	UnsubscribeUser(userID, serverID string)
+	SubscribeUserNotices(userID, serverID string)
+	UnsubscribeUserNotices(userID, serverID string)
 }
 
 // MembershipReader responde la pregunta que hace el relevo: si este usuario
@@ -42,6 +44,7 @@ type ConnectedUsers interface {
 // y no sobre las conexiones.
 type MembershipReader interface {
 	CanViewServer(ctx context.Context, serverID, userID string) (bool, error)
+	IsActiveMember(ctx context.Context, serverID, userID string) (bool, error)
 }
 
 // SubscribeMembershipChanged registra el consumer del relevo en una cola

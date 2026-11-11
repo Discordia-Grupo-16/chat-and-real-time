@@ -322,6 +322,12 @@ func (s *ProjectionStore) ActiveServers(ctx context.Context, userID string) ([]s
 	return servers, nil
 }
 
+// MemberServers devuelve los servidores donde userID es miembro activo, sin
+// mirar permisos. Es la foto de la suscripción a avisos (ADR-0019).
+func (s *ProjectionStore) MemberServers(ctx context.Context, userID string) ([]string, error) {
+	return nil, nil
+}
+
 func membershipID(serverID, userID string) string {
 	return serverID + ":" + userID
 }

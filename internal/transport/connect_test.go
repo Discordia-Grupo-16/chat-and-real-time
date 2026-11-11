@@ -21,10 +21,16 @@ import (
 // serversStub es un transport.ActiveServersReader con respuesta fija, que
 // anota con qué userID lo consultaron.
 type serversStub struct {
-	mu      sync.Mutex
-	servers []string
-	err     error
-	asked   []string
+	mu         sync.Mutex
+	servers    []string
+	err        error
+	asked      []string
+	members    []string
+	membersErr error
+}
+
+func (s *serversStub) MemberServers(context.Context, string) ([]string, error) {
+	return s.members, s.membersErr
 }
 
 func (s *serversStub) ActiveServers(_ context.Context, userID string) ([]string, error) {
@@ -40,11 +46,35 @@ func (s *serversStub) askedFor() []string {
 	return append([]string(nil), s.asked...)
 }
 
-type subscriberRecorder struct{ servers []string }
+type subscriberRecorder struct{ servers, notices []string }
 
 func (r *subscriberRecorder) Subscribe(serverID string) { r.servers = append(r.servers, serverID) }
 
-func (r *subscriberRecorder) SubscribeNotices(string) {}
+func (r *subscriberRecorder) SubscribeNotices(serverID string) {
+	r.notices = append(r.notices, serverID)
+}
+
+// Los avisos van a todos los servidores donde es miembro, y los mensajes solo
+// a los que puede ver (ADR-0019).
+func TestSubscriptionsOnConnect_SubscribesNoticesToEveryMemberServer(t *testing.T) {
+	stub := &serversStub{servers: []string{"s1"}, members: []string{"s1", "s2"}}
+	handler := transport.NewSubscriptionsOnConnect(stub, discardLogger())
+	subs := &subscriberRecorder{}
+
+	require.NoError(t, handler.HandleConnect(context.Background(), subs, testUserID))
+
+	assert.Equal(t, []string{"s1"}, subs.servers)
+	assert.Equal(t, []string{"s1", "s2"}, subs.notices)
+}
+
+func TestSubscriptionsOnConnect_MemberServersError_IsReturned(t *testing.T) {
+	stub := &serversStub{servers: []string{"s1"}, membersErr: errors.New("mongo down")}
+	handler := transport.NewSubscriptionsOnConnect(stub, discardLogger())
+
+	err := handler.HandleConnect(context.Background(), &subscriberRecorder{}, testUserID)
+
+	assert.Error(t, err)
+}
 
 func TestSubscriptionsOnConnect_SubscribesToEveryActiveServer(t *testing.T) {
 	handler := transport.NewSubscriptionsOnConnect(&serversStub{servers: []string{"s1", "s2"}}, discardLogger())

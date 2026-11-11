@@ -102,10 +102,24 @@ func TestCommunityProjection_RelayPublishFailure_IsRetried(t *testing.T) {
 
 // usersRecorder es un bus.ConnectedUsers que anota qué le piden.
 type usersRecorder struct {
-	mu           sync.Mutex
-	connected    map[string]bool
-	subscribed   []string
-	unsubscribed []string
+	mu                 sync.Mutex
+	connected          map[string]bool
+	subscribed         []string
+	unsubscribed       []string
+	noticeSubscribed   []string
+	noticeUnsubscribed []string
+}
+
+func (u *usersRecorder) SubscribeUserNotices(userID, serverID string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.noticeSubscribed = append(u.noticeSubscribed, userID+":"+serverID)
+}
+
+func (u *usersRecorder) UnsubscribeUserNotices(userID, serverID string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.noticeUnsubscribed = append(u.noticeUnsubscribed, userID+":"+serverID)
 }
 
 func (u *usersRecorder) HasUser(userID string) bool {
@@ -131,11 +145,20 @@ func (u *usersRecorder) UnsubscribeUser(userID, serverID string) {
 type membersStub struct {
 	mu       sync.Mutex
 	active   bool
+	member   bool
 	failures int
 	reads    int
 }
 
 func (m *membersStub) CanViewServer(context.Context, string, string) (bool, error) {
+	return m.read(m.active)
+}
+
+func (m *membersStub) IsActiveMember(context.Context, string, string) (bool, error) {
+	return m.read(m.member || m.active)
+}
+
+func (m *membersStub) read(answer bool) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reads++
@@ -143,7 +166,37 @@ func (m *membersStub) CanViewServer(context.Context, string, string) (bool, erro
 		m.failures--
 		return false, errMongoDown
 	}
-	return m.active, nil
+	return answer, nil
+}
+
+// Las dos suscripciones siguen a la proyección por separado: los avisos piden
+// ser miembro activo y los mensajes, además, VIEW_CHANNEL (ADR-0019).
+func TestMembershipRelay_KeepsBothSubscriptions(t *testing.T) {
+	sub := []string{userID + ":" + serverID}
+	cases := map[string]struct {
+		member, canView      bool
+		messages, noMessages []string
+		notices, noNotices   []string
+	}{
+		"miembro con VIEW_CHANNEL": {member: true, canView: true, messages: sub, notices: sub},
+		"miembro sin VIEW_CHANNEL": {member: true, canView: false, noMessages: sub, notices: sub},
+		"ya no es miembro":         {member: false, canView: false, noMessages: sub, noNotices: sub},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			memBus := pubsubtest.New()
+			users := &usersRecorder{connected: map[string]bool{userID: true}}
+			members := &membersStub{member: tc.member, active: tc.canView}
+			require.NoError(t, bus.SubscribeMembershipChanged(context.Background(), memBus, users, members, discardLogger))
+
+			require.NoError(t, memBus.Publish(context.Background(), relayEvent(t, bus.MembershipChanged{ServerID: serverID, UserID: userID})))
+
+			assert.Equal(t, tc.messages, users.subscribed)
+			assert.Equal(t, tc.noMessages, users.unsubscribed)
+			assert.Equal(t, tc.notices, users.noticeSubscribed)
+			assert.Equal(t, tc.noNotices, users.noticeUnsubscribed)
+		})
+	}
 }
 
 func relayEvent(t *testing.T, data any) pubsub.Envelope {
