@@ -102,9 +102,11 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
   atrasado o duplicado no corta una sesión vigente. No tener sockets del
   usuario no es un error: es lo normal en N−1 instancias.
 - **Avisos de UI:** los eventos de `community` que cambian lo que el front tiene
-  cargado (servidores, canales, miembros, permisos) y `identity.user.profile-updated`
+  cargado (servidores, canales, miembros, roles, permisos) y `identity.user.profile-updated`
   se traducen a un `InvalidateFrame` que se empuja a los clientes conectados
-  (ADR-0017, tabla en `internal/bus/ui_events.go`). También en una cola **por
+  (ADR-0017, tabla en `internal/bus/ui_events.go`). Los avisos de un servidor
+  les llegan a todos sus miembros activos, tengan o no `VIEW_CHANNEL`
+  (ADR-0019). También en una cola **por
   instancia** y propia: cada réplica tiene sus propias conexiones. No escribe en
   Mongo; solo el de perfil lee la proyección, para saber a qué servidores avisar.
 - **Estado de lectura:** un `PUT` de lectura que cambió algo publica

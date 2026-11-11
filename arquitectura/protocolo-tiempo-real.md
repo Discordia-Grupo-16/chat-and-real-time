@@ -187,15 +187,18 @@ cliente vuelve a pedirlo por HTTP.
   esos servicios siguen siendo la única fuente y por el bus no viaja nada
   personal. Los frames con datos (mensajes, lectura, voz) son los que tienen
   a `chat` como fuente, y los define cada historia.
-- **Dos formas de entregarlo.** A los suscriptos a un servidor (`Hub.Broadcast`),
-  para los cambios del servidor, o a todas las conexiones de un usuario
-  (`Hub.SendToUser`), para los que lo afectan a él. La segunda existe porque
+- **Dos formas de entregarlo.** A los suscriptos a los avisos de un servidor
+  (`Hub.BroadcastNotice`), para los cambios del servidor, o a todas las
+  conexiones de un usuario (`Hub.SendToUser`), para los que lo afectan a él.
+  Los avisos de servidor les llegan a todos los miembros activos, tengan o no
+  `VIEW_CHANNEL` (ADR-0019): no salen por `Hub.Broadcast`, que es la
+  suscripción de los mensajes. La segunda existe porque
   hay avisos que no pueden depender de las suscripciones: a quien expulsan, el
   relevo `chat.membership.changed` lo desuscribe de forma asincrónica y un
   `Broadcast` puede llegarle o no.
 - **`resources` es un conjunto abierto.** El cliente ignora los valores que no
   conoce, igual que ignora un `type` de frame que no conoce. Hoy: `servers`,
-  `server`, `channels`, `permissions`, `members`, `bans`, `profile` y
+  `server`, `channels`, `permissions`, `members`, `bans`, `roles`, `profile` y
   `ownershipTransfers`. `servers` y `profile` van sin `serverId`.
 - **`userId` es opcional** y solo está cuando un perfil es la causa: sirve
   para que el cliente descarte el perfil guardado de esa persona.
@@ -205,9 +208,10 @@ cliente vuelve a pedirlo por HTTP.
   mientras tanto, y el bus no tiene replay. Por eso el cliente, al reconectar
   y al volver a la pestaña, vuelve a pedir todo lo que tiene cargado, y deja
   un polling de respaldo cada 60 s.
-- **Quién no está suscripto a un servidor** (por ejemplo, sin `VIEW_CHANNEL`)
-  no recibe los avisos con alcance de servidor; sí los que le llegan por
-  `SendToUser`.
+- **Quién recibe los avisos de un servidor:** todos sus miembros activos,
+  también los que no tienen `VIEW_CHANNEL` y por eso no reciben los mensajes
+  (ADR-0019). Quien ya no es miembro no los recibe, pero sí los que le llegan
+  por `SendToUser`.
 
 ## Estado de lectura
 

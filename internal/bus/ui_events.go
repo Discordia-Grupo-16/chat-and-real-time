@@ -41,17 +41,26 @@ const (
 	EventRoleDeleted = "community.role.deleted"
 )
 
-// UIHub es lo que el consumidor de avisos necesita del hub de esta instancia.
+// NoticeBroadcaster entrega un aviso a los suscriptos a los avisos de un
+// servidor: todos sus miembros activos, tengan o no VIEW_CHANNEL (ADR-0019).
 // *realtime.Hub lo implementa.
+type NoticeBroadcaster interface {
+	BroadcastNotice(serverID string, payload []byte)
+}
+
+// UIHub es lo que el consumidor de avisos necesita del hub de esta instancia.
+// Los avisos de servidor no salen por Broadcast, que es la suscripción de los
+// mensajes. *realtime.Hub lo implementa.
 type UIHub interface {
-	Broadcaster
+	NoticeBroadcaster
 	UserSender
 }
 
 // UserServersReader dice a qué servidores tiene que llegar un aviso que
-// cambia a un usuario. *repository.ProjectionStore lo implementa.
+// cambia a un usuario: todos donde es miembro activo, aunque no tenga
+// VIEW_CHANNEL (ADR-0019). *repository.ProjectionStore lo implementa.
 type UserServersReader interface {
-	ActiveServers(ctx context.Context, userID string) ([]string, error)
+	MemberServers(ctx context.Context, userID string) ([]string, error)
 }
 
 // SubscribeUIEvents registra el consumer que traduce los eventos de community
@@ -79,6 +88,7 @@ func SubscribeUIEvents(ctx context.Context, bus pubsub.Bus, hub UIHub, servers U
 			EventPermissionsChanged,
 			EventProfileUpdated,
 			EventOwnershipTransferred, EventOwnershipTransferChanged,
+			EventRoleDeleted,
 		},
 	}
 	if err := bus.Subscribe(ctx, spec, uiEventsHandler(hub, servers, logger)); err != nil {
@@ -118,7 +128,7 @@ func uiEventsHandler(hub UIHub, servers UserServersReader, logger *slog.Logger) 
 			if d.userID != "" {
 				hub.SendToUser(d.userID, payload)
 			} else {
-				hub.Broadcast(d.serverID, payload)
+				hub.BroadcastNotice(d.serverID, payload)
 			}
 		}
 
@@ -227,6 +237,22 @@ func translate(event pubsub.Envelope) ([]delivery, error) {
 		// A las otras sesiones del dueño, que no crearon el servidor.
 		return []delivery{userNotice(ownerID, "", realtime.ResourceServers)}, nil
 
+	case EventRoleDeleted:
+		var data struct {
+			ServerID string `json:"serverId"`
+		}
+		if err := event.UnmarshalData(&data); err != nil {
+			return nil, pubsub.Permanent(err)
+		}
+		serverID, err := canonicalID(event, "serverId", data.ServerID)
+		if err != nil {
+			return nil, err
+		}
+		// El rol desaparece de la lista de roles y de los roles de cada
+		// miembro. Los permisos de quienes lo tenían llegan aparte, por
+		// permissions-changed y por usuario.
+		return []delivery{serverNotice(serverID, realtime.ResourceRoles, realtime.ResourceMembers)}, nil
+
 	case EventOwnershipTransferred:
 		var data struct {
 			ServerID string `json:"serverId"`
@@ -289,10 +315,10 @@ func profileDeliveries(ctx context.Context, servers UserServersReader, event pub
 	}
 
 	// Es la única lectura de este consumer, y una por instancia: editar un
-	// perfil es raro. ActiveServers deja afuera los servidores donde el usuario
-	// no tiene VIEW_CHANNEL: sus miembros no lo ven hasta el polling de
-	// respaldo (ADR-0017, pendientes).
-	serverIDs, err := servers.ActiveServers(ctx, userID)
+	// perfil es raro. Van todos los servidores donde es miembro activo, también
+	// los que no puede ver: sus miembros lo ven en la lista de miembros
+	// (ADR-0019).
+	serverIDs, err := servers.MemberServers(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("read servers of the user: %w", err)
 	}
