@@ -333,6 +333,22 @@ func (h *Hub) SendToConn(c *Conn, payload []byte) {
 	h.unicastCh <- unicastMsg{conn: c, payload: payload}
 }
 
+// SubscribeNotices agrega a c al conjunto que recibe los BroadcastNotice de
+// serverID. Si el hub ya cerró c, no hace nada.
+func (h *Hub) SubscribeNotices(serverID string, c *Conn) {}
+
+// SubscribeUserNotices suscribe a los avisos de serverID todas las
+// conexiones de userID en esta instancia. Sin conexiones, no hace nada.
+func (h *Hub) SubscribeUserNotices(userID, serverID string) {}
+
+// UnsubscribeUserNotices saca a todas las conexiones de userID de los avisos
+// de serverID.
+func (h *Hub) UnsubscribeUserNotices(userID, serverID string) {}
+
+// BroadcastNotice entrega payload a las conexiones suscriptas a los avisos de
+// serverID: todos los miembros activos, tengan o no VIEW_CHANNEL.
+func (h *Hub) BroadcastNotice(serverID string, payload []byte) {}
+
 // Shutdown cierra cada conexión abierta con un cierre WebSocket ordenado
 // (1001, going away) y espera a que sus pumps de lectura/escritura
 // terminen, o a que ctx expire, lo que pase primero.

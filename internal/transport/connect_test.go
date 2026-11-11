@@ -44,6 +44,8 @@ type subscriberRecorder struct{ servers []string }
 
 func (r *subscriberRecorder) Subscribe(serverID string) { r.servers = append(r.servers, serverID) }
 
+func (r *subscriberRecorder) SubscribeNotices(string) {}
+
 func TestSubscriptionsOnConnect_SubscribesToEveryActiveServer(t *testing.T) {
 	handler := transport.NewSubscriptionsOnConnect(&serversStub{servers: []string{"s1", "s2"}}, discardLogger())
 	subs := &subscriberRecorder{}

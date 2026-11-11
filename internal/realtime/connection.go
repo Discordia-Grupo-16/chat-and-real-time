@@ -174,6 +174,10 @@ func (s connSubscriber) Subscribe(serverID string) {
 	s.c.hub.Subscribe(serverID, s.c)
 }
 
+func (s connSubscriber) SubscribeNotices(serverID string) {
+	s.c.hub.SubscribeNotices(serverID, s.c)
+}
+
 // readPump lee frames del socket hasta que falla o el otro lado cierra, y
 // despacha cada uno con handleFrame. También sostiene el heartbeat: cada
 // pong recibido empuja el read deadline, y si no llega ninguno antes de

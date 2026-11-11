@@ -40,7 +40,10 @@ type ConnectHandler interface {
 
 // Subscriber suscribe a la conexión que se está abriendo.
 type Subscriber interface {
+	// Subscribe suscribe la conexión a los mensajes del servidor.
 	Subscribe(serverID string)
+	// SubscribeNotices la suscribe a los avisos de UI del servidor.
+	SubscribeNotices(serverID string)
 }
 
 // noopMessageSendHandler es el default de NewConn cuando no se pasa
