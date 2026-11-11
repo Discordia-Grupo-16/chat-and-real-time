@@ -297,22 +297,38 @@ func (s *ProjectionStore) IsActiveMember(ctx context.Context, serverID, userID s
 // proyectaron antes de que existieran los permisos—, que es el lado correcto
 // al que fallar: sin permiso conocido, no se recibe.
 func (s *ProjectionStore) ActiveServers(ctx context.Context, userID string) ([]string, error) {
-	cursor, err := s.memberships.Find(ctx, bson.D{
+	return s.serversOf(ctx, bson.D{
 		{Key: "userId", Value: userID},
 		{Key: "status", Value: string(domain.MembershipActive)},
 		{Key: "permissions", Value: bson.D{
 			{Key: "$bitsAllSet", Value: domain.PermissionViewChannel},
 		}},
-	}, options.Find().SetProjection(bson.D{{Key: "serverId", Value: 1}}))
+	})
+}
+
+// MemberServers devuelve los servidores donde userID es miembro activo, sin
+// mirar permisos. Es la foto de la suscripción a avisos (ADR-0019): un aviso
+// no lleva datos, así que le llega también a quien no tiene VIEW_CHANNEL. Usa
+// el mismo índice {userId, status} que ActiveServers.
+func (s *ProjectionStore) MemberServers(ctx context.Context, userID string) ([]string, error) {
+	return s.serversOf(ctx, bson.D{
+		{Key: "userId", Value: userID},
+		{Key: "status", Value: string(domain.MembershipActive)},
+	})
+}
+
+// serversOf devuelve el serverId de las membresías que cumplen filter.
+func (s *ProjectionStore) serversOf(ctx context.Context, filter bson.D) ([]string, error) {
+	cursor, err := s.memberships.Find(ctx, filter, options.Find().SetProjection(bson.D{{Key: "serverId", Value: 1}}))
 	if err != nil {
-		return nil, fmt.Errorf("find active servers: %w", err)
+		return nil, fmt.Errorf("find servers of the user: %w", err)
 	}
 
 	var docs []struct {
 		ServerID string `bson:"serverId"`
 	}
 	if err := cursor.All(ctx, &docs); err != nil {
-		return nil, fmt.Errorf("read active servers: %w", err)
+		return nil, fmt.Errorf("read servers of the user: %w", err)
 	}
 
 	servers := make([]string, 0, len(docs))
@@ -320,12 +336,6 @@ func (s *ProjectionStore) ActiveServers(ctx context.Context, userID string) ([]s
 		servers = append(servers, d.ServerID)
 	}
 	return servers, nil
-}
-
-// MemberServers devuelve los servidores donde userID es miembro activo, sin
-// mirar permisos. Es la foto de la suscripción a avisos (ADR-0019).
-func (s *ProjectionStore) MemberServers(ctx context.Context, userID string) ([]string, error) {
-	return nil, nil
 }
 
 func membershipID(serverID, userID string) string {

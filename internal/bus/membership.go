@@ -34,9 +34,10 @@ type ConnectedUsers interface {
 	UnsubscribeUserNotices(userID, serverID string)
 }
 
-// MembershipReader responde la pregunta que hace el relevo: si este usuario
-// tiene que estar suscrito a este servidor. *repository.ProjectionStore lo
-// implementa.
+// MembershipReader responde las dos preguntas que hace el relevo: si este
+// usuario tiene que recibir los avisos de este servidor (IsActiveMember) y si
+// tiene que recibir sus mensajes (CanViewServer). *repository.ProjectionStore
+// lo implementa.
 //
 // No es solo la membresía: desde el ADR-0011 también pide VIEW_CHANNEL, así
 // que a quien le quitan ese permiso se lo desuscribe aunque siga siendo
@@ -85,9 +86,26 @@ func membershipChangedHandler(users ConnectedUsers, members MembershipReader, lo
 			return nil
 		}
 
-		canView, err := members.CanViewServer(ctx, serverID, userID)
+		member, err := members.IsActiveMember(ctx, serverID, userID)
 		if err != nil {
 			return err
+		}
+		// Quien no es miembro no ve nada: no hace falta preguntar por el permiso.
+		canView := false
+		if member {
+			canView, err = members.CanViewServer(ctx, serverID, userID)
+			if err != nil {
+				return err
+			}
+		}
+
+		// Los avisos piden ser miembro activo; los mensajes, además,
+		// VIEW_CHANNEL (ADR-0019). Quien pierde el permiso deja de recibir
+		// mensajes y sigue recibiendo avisos.
+		if member {
+			users.SubscribeUserNotices(userID, serverID)
+		} else {
+			users.UnsubscribeUserNotices(userID, serverID)
 		}
 		if canView {
 			users.SubscribeUser(userID, serverID)
@@ -101,6 +119,7 @@ func membershipChangedHandler(users ConnectedUsers, members MembershipReader, lo
 			"serverId", serverID,
 			"userId", userID,
 			"subscribed", canView,
+			"noticesSubscribed", member,
 		)
 		return nil
 	}

@@ -84,12 +84,14 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
   `channel.updated` no se consume: nombre y tipo no cambian quién puede
   escribir.
 - **Suscripciones:** una conexión se suscribe a **servidores**, no a canales,
-  sin ningún frame del cliente. Al conectar, `chat` la suscribe a todos los
-  servidores de los que el usuario es miembro activo según la proyección.
-  Cuando se aplica un `member.joined` o `.left`, la instancia que lo aplicó
-  publica el relevo `chat.membership.changed`. Cada instancia lo consume de
-  su propia cola **por instancia**, y la que tiene al usuario conectado
-  relee la proyección y lo suscribe o desuscribe. `MessageCreatedFrame` va a
+  sin ningún frame del cliente, y tiene dos suscripciones por servidor
+  (ADR-0019): a los **mensajes**, en los servidores donde el usuario es miembro
+  activo con `VIEW_CHANNEL`, y a los **avisos de UI**, en todos los servidores
+  donde es miembro activo. Al conectar, `chat` arma las dos con la proyección.
+  Cuando se aplica un `member.joined`, `.left` o `.permissions-changed`, la
+  instancia que lo aplicó publica el relevo `chat.membership.changed`. Cada
+  instancia lo consume de su propia cola **por instancia**, y la que tiene al
+  usuario conectado relee la proyección y actualiza las dos suscripciones. `MessageCreatedFrame` va a
   todos los miembros conectados del servidor y el cliente filtra por
   `channelId`.
 - **Suspensión de cuentas:** `identity.user.suspended` también llega por una

@@ -98,12 +98,19 @@ código terminal (4400–4499, hoy solo 4403) y el cliente no reconecta.
 ## Quién recibe qué
 
 Una conexión se suscribe a **servidores**, no a canales, y no hay ningún
-frame de suscripción: lo resuelve el servidor.
+frame de suscripción: lo resuelve el servidor. Tiene dos suscripciones por
+servidor (ADR-0019):
+
+| Suscripción | Quién está | Qué recibe |
+| --- | --- | --- |
+| De mensajes | Miembros activos con `VIEW_CHANNEL` | Frames con datos: mensajes y participantes de voz |
+| De avisos | Todos los miembros activos | Los `invalidate` con alcance de servidor |
 
 - **Al conectar**, `chat` suscribe la conexión a todos los servidores de los
   que el usuario es miembro activo **y que puede ver** (`VIEW_CHANNEL`), según
   su proyección local. Así recibe los mensajes (y puede mostrar no leídos) de
-  todos sus servidores desde el primer momento.
+  todos sus servidores desde el primer momento. A los avisos la suscribe en
+  todos los servidores donde es miembro activo, tenga o no `VIEW_CHANNEL`.
 
   El permiso se aplica acá y no solo en el relevo: el relevo desuscribe en vivo
   a quien lo pierde, pero cualquier reconexión vuelve a tomar esta foto, y
@@ -113,10 +120,13 @@ frame de suscripción: lo resuelve el servidor.
   `community.member.joined`, `.left` o `.permissions-changed` a la proyección
   publica el relevo interno `chat.membership.changed`. Todas las instancias lo
   reciben por su cola por instancia, y la que tiene al usuario conectado relee
-  la proyección y lo suscribe o desuscribe de ese servidor.
-- **Estar suscrito pide membresía activa y `VIEW_CHANNEL`** (ADR-0011). A
-  quien le quitan ese permiso se lo desuscribe aunque siga siendo miembro, y
-  si lo recupera se lo vuelve a suscribir, sin reconectar.
+  la proyección y actualiza las dos suscripciones de ese servidor: los avisos
+  según si es miembro activo, y los mensajes según si además tiene
+  `VIEW_CHANNEL`.
+- **Recibir los mensajes pide membresía activa y `VIEW_CHANNEL`** (ADR-0011). A
+  quien le quitan ese permiso se lo desuscribe de los mensajes aunque siga
+  siendo miembro, y sigue recibiendo los avisos. Si lo recupera se lo vuelve a
+  suscribir, sin reconectar.
 - **Un `MessageCreatedFrame`** le llega a todas las conexiones de los
   miembros del servidor del canal. El cliente filtra por `channelId`. Un
   canal creado después de conectarse no necesita nada: el usuario ya está
