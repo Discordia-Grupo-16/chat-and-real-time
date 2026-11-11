@@ -35,6 +35,10 @@ const (
 	// EventOwnershipTransferChanged lo publica community cuando cambia la
 	// transferencia pendiente de un servidor. Lleva { serverId, fromUserId, toUserId }.
 	EventOwnershipTransferChanged = "community.server.ownership-transfer-changed"
+
+	// EventRoleDeleted lo publica community al eliminar un rol. Lleva
+	// { serverId, roleId }.
+	EventRoleDeleted = "community.role.deleted"
 )
 
 // UIHub es lo que el consumidor de avisos necesita del hub de esta instancia.
