@@ -103,7 +103,7 @@ func (s *ProjectionStore) ApplyChannelDeleted(ctx context.Context, channelID str
 
 // ApplyServerDeleted elimina los canales, las membresías y los mensajes
 // asociados al servidor serverID.
-func (s *ProjectionStore) ApplyServerDeleted(ctx context.Context, serverID string, occurredAt time.Time) (bool, error) {
+func (s *ProjectionStore) ApplyServerDeleted(ctx context.Context, serverID string, _ time.Time) (bool, error) {
 	resChannels, err := s.channels.DeleteMany(ctx, bson.D{{Key: "serverId", Value: serverID}})
 	if err != nil {
 		return false, fmt.Errorf("delete channels for server %s: %w", serverID, err)
