@@ -32,14 +32,15 @@ var occurredAt = time.Date(2026, 9, 21, 12, 0, 0, 0, time.UTC)
 // viejo (applied=false). IsActiveMember contesta según la última membresía
 // anotada.
 type projectionRecorder struct {
-	mu          sync.Mutex
-	channels    []domain.Channel
-	deleted     []string
-	memberships []domain.Membership
-	permissions []memberPermissions
-	occurred    []time.Time
-	failures    int
-	stale       bool
+	mu             sync.Mutex
+	channels       []domain.Channel
+	deleted        []string
+	memberships    []domain.Membership
+	permissions    []memberPermissions
+	deletedServers []string
+	occurred       []time.Time
+	failures       int
+	stale          bool
 }
 
 var errMongoDown = errors.New("mongo down")
@@ -72,6 +73,17 @@ func (p *projectionRecorder) ApplyChannelDeleted(_ context.Context, channelID st
 	p.deleted = append(p.deleted, channelID)
 	p.occurred = append(p.occurred, at)
 	return true, nil
+}
+
+func (p *projectionRecorder) ApplyServerDeleted(_ context.Context, serverID string, at time.Time) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fail() {
+		return false, errMongoDown
+	}
+	p.deletedServers = append(p.deletedServers, serverID)
+	p.occurred = append(p.occurred, at)
+	return !p.stale, nil
 }
 
 func (p *projectionRecorder) ApplyMembership(_ context.Context, m domain.Membership, at time.Time) (bool, error) {
@@ -149,7 +161,7 @@ func (p *projectionRecorder) lastPermissions(serverID, userID string) int64 {
 func (p *projectionRecorder) calls() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return len(p.channels) + len(p.deleted) + len(p.memberships) + len(p.permissions)
+	return len(p.channels) + len(p.deleted) + len(p.memberships) + len(p.permissions) + len(p.deletedServers)
 }
 
 func communityEvent(t *testing.T, eventType string, data any) pubsub.Envelope {
@@ -223,11 +235,13 @@ func TestCommunityProjection_UppercaseUUIDs_AreCanonicalized(t *testing.T) {
 
 func TestCommunityProjection_InvalidPayload_GoesToDeadLetterWithoutRetries(t *testing.T) {
 	cases := map[string]pubsub.Envelope{
-		"channelId que no es uuid":  communityEvent(t, bus.EventChannelCreated, bus.ChannelCreated{ChannelID: "general", ServerID: serverID}),
-		"serverId faltante":         communityEvent(t, bus.EventChannelCreated, bus.ChannelCreated{ChannelID: channelID}),
-		"userId faltante":           communityEvent(t, bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID}),
-		"deleted sin channelId":     communityEvent(t, bus.EventChannelDeleted, bus.ChannelDeleted{}),
-		"serverId que no es string": communityEvent(t, bus.EventMemberLeft, map[string]any{"serverId": 123, "userId": userID}),
+		"channelId que no es uuid":            communityEvent(t, bus.EventChannelCreated, bus.ChannelCreated{ChannelID: "general", ServerID: serverID}),
+		"serverId faltante":                   communityEvent(t, bus.EventChannelCreated, bus.ChannelCreated{ChannelID: channelID}),
+		"userId faltante":                     communityEvent(t, bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID}),
+		"deleted sin channelId":               communityEvent(t, bus.EventChannelDeleted, bus.ChannelDeleted{}),
+		"serverId que no es string":           communityEvent(t, bus.EventMemberLeft, map[string]any{"serverId": 123, "userId": userID}),
+		"server.deleted sin serverId":         communityEvent(t, bus.EventServerDeleted, bus.ServerDeleted{}),
+		"server.deleted con serverId no uuid": communityEvent(t, bus.EventServerDeleted, map[string]string{"serverId": "no-es-uuid"}),
 		"permisos con un userId que no es uuid": communityEvent(t, bus.EventPermissionsChanged, bus.PermissionsChanged{
 			ServerID: serverID,
 			Members:  []bus.MemberPermissions{{UserID: "no-soy-un-uuid", Permissions: 1}},
@@ -343,4 +357,32 @@ func TestCommunityProjection_PermissionsChanged_WithoutMembers_IsAccepted(t *tes
 
 	assert.Empty(t, proj.permissions)
 	assert.Empty(t, memBus.PublishedOf(bus.EventMembershipChanged))
+}
+
+// --- community.server.deleted / community.server.delete ---
+
+func TestCommunityProjection_ServerDeleted_AppliesServerDeletion(t *testing.T) {
+	for _, eventType := range []string{bus.EventServerDeleted} {
+		t.Run(eventType, func(t *testing.T) {
+			memBus := pubsubtest.New()
+			proj := subscribedProjection(t, memBus)
+
+			require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, eventType, bus.ServerDeleted{ServerID: serverID})))
+
+			assert.Equal(t, []string{serverID}, proj.deletedServers)
+			assert.Empty(t, memBus.DeadLettered())
+		})
+	}
+}
+
+func TestCommunityProjection_ServerDeleted_TransientError_IsRetried(t *testing.T) {
+	memBus := pubsubtest.New()
+	memBus.MaxRetries = 2
+	proj := subscribedProjection(t, memBus)
+	proj.failures = 1
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventServerDeleted, bus.ServerDeleted{ServerID: serverID})))
+
+	assert.Len(t, proj.deletedServers, 1)
+	assert.Empty(t, memBus.DeadLettered())
 }

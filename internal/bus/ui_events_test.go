@@ -175,6 +175,18 @@ func TestUIEvents_ServerCreated_NoticesTheOwnersOtherSessions(t *testing.T) {
 	assert.Equal(t, []notice{userNotice(uiOwnerID, "", "servers")}, rec.snapshot())
 }
 
+func TestUIEvents_ServerDeleted_NoticesTheServer(t *testing.T) {
+	for _, eventType := range []string{bus.EventServerDeleted} {
+		t.Run(eventType, func(t *testing.T) {
+			rec, memBus := publishUI(t, &serversStub{}, uiEvent(t, eventType,
+				map[string]string{"serverId": serverID}))
+
+			assert.Equal(t, []notice{serverNotice(serverID, "server", "servers")}, rec.snapshot())
+			assert.Empty(t, memBus.DeadLettered())
+		})
+	}
+}
+
 func TestUIEvents_ProfileUpdated_NoticesTheUserAndEachOfTheirServers(t *testing.T) {
 	const otherServer = "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a"
 	servers := &serversStub{servers: []string{serverID, otherServer}}
@@ -224,8 +236,10 @@ func TestUIEvents_InvalidPayload_IsDroppedWithoutRetriesAndSendsNothing(t *testi
 			ServerID: serverID,
 			Members:  []bus.MemberPermissions{{UserID: userID}, {UserID: "no-es-uuid"}},
 		}),
-		"servidor sin ownerId": uiEvent(t, bus.EventServerCreated, map[string]string{"serverId": serverID}),
-		"perfil sin userId":    uiEvent(t, bus.EventProfileUpdated, map[string]string{}),
+		"servidor sin ownerId":                uiEvent(t, bus.EventServerCreated, map[string]string{"serverId": serverID}),
+		"server.deleted sin serverId":         uiEvent(t, bus.EventServerDeleted, map[string]string{}),
+		"server.deleted con serverId no uuid": uiEvent(t, bus.EventServerDeleted, map[string]string{"serverId": "no-es-uuid"}),
+		"perfil sin userId":                   uiEvent(t, bus.EventProfileUpdated, map[string]string{}),
 	}
 	for name, event := range cases {
 		t.Run(name, func(t *testing.T) {

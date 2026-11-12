@@ -12,7 +12,7 @@ import (
 )
 
 // Eventos que, además de los de la proyección, se traducen a avisos de UI
-// (ADR-0017). Los demás (EventChannelCreated, EventMemberJoined, etc.) se
+// (ADR-0017). Los demás (EventChannelCreated, EventMemberJoined, EventServerDeleted, etc.) se
 // declaran en community.go.
 const (
 	// EventServerCreated lo publica community al crear un servidor. Lleva
@@ -66,6 +66,7 @@ func SubscribeUIEvents(ctx context.Context, bus pubsub.Bus, hub UIHub, servers U
 			EventMemberJoined, EventMemberLeft,
 			EventPermissionsChanged,
 			EventProfileUpdated,
+			EventServerDeleted,
 		},
 	}
 	if err := bus.Subscribe(ctx, spec, uiEventsHandler(hub, servers, logger)); err != nil {
@@ -213,6 +214,17 @@ func translate(event pubsub.Envelope) ([]delivery, error) {
 		}
 		// A las otras sesiones del dueño, que no crearon el servidor.
 		return []delivery{userNotice(ownerID, "", realtime.ResourceServers)}, nil
+
+	case EventServerDeleted:
+		var data ServerDeleted
+		if err := event.UnmarshalData(&data); err != nil {
+			return nil, pubsub.Permanent(err)
+		}
+		serverID, err := canonicalID(event, "serverId", data.ServerID)
+		if err != nil {
+			return nil, err
+		}
+		return []delivery{serverNotice(serverID, realtime.ResourceServer, realtime.ResourceServers)}, nil
 	}
 	return nil, nil
 }
