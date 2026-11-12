@@ -17,6 +17,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -651,4 +652,101 @@ func TestIntegration_EditReachesTheOtherInstance(t *testing.T) {
 	require.Len(t, history.Data, 1)
 	assert.Equal(t, "corregido", history.Data[0]["content"])
 	assert.Equal(t, frameEditedAt, history.Data[0]["editedAt"], "got a different date than the frame for the same edit")
+}
+
+func TestIntegration_ServerDeleted_NoticesClientsAndCleansProjection(t *testing.T) {
+	testcontainers.SkipIfProviderIsNotHealthy(t)
+
+	ctx := context.Background()
+	suffix := uuid.NewString()[:8]
+
+	mongoContainer, err := tcmongodb.Run(ctx, "mongo:7")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mongoContainer.Terminate(ctx) })
+
+	rabbitContainer, err := tcrabbitmq.Run(ctx, "rabbitmq:4-management")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rabbitContainer.Terminate(ctx) })
+
+	mongoURI, err := mongoContainer.ConnectionString(ctx)
+	require.NoError(t, err)
+	amqpURL, err := rabbitContainer.AmqpURL(ctx)
+	require.NoError(t, err)
+
+	t.Setenv("SERVICE_NAME", "chat")
+	t.Setenv("RABBITMQ_URL", amqpURL)
+	t.Setenv("RABBITMQ_EXCHANGE", "discordia.events.chat-itest-"+suffix)
+	t.Setenv("RABBITMQ_DEAD_LETTER_EXCHANGE", "discordia.events.chat-itest-"+suffix+".dlx")
+
+	cfg := config.Config{
+		MongoURI:                    mongoURI,
+		MongoDB:                     "discordia_chat_itest_" + suffix,
+		MongoMaxPoolSize:            20,
+		MongoConnectTimeout:         10 * time.Second,
+		MongoServerSelectionTimeout: 10 * time.Second,
+		MongoOperationTimeout:       10 * time.Second,
+		MaxMessageLength:            2000,
+	}
+
+	instanceA := newServiceInstance(ctx, t, cfg)
+	instanceB := newServiceInstance(ctx, t, cfg)
+
+	serverID := uuid.NewString()
+	channelID := uuid.NewString()
+	userA := uuid.NewString()
+	userB := uuid.NewString()
+
+	seedCommunityState(ctx, t, instanceA.busClient, instanceA.projection, serverID, channelID, userA, userB)
+
+	messageA := domain.NewMessage(domain.Message{
+		ChannelID: channelID, ServerID: serverID, AuthorID: userA, Content: "mensaje del servidor",
+		ClientMessageID: uuid.NewString(),
+	}, time.Now())
+	_, created, err := instanceA.messages.Create(ctx, messageA)
+	require.NoError(t, err)
+	require.True(t, created)
+
+	otherServerID := uuid.NewString()
+	otherChannelID := uuid.NewString()
+	messageB := domain.NewMessage(domain.Message{
+		ChannelID: otherChannelID, ServerID: otherServerID, AuthorID: userB, Content: "mensaje de otro servidor",
+		ClientMessageID: uuid.NewString(),
+	}, time.Now())
+	_, created, err = instanceA.messages.Create(ctx, messageB)
+	require.NoError(t, err)
+	require.True(t, created)
+
+	wsA := instanceA.connectAs(t, userA)
+	wsB := instanceB.connectAs(t, userB)
+
+	// Publicar evento community.server.delete
+	event, err := pubsub.NewEnvelope(bus.EventServerDeleted, "community", bus.ServerDeleted{ServerID: serverID})
+	require.NoError(t, err)
+	require.NoError(t, instanceA.busClient.Publish(ctx, event))
+
+	// Ambos clientes reciben el frame invalidate de servers
+	frameA := readFrame(t, wsA)
+	assert.Equal(t, realtime.FrameTypeInvalidate, frameA["type"])
+	assert.Equal(t, serverID, frameA["serverId"])
+	assert.Equal(t, []any{"server", "servers"}, frameA["resources"])
+
+	frameB := readFrame(t, wsB)
+	assert.Equal(t, realtime.FrameTypeInvalidate, frameB["type"])
+	assert.Equal(t, serverID, frameB["serverId"])
+	assert.Equal(t, []any{"server", "servers"}, frameB["resources"])
+
+	// La proyección en ambas instancias (que comparten Mongo) debe tener el servidor eliminado
+	require.Eventually(t, func() bool {
+		_, errA := instanceA.projection.Channel(ctx, channelID)
+		activeA, _ := instanceA.projection.IsActiveMember(ctx, serverID, userA)
+		_, errB := instanceB.projection.Channel(ctx, channelID)
+		activeB, _ := instanceB.projection.IsActiveMember(ctx, serverID, userB)
+		_, messageErr := instanceA.messages.Find(ctx, channelID, messageA.ID)
+		return errors.Is(errA, domain.ErrChannelNotFound) && !activeA &&
+			errors.Is(errB, domain.ErrChannelNotFound) && !activeB &&
+			errors.Is(messageErr, domain.ErrMessageNotFound)
+	}, 5*time.Second, 50*time.Millisecond, "el servidor y sus mensajes deben desaparecer de la proyección")
+	otherMessage, err := instanceA.messages.Find(ctx, otherChannelID, messageB.ID)
+	require.NoError(t, err)
+	assert.Equal(t, messageB, otherMessage, "los mensajes de otros servidores deben conservarse")
 }
