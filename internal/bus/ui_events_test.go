@@ -207,6 +207,18 @@ func TestUIEvents_ServerSuspended_NoticesMembersWithEmptyServerID(t *testing.T) 
 	assert.Empty(t, memBus.DeadLettered())
 }
 
+func TestUIEvents_ServerReactivated_NoticesMembersWithSameEmptyServerIDFrame(t *testing.T) {
+	servers := &serversStub{members: []string{userID, uiMemberID}}
+	rec, memBus := publishUI(t, servers, uiEvent(t, bus.EventServerReactivated,
+		map[string]string{"serverId": serverID}))
+
+	assert.Equal(t, []notice{
+		userNotice(userID, "", "server", "servers"),
+		userNotice(uiMemberID, "", "server", "servers"),
+	}, rec.snapshot())
+	assert.Empty(t, memBus.DeadLettered())
+}
+
 func TestUIEvents_ProfileUpdated_NoticesTheUserAndEachOfTheirServers(t *testing.T) {
 	const otherServer = "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a"
 	servers := &serversStub{servers: []string{serverID, otherServer}}
@@ -256,12 +268,14 @@ func TestUIEvents_InvalidPayload_IsDroppedWithoutRetriesAndSendsNothing(t *testi
 			ServerID: serverID,
 			Members:  []bus.MemberPermissions{{UserID: userID}, {UserID: "no-es-uuid"}},
 		}),
-		"servidor sin ownerId":                  uiEvent(t, bus.EventServerCreated, map[string]string{"serverId": serverID}),
-		"server.deleted sin serverId":           uiEvent(t, bus.EventServerDeleted, map[string]string{}),
-		"server.deleted con serverId no uuid":   uiEvent(t, bus.EventServerDeleted, map[string]string{"serverId": "no-es-uuid"}),
-		"server.suspended sin serverId":         uiEvent(t, bus.EventServerSuspended, map[string]string{}),
-		"server.suspended con serverId no uuid": uiEvent(t, bus.EventServerSuspended, map[string]string{"serverId": "no-es-uuid"}),
-		"perfil sin userId":                     uiEvent(t, bus.EventProfileUpdated, map[string]string{}),
+		"servidor sin ownerId":                    uiEvent(t, bus.EventServerCreated, map[string]string{"serverId": serverID}),
+		"server.deleted sin serverId":             uiEvent(t, bus.EventServerDeleted, map[string]string{}),
+		"server.deleted con serverId no uuid":     uiEvent(t, bus.EventServerDeleted, map[string]string{"serverId": "no-es-uuid"}),
+		"server.suspended sin serverId":           uiEvent(t, bus.EventServerSuspended, map[string]string{}),
+		"server.suspended con serverId no uuid":   uiEvent(t, bus.EventServerSuspended, map[string]string{"serverId": "no-es-uuid"}),
+		"server.reactivated sin serverId":         uiEvent(t, bus.EventServerReactivated, map[string]string{}),
+		"server.reactivated con serverId no uuid": uiEvent(t, bus.EventServerReactivated, map[string]string{"serverId": "no-es-uuid"}),
+		"perfil sin userId":                       uiEvent(t, bus.EventProfileUpdated, map[string]string{}),
 	}
 	for name, event := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -288,6 +302,19 @@ func TestUIEvents_ServerSuspendedFrameIncludesEmptyServerID(t *testing.T) {
 	client := inst.connectAs(t, userID)
 
 	require.NoError(t, memBus.Publish(context.Background(), uiEvent(t, bus.EventServerSuspended,
+		map[string]string{"serverId": serverID})))
+
+	assert.JSONEq(t, `{"type":"invalidate","serverId":"","resources":["server","servers"]}`, readText(t, client))
+}
+
+func TestUIEvents_ServerReactivatedFrameMatchesSuspension(t *testing.T) {
+	memBus := pubsubtest.New()
+	inst := newInstance(t, memBus)
+	require.NoError(t, bus.SubscribeUIEvents(context.Background(), memBus, inst.hub,
+		&serversStub{members: []string{userID}}, discardLogger))
+	client := inst.connectAs(t, userID)
+
+	require.NoError(t, memBus.Publish(context.Background(), uiEvent(t, bus.EventServerReactivated,
 		map[string]string{"serverId": serverID})))
 
 	assert.JSONEq(t, `{"type":"invalidate","serverId":"","resources":["server","servers"]}`, readText(t, client))
