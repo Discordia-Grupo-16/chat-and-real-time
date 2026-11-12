@@ -481,3 +481,94 @@ func TestProjection_LeavingClearsThePermissions(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, canView)
 }
+
+func TestProjection_ServerDeleted_DeletesChannelsMembershipsAndMessages(t *testing.T) {
+	client, cfg := connectForTest(t)
+	db := client.Database(fmt.Sprintf("%s_test_%d", cfg.MongoDB, time.Now().UnixNano()))
+	t.Cleanup(func() {
+		_ = db.Drop(context.Background())
+	})
+	store := repository.NewProjectionStore(db)
+	messages := repository.NewMessageStore(db)
+	ctx := context.Background()
+
+	serverA := uuid.NewString()
+	serverB := uuid.NewString()
+	chA := domain.Channel{ID: uuid.NewString(), ServerID: serverA, Name: "general-a", Type: "text"}
+	chB := domain.Channel{ID: uuid.NewString(), ServerID: serverB, Name: "general-b", Type: "text"}
+	userA := uuid.NewString()
+	userB := uuid.NewString()
+
+	_, err := store.ApplyChannelCreated(ctx, chA, t1)
+	require.NoError(t, err)
+	_, err = store.ApplyChannelCreated(ctx, chB, t1)
+	require.NoError(t, err)
+
+	_, err = store.ApplyMembership(ctx, membership(serverA, userA, domain.MembershipActive), t1)
+	require.NoError(t, err)
+	_, err = store.ApplyMemberPermissions(ctx, serverA, userA, viewChannel, t1)
+	require.NoError(t, err)
+
+	_, err = store.ApplyMembership(ctx, membership(serverB, userB, domain.MembershipActive), t1)
+	require.NoError(t, err)
+	_, err = store.ApplyMemberPermissions(ctx, serverB, userB, viewChannel, t1)
+	require.NoError(t, err)
+
+	messageA := domain.NewMessage(domain.Message{
+		ChannelID: chA.ID, ServerID: serverA, AuthorID: userA, Content: "mensaje de A",
+		ClientMessageID: uuid.NewString(),
+	}, t1)
+	messageB := domain.NewMessage(domain.Message{
+		ChannelID: chB.ID, ServerID: serverB, AuthorID: userB, Content: "mensaje de B",
+		ClientMessageID: uuid.NewString(),
+	}, t1)
+	_, created, err := messages.Create(ctx, messageA)
+	require.NoError(t, err)
+	require.True(t, created)
+	_, created, err = messages.Create(ctx, messageB)
+	require.NoError(t, err)
+	require.True(t, created)
+
+	// Pre-verificaciones
+	_, err = store.Channel(ctx, chA.ID)
+	require.NoError(t, err)
+	activeA, err := store.IsActiveMember(ctx, serverA, userA)
+	require.NoError(t, err)
+	assert.True(t, activeA)
+
+	// Eliminar serverA
+	applied, err := store.ApplyServerDeleted(ctx, serverA, t2)
+	require.NoError(t, err)
+	assert.True(t, applied)
+
+	// Canales y membresías de serverA ya no existen
+	_, err = store.Channel(ctx, chA.ID)
+	assert.ErrorIs(t, err, domain.ErrChannelNotFound)
+	activeA, err = store.IsActiveMember(ctx, serverA, userA)
+	require.NoError(t, err)
+	assert.False(t, activeA)
+	_, err = messages.Find(ctx, chA.ID, messageA.ID)
+	assert.ErrorIs(t, err, domain.ErrMessageNotFound)
+	serversA, err := store.ActiveServers(ctx, userA)
+	require.NoError(t, err)
+	assert.NotContains(t, serversA, serverA)
+	channelsA, err := store.TextChannels(ctx, []string{serverA})
+	require.NoError(t, err)
+	assert.Empty(t, channelsA)
+
+	// serverB queda intacto
+	gotB, err := store.Channel(ctx, chB.ID)
+	require.NoError(t, err)
+	assert.Equal(t, chB, gotB)
+	activeB, err := store.IsActiveMember(ctx, serverB, userB)
+	require.NoError(t, err)
+	assert.True(t, activeB)
+	gotMessageB, err := messages.Find(ctx, chB.ID, messageB.ID)
+	require.NoError(t, err)
+	assert.Equal(t, messageB, gotMessageB)
+
+	// Aplicar de nuevo es idempotente y devuelve applied=false
+	applied2, err := store.ApplyServerDeleted(ctx, serverA, t2.Add(time.Second))
+	require.NoError(t, err)
+	assert.False(t, applied2)
+}

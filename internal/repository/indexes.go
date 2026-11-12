@@ -12,6 +12,7 @@ const MessagesCollection = "messages"
 // MessagesIndexes son los índices de la colección de mensajes:
 //   - {channelId, createdAt, _id}: cubre el sort y el cursor (before/after) desde el índice.
 //   - {channelId, clientMessageId} único: idempotencia del reenvío.
+//   - {serverId}: permite borrar los mensajes de un servidor eliminado.
 //
 // Nota: EnsureIndexes usa CreateMany, que solo agrega índices nuevos sin eliminar los
 // existentes. En bases pre-CP2 puede quedar el índice viejo {channelId, createdAt}
@@ -20,6 +21,9 @@ const MessagesCollection = "messages"
 //	db.messages.dropIndex("channelId_1_createdAt_1")
 func MessagesIndexes() []mongo.IndexModel {
 	return []mongo.IndexModel{
+		{
+			Keys: bson.D{{Key: "serverId", Value: 1}},
+		},
 		{
 			Keys: bson.D{
 				{Key: "channelId", Value: 1},

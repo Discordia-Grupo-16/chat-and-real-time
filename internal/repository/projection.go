@@ -59,6 +59,7 @@ func ChannelsIndexes() []mongo.IndexModel {
 type ProjectionStore struct {
 	channels    *mongo.Collection
 	memberships *mongo.Collection
+	messages    *mongo.Collection
 }
 
 // NewProjectionStore arma la proyección sobre db.
@@ -66,6 +67,7 @@ func NewProjectionStore(db *mongo.Database) *ProjectionStore {
 	return &ProjectionStore{
 		channels:    db.Collection(ChannelsCollection),
 		memberships: db.Collection(MembershipsCollection),
+		messages:    db.Collection(MessagesCollection),
 	}
 }
 
@@ -97,6 +99,24 @@ func (s *ProjectionStore) ApplyChannelDeleted(ctx context.Context, channelID str
 	return applyIfNewer(ctx, s.channels, channelID, eventWatermark, occurredAt, bson.D{
 		{Key: "deletedAt", Value: occurredAt},
 	})
+}
+
+// ApplyServerDeleted elimina los canales, las membresías y los mensajes
+// asociados al servidor serverID.
+func (s *ProjectionStore) ApplyServerDeleted(ctx context.Context, serverID string, occurredAt time.Time) (bool, error) {
+	resChannels, err := s.channels.DeleteMany(ctx, bson.D{{Key: "serverId", Value: serverID}})
+	if err != nil {
+		return false, fmt.Errorf("delete channels for server %s: %w", serverID, err)
+	}
+	resMemberships, err := s.memberships.DeleteMany(ctx, bson.D{{Key: "serverId", Value: serverID}})
+	if err != nil {
+		return false, fmt.Errorf("delete memberships for server %s: %w", serverID, err)
+	}
+	resMessages, err := s.messages.DeleteMany(ctx, bson.D{{Key: "serverId", Value: serverID}})
+	if err != nil {
+		return false, fmt.Errorf("delete messages for server %s: %w", serverID, err)
+	}
+	return resChannels.DeletedCount > 0 || resMemberships.DeletedCount > 0 || resMessages.DeletedCount > 0, nil
 }
 
 // ApplyMembership aplica community.member.joined (status active) y
