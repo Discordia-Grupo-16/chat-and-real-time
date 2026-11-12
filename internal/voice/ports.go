@@ -45,6 +45,8 @@ type SessionSwapper interface {
 type SessionTracker interface {
 	// Get devuelve nil si el usuario no tiene sesión.
 	Get(ctx context.Context, userID string) (*domain.VoiceSession, error)
+	// ByServer devuelve las sesiones de voz registradas en un servidor.
+	ByServer(ctx context.Context, serverID string) ([]domain.VoiceSession, error)
 	// DeleteIfUnchanged borra la sesión solo si sigue siendo la misma sala y
 	// el mismo JoinedAt.
 	DeleteIfUnchanged(ctx context.Context, s domain.VoiceSession) error

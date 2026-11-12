@@ -209,6 +209,27 @@ func TestVoiceSessionStore_DeleteByChannel(t *testing.T) {
 	assert.NotNil(t, current)
 }
 
+func TestVoiceSessionStore_ByServer(t *testing.T) {
+	t.Parallel()
+	store, _ := voiceSessionsForTest(t)
+	ctx := context.Background()
+	serverID := uuid.NewString()
+	inServer := []domain.VoiceSession{
+		{UserID: uuid.NewString(), ChannelID: uuid.NewString(), ServerID: serverID, JoinedAt: t1},
+		{UserID: uuid.NewString(), ChannelID: uuid.NewString(), ServerID: serverID, JoinedAt: t2},
+	}
+	other := voiceSession(uuid.NewString(), uuid.NewString(), t1)
+	for _, session := range append(inServer, other) {
+		_, err := store.Swap(ctx, session)
+		require.NoError(t, err)
+	}
+
+	got, err := store.ByServer(ctx, serverID)
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, inServer, got)
+}
+
 func TestVoiceSessionsIndexes_CoverChannelID(t *testing.T) {
 	t.Parallel()
 	_, db := voiceSessionsForTest(t)
@@ -228,4 +249,5 @@ func TestVoiceSessionsIndexes_CoverChannelID(t *testing.T) {
 		keys = append(keys, index.Key)
 	}
 	assert.Contains(t, keys, bson.D{{Key: "channelId", Value: int32(1)}})
+	assert.Contains(t, keys, bson.D{{Key: "serverId", Value: int32(1)}})
 }
