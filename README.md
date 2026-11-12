@@ -78,9 +78,11 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
   `server.deleted`)
   llegan por una cola **compartida** (`chat.community-projection`): cada
   evento lo aplica una sola instancia sobre las colecciones `channels` y
-  `memberships`. `server.deleted` deja una marca permanente y elimina canales,
-  membresías y mensajes; así se rechazan nuevos envíos y los eventos atrasados
-  no reviven el servidor. Un payload inválido va directo a la DLQ
+  `memberships`. `server.deleted` deja una marca permanente con los miembros
+  activos al momento del borrado y elimina canales, membresías y mensajes; así
+  se rechazan nuevos envíos, los eventos atrasados no reviven el servidor y la
+  UI puede avisar a los miembros aunque un relevo ya los haya desuscripto. Un
+  payload inválido va directo a la DLQ
   (`chat.community-projection.dlq`); un error de Mongo se reintenta.
   `channel.updated` no se consume: nombre y tipo no cambian quién puede
   escribir.

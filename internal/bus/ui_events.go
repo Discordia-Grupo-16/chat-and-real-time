@@ -36,10 +36,11 @@ type UIHub interface {
 	UserSender
 }
 
-// UserServersReader dice a qué servidores tiene que llegar un aviso que
-// cambia a un usuario. *repository.ProjectionStore lo implementa.
+// UserServersReader da los servidores y miembros necesarios para enrutar los
+// avisos UI. *repository.ProjectionStore lo implementa.
 type UserServersReader interface {
 	ActiveServers(ctx context.Context, userID string) ([]string, error)
+	ServerMembers(ctx context.Context, serverID string) ([]string, error)
 }
 
 // SubscribeUIEvents registra el consumer que traduce los eventos de community
@@ -55,8 +56,8 @@ type UserServersReader interface {
 // bindeada, así que ninguna le saca nada a la otra. Tampoco con la de
 // chat.message.sent, para que una lectura lenta no demore los broadcasts.
 //
-// No escribe en Mongo. Lo único que lee es la proyección, y solo con
-// identity.user.profile-updated.
+// No escribe en Mongo. Lee la proyección para los avisos de perfil y de
+// servidor eliminado.
 func SubscribeUIEvents(ctx context.Context, bus pubsub.Bus, hub UIHub, servers UserServersReader, logger *slog.Logger) error {
 	spec := pubsub.Subscription{
 		Queue: pubsub.PerInstanceQueue(),
@@ -89,9 +90,12 @@ func uiEventsHandler(hub UIHub, servers UserServersReader, logger *slog.Logger) 
 			deliveries []delivery
 			err        error
 		)
-		if event.EventType == EventProfileUpdated {
+		switch event.EventType {
+		case EventProfileUpdated:
 			deliveries, err = profileDeliveries(ctx, servers, event)
-		} else {
+		case EventServerDeleted:
+			deliveries, err = serverDeletedDeliveries(ctx, servers, event)
+		default:
 			deliveries, err = translate(event)
 		}
 		if err != nil {
@@ -122,6 +126,26 @@ func uiEventsHandler(hub UIHub, servers UserServersReader, logger *slog.Logger) 
 		)
 		return nil
 	}
+}
+
+func serverDeletedDeliveries(ctx context.Context, servers UserServersReader, event pubsub.Envelope) ([]delivery, error) {
+	var data ServerDeleted
+	if err := event.UnmarshalData(&data); err != nil {
+		return nil, pubsub.Permanent(err)
+	}
+	serverID, err := canonicalID(event, "serverId", data.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	userIDs, err := servers.ServerMembers(ctx, serverID)
+	if err != nil {
+		return nil, fmt.Errorf("read members of deleted server: %w", err)
+	}
+	deliveries := make([]delivery, 0, len(userIDs))
+	for _, userID := range userIDs {
+		deliveries = append(deliveries, userNotice(userID, serverID, realtime.ResourceServer, realtime.ResourceServers))
+	}
+	return deliveries, nil
 }
 
 // translate arma los avisos de un evento de community, sin tocar el hub ni la
@@ -215,16 +239,6 @@ func translate(event pubsub.Envelope) ([]delivery, error) {
 		// A las otras sesiones del dueño, que no crearon el servidor.
 		return []delivery{userNotice(ownerID, "", realtime.ResourceServers)}, nil
 
-	case EventServerDeleted:
-		var data ServerDeleted
-		if err := event.UnmarshalData(&data); err != nil {
-			return nil, pubsub.Permanent(err)
-		}
-		serverID, err := canonicalID(event, "serverId", data.ServerID)
-		if err != nil {
-			return nil, err
-		}
-		return []delivery{serverNotice(serverID, realtime.ResourceServer, realtime.ResourceServers)}, nil
 	}
 	return nil, nil
 }

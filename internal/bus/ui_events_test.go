@@ -67,14 +67,21 @@ func (r *uiRecorder) snapshot() []notice {
 
 // serversStub es un bus.UserServersReader con una respuesta fija.
 type serversStub struct {
-	servers []string
-	err     error
-	asked   []string
+	servers       []string
+	members       []string
+	err           error
+	asked         []string
+	askedForUsers []string
 }
 
 func (s *serversStub) ActiveServers(_ context.Context, userID string) ([]string, error) {
 	s.asked = append(s.asked, userID)
 	return s.servers, s.err
+}
+
+func (s *serversStub) ServerMembers(_ context.Context, serverID string) ([]string, error) {
+	s.askedForUsers = append(s.askedForUsers, serverID)
+	return s.members, s.err
 }
 
 func uiEvent(t *testing.T, eventType string, data any) pubsub.Envelope {
@@ -176,15 +183,16 @@ func TestUIEvents_ServerCreated_NoticesTheOwnersOtherSessions(t *testing.T) {
 }
 
 func TestUIEvents_ServerDeleted_NoticesTheServer(t *testing.T) {
-	for _, eventType := range []string{bus.EventServerDeleted} {
-		t.Run(eventType, func(t *testing.T) {
-			rec, memBus := publishUI(t, &serversStub{}, uiEvent(t, eventType,
-				map[string]string{"serverId": serverID}))
+	servers := &serversStub{members: []string{userID, uiMemberID}}
+	rec, memBus := publishUI(t, servers, uiEvent(t, bus.EventServerDeleted,
+		map[string]string{"serverId": serverID}))
 
-			assert.Equal(t, []notice{serverNotice(serverID, "server", "servers")}, rec.snapshot())
-			assert.Empty(t, memBus.DeadLettered())
-		})
-	}
+	assert.Equal(t, []notice{
+		userNotice(userID, serverID, "server", "servers"),
+		userNotice(uiMemberID, serverID, "server", "servers"),
+	}, rec.snapshot())
+	assert.Equal(t, []string{serverID}, servers.askedForUsers)
+	assert.Empty(t, memBus.DeadLettered())
 }
 
 func TestUIEvents_ProfileUpdated_NoticesTheUserAndEachOfTheirServers(t *testing.T) {

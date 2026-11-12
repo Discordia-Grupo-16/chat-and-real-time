@@ -83,6 +83,10 @@ type channelDoc struct {
 	LastEventAt time.Time  `bson:"lastEventAt"`
 }
 
+type deletedServerDoc struct {
+	UserIDs []string `bson:"userIds"`
+}
+
 // ApplyChannelCreated aplica community.channel.created. Devuelve
 // applied=false si el canal ya tenía un evento igual o más nuevo.
 func (s *ProjectionStore) ApplyChannelCreated(ctx context.Context, ch domain.Channel, occurredAt time.Time) (bool, error) {
@@ -115,13 +119,28 @@ func (s *ProjectionStore) ApplyChannelDeleted(ctx context.Context, channelID str
 // canales, membresías y mensajes. La marca impide que eventos atrasados vuelvan
 // a habilitar el servidor.
 func (s *ProjectionStore) ApplyServerDeleted(ctx context.Context, serverID string, occurredAt time.Time) (bool, error) {
-	tombstone, err := s.deletedServers.UpdateOne(ctx,
-		bson.D{{Key: "_id", Value: serverID}},
-		bson.D{{Key: "$setOnInsert", Value: bson.D{{Key: "deletedAt", Value: occurredAt}}}},
-		options.UpdateOne().SetUpsert(true),
-	)
-	if err != nil {
-		return false, fmt.Errorf("mark server %s deleted: %w", serverID, err)
+	var deleted deletedServerDoc
+	err := s.deletedServers.FindOne(ctx, bson.D{{Key: "_id", Value: serverID}}).Decode(&deleted)
+	tombstoneCreated := false
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		userIDs, err := s.activeMemberIDs(ctx, serverID)
+		if err != nil {
+			return false, err
+		}
+		tombstone, err := s.deletedServers.UpdateOne(ctx,
+			bson.D{{Key: "_id", Value: serverID}},
+			bson.D{{Key: "$setOnInsert", Value: bson.D{
+				{Key: "deletedAt", Value: occurredAt},
+				{Key: "userIds", Value: userIDs},
+			}}},
+			options.UpdateOne().SetUpsert(true),
+		)
+		if err != nil && !mongo.IsDuplicateKeyError(err) {
+			return false, fmt.Errorf("mark server %s deleted: %w", serverID, err)
+		}
+		tombstoneCreated = tombstone != nil && tombstone.UpsertedCount > 0
+	} else if err != nil {
+		return false, fmt.Errorf("find deleted server %s: %w", serverID, err)
 	}
 	resChannels, err := s.channels.DeleteMany(ctx, bson.D{{Key: "serverId", Value: serverID}})
 	if err != nil {
@@ -135,10 +154,47 @@ func (s *ProjectionStore) ApplyServerDeleted(ctx context.Context, serverID strin
 	if err != nil {
 		return false, fmt.Errorf("delete messages for server %s: %w", serverID, err)
 	}
-	return tombstone.UpsertedCount > 0 ||
+	return tombstoneCreated ||
 		resChannels.DeletedCount > 0 ||
 		resMemberships.DeletedCount > 0 ||
 		resMessages.DeletedCount > 0, nil
+}
+
+// ServerMembers devuelve los miembros activos capturados al borrar serverID.
+// Se conserva en el tombstone para que los avisos UI no dependan del orden
+// entre este evento y los relevos de membresía.
+func (s *ProjectionStore) ServerMembers(ctx context.Context, serverID string) ([]string, error) {
+	var doc deletedServerDoc
+	err := s.deletedServers.FindOne(ctx, bson.D{{Key: "_id", Value: serverID}}).Decode(&doc)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return s.activeMemberIDs(ctx, serverID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find deleted server members: %w", err)
+	}
+	return doc.UserIDs, nil
+}
+
+func (s *ProjectionStore) activeMemberIDs(ctx context.Context, serverID string) ([]string, error) {
+	cur, err := s.memberships.Find(ctx, bson.D{
+		{Key: "serverId", Value: serverID},
+		{Key: "status", Value: string(domain.MembershipActive)},
+	}, options.Find().SetProjection(bson.D{{Key: "userId", Value: 1}}))
+	if err != nil {
+		return nil, fmt.Errorf("find active members of server %s: %w", serverID, err)
+	}
+	defer cur.Close(ctx)
+	var docs []struct {
+		UserID string `bson:"userId"`
+	}
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, fmt.Errorf("decode active members of server %s: %w", serverID, err)
+	}
+	userIDs := make([]string, len(docs))
+	for i, doc := range docs {
+		userIDs[i] = doc.UserID
+	}
+	return userIDs, nil
 }
 
 // ApplyMembership aplica community.member.joined (status active) y

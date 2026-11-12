@@ -571,6 +571,9 @@ func TestProjection_ServerDeleted_DeletesChannelsMembershipsAndMessages(t *testi
 	applied2, err := store.ApplyServerDeleted(ctx, serverA, t2.Add(time.Second))
 	require.NoError(t, err)
 	assert.False(t, applied2)
+	deletedMembers, err := store.ServerMembers(ctx, serverA)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{userA}, deletedMembers)
 
 	// Los eventos que estaban en vuelo no pueden revivir el servidor borrado.
 	staleChannel := domain.Channel{ID: uuid.NewString(), ServerID: serverA, Name: "tarde", Type: domain.ChannelTypeText}
