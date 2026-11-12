@@ -82,8 +82,8 @@ func TestEnsureIndexes_IsIdempotent(t *testing.T) {
 	specsCreated, err := db.Collection(collection).Indexes().ListSpecifications(context.Background())
 	require.NoError(t, err)
 
-	// _id_ más los dos índices declarados en MessagesIndexes.
-	assert.Len(t, specsCreated, 3)
+	// _id_ más los tres índices declarados en MessagesIndexes.
+	assert.Len(t, specsCreated, 4)
 }
 
 func TestEnsureIndexes_SkipsEmptySpecs(t *testing.T) {
