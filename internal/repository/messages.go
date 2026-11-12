@@ -36,6 +36,11 @@ type messageDoc struct {
 	Content         string    `bson:"content"`
 	CreatedAt       time.Time `bson:"createdAt"`
 	ClientMessageID string    `bson:"clientMessageId"`
+	// EditedAt falta del documento hasta la primera edición.
+	EditedAt *time.Time `bson:"editedAt,omitempty"`
+	// DeletedAt marca el borrado lógico (SCRUM-45). Ya se lee acá para que
+	// una edición nunca toque un mensaje borrado.
+	DeletedAt *time.Time `bson:"deletedAt,omitempty"`
 }
 
 // Create inserta msg y devuelve created=true. Si ya había un mensaje con el
@@ -72,15 +77,65 @@ func (s *MessageStore) Create(ctx context.Context, msg domain.Message) (stored d
 		return domain.Message{}, false, fmt.Errorf("find duplicated message: %w", err)
 	}
 
-	return domain.Message{
-		ID:              existing.ID,
-		ChannelID:       existing.ChannelID,
-		ServerID:        existing.ServerID,
-		AuthorID:        existing.AuthorID,
-		Content:         existing.Content,
-		CreatedAt:       existing.CreatedAt.UTC(),
-		ClientMessageID: existing.ClientMessageID,
-	}, false, nil
+	return toMessage(existing), false, nil
+}
+
+// Edit reemplaza el contenido de un mensaje del autor y le pone editedAt.
+// changed=false significa que no se escribió nada porque el contenido ya era
+// ese: el mensaje vigente vuelve igual, sin tocar editedAt, y el llamador no
+// publica.
+//
+// Es un solo FindOneAndUpdate condicionado por autor, canal, que no esté
+// borrado y que el contenido cambie. Así no hay carrera entre leer y escribir:
+// una edición no pisa un borrado ni el mensaje de otro autor aunque ocurran a
+// la vez. Solo si no matchea se lee el mensaje, para decir por qué.
+//
+// Devuelve domain.ErrMessageNotFound si no existe en el canal o está borrado, y
+// domain.ErrNotMessageAuthor si existe pero es de otro.
+func (s *MessageStore) Edit(ctx context.Context, channelID, messageID, authorID, content string, now time.Time) (msg domain.Message, changed bool, err error) {
+	filter := bson.D{
+		{Key: "_id", Value: messageID},
+		{Key: "channelId", Value: channelID},
+		{Key: "authorId", Value: authorID},
+		{Key: "deletedAt", Value: bson.D{{Key: "$exists", Value: false}}},
+		{Key: "content", Value: bson.D{{Key: "$ne", Value: content}}},
+	}
+	// Mongo guarda milisegundos. Se trunca acá para que lo que se escribe sea
+	// exactamente lo que después lee el historial, y no depender de cómo redondea
+	// el driver.
+	editedAt := now.UTC().Truncate(time.Millisecond)
+	update := bson.D{{Key: "$set", Value: bson.D{
+		{Key: "content", Value: content},
+		{Key: "editedAt", Value: editedAt},
+	}}}
+
+	var doc messageDoc
+	err = s.coll.FindOneAndUpdate(ctx, filter, update,
+		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&doc)
+	if err == nil {
+		return toMessage(doc), true, nil
+	}
+	if !errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.Message{}, false, fmt.Errorf("edit message: %w", err)
+	}
+
+	err = s.coll.FindOne(ctx, bson.D{
+		{Key: "_id", Value: messageID},
+		{Key: "channelId", Value: channelID},
+	}).Decode(&doc)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.Message{}, false, domain.ErrMessageNotFound
+	}
+	if err != nil {
+		return domain.Message{}, false, fmt.Errorf("find message to edit: %w", err)
+	}
+	if doc.DeletedAt != nil {
+		return domain.Message{}, false, domain.ErrMessageNotFound
+	}
+	if doc.AuthorID != authorID {
+		return domain.Message{}, false, domain.ErrNotMessageAuthor
+	}
+	return toMessage(doc), false, nil
 }
 
 // GetHistory devuelve hasta limit mensajes del canal en orden ascendente
@@ -270,7 +325,13 @@ func lastMessagesPipeline(channelIDs []string) mongo.Pipeline {
 }
 
 func toMessage(d messageDoc) domain.Message {
+	var editedAt *time.Time
+	if d.EditedAt != nil {
+		utc := d.EditedAt.UTC()
+		editedAt = &utc
+	}
 	return domain.Message{
+		EditedAt:        editedAt,
 		ID:              d.ID,
 		ChannelID:       d.ChannelID,
 		ServerID:        d.ServerID,

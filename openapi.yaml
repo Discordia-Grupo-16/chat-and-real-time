@@ -143,6 +143,82 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /channels/{channelId}/messages/{messageId}:
+    patch:
+      summary: Editar un mensaje propio
+      description: >
+        SCRUM-44. Reemplaza el `content` de un mensaje del usuario y lo marca
+        como editado. Solo lo edita su autor, mientras siga siendo miembro
+        activo del servidor con `VIEW_CHANNEL` y `SEND_MESSAGES`. El `content`
+        tiene las mismas reglas que un envío (no vacío, hasta
+        `MAX_MESSAGE_LENGTH` caracteres). Se autoriza antes de leer el body.
+        Si el contenido ya es ese, responde 200 con el mensaje vigente sin tocar
+        `editedAt` y sin publicar. Si cambió, publica `chat.message.updated`
+        (frame `message.updated` a los clientes del servidor).
+      parameters:
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/ChannelId"
+        - name: messageId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content:
+                  type: string
+                  minLength: 1
+      responses:
+        "200":
+          description: El mensaje con su contenido vigente.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Message"
+        "400":
+          description: UUID mal formado, body que no es JSON, o `content` vacío o demasiado largo.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Falta X-User-Id o no es un UUID válido.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: >
+            No es miembro activo del servidor, le falta `VIEW_CHANNEL` o
+            `SEND_MESSAGES`, o el mensaje es de otro autor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: El canal no existe, o el mensaje no existe en ese canal.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error interno del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /ws:
     get:
       summary: Upgrade a WebSocket para el protocolo de tiempo real de chat
@@ -156,8 +232,8 @@ paths:
 
         Una vez abierto el socket, los frames que viajan por él son
         `MessageSendFrame` (cliente → servidor) y
-        `MessageAckFrame` / `MessageCreatedFrame` / `InvalidateFrame` /
-        `ErrorFrame` (servidor → cliente). Un cliente ignora los frames de
+        `MessageAckFrame` / `MessageCreatedFrame` / `MessageUpdatedFrame` /
+        `InvalidateFrame` / `ReadStateUpdatedFrame` / `ErrorFrame` (servidor → cliente). Un cliente ignora los frames de
         un `type` que no conoce, así que sumar frames no rompe a los viejos. Ver
         [`arquitectura/protocolo-tiempo-real.md`](arquitectura/protocolo-tiempo-real.md)
         para la máquina de estados completa.
@@ -556,7 +632,7 @@ components:
   schemas:
     Message:
       type: object
-      required: [messageId, channelId, serverId, authorId, content, createdAt, clientMessageId]
+      required: [messageId, channelId, serverId, authorId, content, createdAt, editedAt, clientMessageId]
       properties:
         messageId:
           type: string
@@ -575,6 +651,13 @@ components:
         createdAt:
           type: string
           format: date-time
+        editedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: >
+            Última edición (SCRUM-44), en UTC y con precisión de milisegundos,
+            o `null` si nunca se editó. `message.created` y el ack no cambian de forma.
         clientMessageId:
           type: string
           format: uuid
@@ -931,6 +1014,64 @@ components:
               type: string
               description: Nombre de la sala; es igual al `channelId`.
 
+    MessageUpdatedFrame:
+      type: object
+      description: >
+        Servidor → todas las conexiones de los miembros del servidor del canal,
+        incluido el autor (SCRUM-44). Lleva el contenido nuevo porque el mensaje
+        es de `chat`. El payload coincide con `data` del evento
+        `chat.message.updated`. El cliente aplica la edición solo si su
+        `editedAt` es más nuevo que el que tiene, comparado como instante; quien
+        estuvo desconectado se la pierde y la recupera al volver a pedir el
+        historial.
+      required: [type, messageId, channelId, serverId, authorId, content, editedAt]
+      properties:
+        type:
+          type: string
+          enum: [message.updated]
+        messageId:
+          type: string
+          format: uuid
+        channelId:
+          type: string
+          format: uuid
+        serverId:
+          type: string
+          format: uuid
+        authorId:
+          type: string
+          format: uuid
+        content:
+          type: string
+        editedAt:
+          type: string
+          format: date-time
+
+    ReadStateUpdatedFrame:
+      type: object
+      description: >
+        Servidor → todas las conexiones del usuario. Avisa hasta dónde leyó
+        desde cualquiera de sus sesiones (SCRUM-76). Lleva el dato porque el
+        estado de lectura es de `chat`. Se publica solo si un `PUT` de lectura
+        cambió algo, con todos los canales que avanzaron en un solo frame. El
+        cliente aplica un estado solo si avanza, comparando `(lastReadAt,
+        lastReadMessageId)`, así que un frame repetido o fuera de orden no hace
+        retroceder nada. Quien estuvo desconectado se lo perdió: al reconectar
+        vuelve a pedir `GET /users/me/unread`.
+      required: [type, userId, states]
+      properties:
+        type:
+          type: string
+          enum: [read-state.updated]
+        userId:
+          type: string
+          format: uuid
+        states:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ReadState'
+
     ReadState:
       type: object
       required: [channelId, serverId, lastReadMessageId, lastReadAt]
@@ -956,7 +1097,7 @@ components:
 
     ChannelUnread:
       type: object
-      required: [channelId, serverId, lastMessageId, lastReadMessageId, unread, mentionCount]
+      required: [channelId, serverId, lastMessageId, lastMessageAt, lastReadMessageId, lastReadAt, unread, mentionCount]
       properties:
         channelId:
           type: string
@@ -968,11 +1109,26 @@ components:
           type: string
           format: uuid
           description: Último mensaje del canal.
+        lastMessageAt:
+          type: string
+          format: date-time
+          description: >
+            `createdAt` de `lastMessageId`. Junto con el id ordena este mensaje
+            contra un `ReadState`: los id son UUID v4 y no se pueden comparar
+            solos. Las fechas se comparan como instantes y no como texto, porque
+            los decimales finales en cero se omiten.
         lastReadMessageId:
           type: string
           format: uuid
           nullable: true
           description: Último mensaje leído, o `null` si el usuario nunca marcó el canal.
+        lastReadAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: >
+            `createdAt` de `lastReadMessageId`, no la hora en que se marcó, o
+            `null` si el usuario nunca marcó el canal.
         unread:
           type: boolean
         mentionCount:

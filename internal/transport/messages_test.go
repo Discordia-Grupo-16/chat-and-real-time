@@ -354,3 +354,30 @@ func TestMessages_ChannelReadFails_ReturnsInternalError(t *testing.T) {
 
 	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
 }
+
+// El cliente distingue un mensaje editado por la presencia de editedAt, así que
+// el campo tiene que viajar siempre: null si nunca se editó y la fecha si sí.
+func TestMessages_ReturnsEditedAtOrNull(t *testing.T) {
+	edited := testMessage("corregido")
+	at := time.Date(2026, 11, 9, 15, 30, 0, 123_000_000, time.UTC)
+	edited.EditedAt = &at
+	pristine := testMessage("original")
+	pristine.ID = "11111111-0000-4000-8000-000000000002"
+	store := &memHistoryStore{history: []domain.Message{edited, pristine}}
+	srv := historyServer(memberOfTestChannel(), store)
+	defer srv.Close()
+
+	resp := getMessages(t, srv.URL+"/channels/"+testChannelID+"/messages", testUserID)
+	defer resp.Body.Close()
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var body struct {
+		Data []map[string]any `json:"data"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	require.Len(t, body.Data, 2)
+	assert.Equal(t, "2026-11-09T15:30:00.123Z", body.Data[0]["editedAt"])
+	editedAtField, present := body.Data[1]["editedAt"]
+	assert.True(t, present, "editedAt has to be there even when the message was never edited")
+	assert.Nil(t, editedAtField)
+}

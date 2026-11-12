@@ -3,6 +3,7 @@ package realtime_test
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -47,4 +48,56 @@ func TestInvalidateFrame_ResourceNames_MatchTheContract(t *testing.T) {
 			realtime.ResourceProfile, realtime.ResourceOwnershipTransfers,
 		},
 		"los nombres son parte del contrato con el cliente (openapi.yaml, ADR-0017)")
+}
+
+// Es lo que lee el cliente: un nombre de campo distinto deja de actualizar el
+// indicador de no leídos sin ningún error.
+func TestReadStateUpdatedFrame_MatchesTheContract(t *testing.T) {
+	raw, err := json.Marshal(realtime.ReadStateUpdatedFrame{
+		Type:   realtime.FrameTypeReadStateUpdated,
+		UserID: "a1b20000-0000-4000-8000-000000000002",
+		States: []realtime.ReadStateEntry{{
+			ChannelID:         "c0000000-0000-4000-8000-000000000003",
+			ServerID:          "0f4e0000-0000-4000-8000-000000000001",
+			LastReadMessageID: "11110000-0000-4000-8000-000000000004",
+			LastReadAt:        time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC),
+		}},
+	})
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"type": "read-state.updated",
+		"userId": "a1b20000-0000-4000-8000-000000000002",
+		"states": [{
+			"channelId": "c0000000-0000-4000-8000-000000000003",
+			"serverId": "0f4e0000-0000-4000-8000-000000000001",
+			"lastReadMessageId": "11110000-0000-4000-8000-000000000004",
+			"lastReadAt": "2026-11-05T12:00:00Z"
+		}]
+	}`, string(raw))
+}
+
+// Es lo que lee el cliente: un nombre de campo distinto deja de actualizar el
+// mensaje editado sin ningún error.
+func TestMessageUpdatedFrame_MatchesTheContract(t *testing.T) {
+	raw, err := json.Marshal(realtime.MessageUpdatedFrame{
+		Type:      realtime.FrameTypeMessageUpdated,
+		MessageID: "m0000000-0000-4000-8000-000000000001",
+		ChannelID: "c0000000-0000-4000-8000-000000000003",
+		ServerID:  "50000000-0000-4000-8000-000000000004",
+		AuthorID:  "a1b20000-0000-4000-8000-000000000002",
+		Content:   "corregido",
+		EditedAt:  time.Date(2026, 11, 9, 15, 30, 0, 123_000_000, time.UTC),
+	})
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"type": "message.updated",
+		"messageId": "m0000000-0000-4000-8000-000000000001",
+		"channelId": "c0000000-0000-4000-8000-000000000003",
+		"serverId": "50000000-0000-4000-8000-000000000004",
+		"authorId": "a1b20000-0000-4000-8000-000000000002",
+		"content": "corregido",
+		"editedAt": "2026-11-09T15:30:00.123Z"
+	}`, string(raw))
 }

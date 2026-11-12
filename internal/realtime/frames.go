@@ -13,11 +13,17 @@ const (
 	// FrameTypeMessageCreated es el discriminador de MessageCreatedFrame.
 	FrameTypeMessageCreated = "message.created"
 
+	// FrameTypeMessageUpdated es el discriminador de MessageUpdatedFrame.
+	FrameTypeMessageUpdated = "message.updated"
+
 	// FrameTypeError es el discriminador de ErrorFrame.
 	FrameTypeError = "error"
 
 	// FrameTypeInvalidate es el discriminador de InvalidateFrame.
 	FrameTypeInvalidate = "invalidate"
+
+	// FrameTypeReadStateUpdated es el discriminador de ReadStateUpdatedFrame.
+	FrameTypeReadStateUpdated = "read-state.updated"
 )
 
 // Recursos de InvalidateFrame.Resources (ADR-0017): lo que el cliente tiene
@@ -99,6 +105,21 @@ type MessageCreatedFrame struct {
 	ClientMessageID string    `json:"clientMessageId"`
 }
 
+// MessageUpdatedFrame es el frame que se empuja a cada cliente suscripto al
+// servidor cuando se edita un mensaje (SCRUM-44). Lleva el contenido nuevo y
+// no es un invalidate, porque el mensaje es de chat (ADR-0017). Su forma es la
+// de `components/schemas/MessageUpdatedFrame` en openapi.yaml: el payload de
+// chat.message.updated más el discriminador `type`.
+type MessageUpdatedFrame struct {
+	Type      string    `json:"type"`
+	MessageID string    `json:"messageId"`
+	ChannelID string    `json:"channelId"`
+	ServerID  string    `json:"serverId"`
+	AuthorID  string    `json:"authorId"`
+	Content   string    `json:"content"`
+	EditedAt  time.Time `json:"editedAt"`
+}
+
 // InvalidateFrame avisa que algo que el cliente tiene cargado quedó viejo. No
 // lleva el dato nuevo: el cliente lo vuelve a pedir por HTTP a quien es su
 // fuente (community, identity), así chat no copia datos de otros servicios y
@@ -113,6 +134,26 @@ type InvalidateFrame struct {
 	// UserID es de quién cambió el perfil. Solo va cuando un perfil es la
 	// causa, para que el cliente descarte el que tiene guardado de esa persona.
 	UserID string `json:"userId,omitempty"`
+}
+
+// ReadStateEntry es hasta qué mensaje leyó un usuario un canal. LastReadAt es
+// el createdAt de ese mensaje, no la hora en que se marcó: junto con el id es
+// la tupla que ordena los avances, y el cliente la necesita para no retroceder.
+type ReadStateEntry struct {
+	ChannelID         string    `json:"channelId"`
+	ServerID          string    `json:"serverId"`
+	LastReadMessageID string    `json:"lastReadMessageId"`
+	LastReadAt        time.Time `json:"lastReadAt"`
+}
+
+// ReadStateUpdatedFrame le cuenta a las sesiones de un usuario hasta dónde
+// leyó desde otra. A diferencia de InvalidateFrame lleva el dato, porque el
+// estado de lectura es de chat y no hay otra fuente a la que volver a pedirlo
+// (ADR-0017). Forma: `components/schemas/ReadStateUpdatedFrame` en openapi.yaml.
+type ReadStateUpdatedFrame struct {
+	Type   string           `json:"type"`
+	UserID string           `json:"userId"`
+	States []ReadStateEntry `json:"states"`
 }
 
 // ErrorFrame es el rechazo de un MessageSendFrame, siempre al mismo socket

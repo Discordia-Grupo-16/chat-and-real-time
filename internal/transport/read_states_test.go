@@ -173,7 +173,33 @@ type readFixture struct {
 	projection *memReadProjection
 	messages   *memReadMessages
 	states     *memReadStates
+	publisher  *readStatePublisherSpy
+	handler    *transport.ReadStates
 	srv        *httptest.Server
+}
+
+// readStatePublisherSpy anota lo que le piden publicar y con qué contexto.
+type readStatePublisherSpy struct {
+	mu            sync.Mutex
+	updates       []bus.ReadStateUpdated
+	correlationID string
+	ctxErr        error
+	err           error
+}
+
+func (p *readStatePublisherSpy) PublishReadStateUpdated(ctx context.Context, update bus.ReadStateUpdated, correlationID string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.updates = append(p.updates, update)
+	p.correlationID = correlationID
+	p.ctxErr = ctx.Err()
+	return p.err
+}
+
+func (p *readStatePublisherSpy) published() []bus.ReadStateUpdated {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]bus.ReadStateUpdated(nil), p.updates...)
 }
 
 // newReadFixture arma el caso feliz: testUserID es miembro activo con
@@ -196,8 +222,10 @@ func newReadFixture(t *testing.T, msgs ...domain.Message) *readFixture {
 		projection: &memReadProjection{memAuth: auth, servers: []string{testServerID}, channels: channels},
 		messages:   &memReadMessages{msgs: msgs},
 		states:     newMemReadStates(),
+		publisher:  &readStatePublisherSpy{},
 	}
-	h := transport.NewReadStates(f.projection, f.messages, f.states, discardLogger())
+	h := transport.NewReadStates(f.projection, f.messages, f.states, f.publisher, discardLogger())
+	f.handler = h
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /users/me/unread", h.Unread)
 	mux.HandleFunc("PUT /channels/{channelId}/read", h.MarkRead)
@@ -349,6 +377,74 @@ func TestUnread_EachChannelCarriesItsServerSoTheClientCanDeriveTheServerIndicato
 
 	assert.Equal(t, testServerID, got[testChannelID].ServerID)
 	assert.Equal(t, testServerID, got[secondChannel].ServerID)
+}
+
+// rawUnreadItem devuelve el elemento del canal tal como viaja en el JSON, para
+// ver lo que un struct esconde: un campo en null y uno ausente se leen igual.
+func (f *readFixture) rawUnreadItem(t *testing.T, userID, channelID string) map[string]any {
+	t.Helper()
+	resp, raw := f.do(t, http.MethodGet, "/users/me/unread", userID, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var body struct {
+		Data []map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+	for _, item := range body.Data {
+		if item["channelId"] == channelID {
+			return item
+		}
+	}
+	require.Failf(t, "channel missing", "got = %s, want an item for %s", raw, channelID)
+	return nil
+}
+
+// El cliente ordena lo leído contra el último mensaje por (fecha, id), porque
+// los UUID v4 no se pueden ordenar. Sin las dos fechas no sabría qué hacer con
+// un read-state.updated que apunta a un mensaje distinto del último.
+func TestUnread_CarriesTheDatesTheClientOrdersReadsBy(t *testing.T) {
+	first := readMsg(1, testChannelID, testServerID, otherUserID)
+	second := readMsg(2, testChannelID, testServerID, otherUserID)
+	f := newReadFixture(t, first)
+	path, body := putRead(testChannelID, first.ID)
+	resp, raw := f.do(t, http.MethodPut, path, testUserID, body)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	f.messages.msgs = append(f.messages.msgs, second)
+
+	item := f.rawUnreadItem(t, testUserID, testChannelID)
+
+	assert.Equal(t, second.CreatedAt.Format(time.RFC3339Nano), item["lastMessageAt"],
+		"lastMessageAt has to be the date of the channel's last message")
+	assert.Equal(t, first.CreatedAt.Format(time.RFC3339Nano), item["lastReadAt"],
+		"lastReadAt has to be the date of the read message, not the time it was marked")
+}
+
+// null y no ausente: el contrato lo declara obligatorio, igual que
+// lastReadMessageId.
+func TestUnread_NeverReadChannelHasNullLastReadAt(t *testing.T) {
+	f := newReadFixture(t, readMsg(1, testChannelID, testServerID, otherUserID))
+
+	item := f.rawUnreadItem(t, testUserID, testChannelID)
+
+	value, present := item["lastReadAt"]
+	assert.True(t, present, "got = no lastReadAt key, want null")
+	assert.Nil(t, value)
+	assert.NotEmpty(t, item["lastMessageAt"], "a channel with messages always has a last message date")
+}
+
+// Las fechas salen en UTC, igual que las de los PUT y las del frame.
+func TestUnread_DatesAreInUTC(t *testing.T) {
+	msg := readMsg(1, testChannelID, testServerID, otherUserID)
+	msg.CreatedAt = msg.CreatedAt.In(time.FixedZone("ART", -3*60*60))
+	f := newReadFixture(t, msg)
+	path, body := putRead(testChannelID, msg.ID)
+	resp, raw := f.do(t, http.MethodPut, path, testUserID, body)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+
+	item := f.rawUnreadItem(t, testUserID, testChannelID)
+
+	want := msg.CreatedAt.UTC().Format(time.RFC3339Nano)
+	assert.Equal(t, want, item["lastMessageAt"])
+	assert.Equal(t, want, item["lastReadAt"])
 }
 
 func TestUnread_NothingToShowIsAnEmptyArrayNotNull(t *testing.T) {
@@ -646,4 +742,130 @@ func TestMessageSend_ResendHealsAMissedReadStateAdvance(t *testing.T) {
 
 	_, saved = states.get(testUserID, testChannelID)
 	assert.True(t, saved, "a duplicated send is acked with the original and still repairs the read state")
+}
+
+func TestMarkRead_WhenItAdvances_TellsTheOtherSessionsWhatWasRead(t *testing.T) {
+	f := newReadFixture(t, readMsg(1, testChannelID, testServerID, otherUserID))
+	path, body := putRead(testChannelID, msgID(1))
+
+	resp, raw := f.do(t, http.MethodPut, path, testUserID, body)
+
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	got := f.publisher.published()
+	require.Len(t, got, 1)
+	assert.Equal(t, testUserID, got[0].UserID)
+	require.Len(t, got[0].States, 1)
+	state := got[0].States[0]
+	assert.Equal(t, testChannelID, state.ChannelID)
+	assert.Equal(t, testServerID, state.ServerID)
+	assert.Equal(t, msgID(1), state.LastReadMessageID)
+	assert.True(t, state.LastReadAt.Equal(readBase.Add(time.Minute)),
+		"got = %s, want the createdAt of the message: the client orders by it", state.LastReadAt)
+}
+
+// El correlationId del PUT tiene que seguir al evento hasta las otras
+// instancias: es lo que une los logs de las dos puntas.
+func TestMarkRead_PublishesWithTheCorrelationIdOfTheRequest(t *testing.T) {
+	f := newReadFixture(t, readMsg(1, testChannelID, testServerID, otherUserID))
+	path, body := putRead(testChannelID, msgID(1))
+	req, err := http.NewRequest(http.MethodPut, f.srv.URL+path, strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("X-User-Id", testUserID)
+	req.Header.Set("X-Correlation-Id", "corr-1")
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "corr-1", f.publisher.correlationID)
+}
+
+// Un pedido viejo o repetido no cambió nada: avisar haría que cada sesión
+// procese un frame sin novedades.
+func TestMarkRead_WhenNothingAdvanced_PublishesNothing(t *testing.T) {
+	f := newReadFixture(t,
+		readMsg(1, testChannelID, testServerID, otherUserID),
+		readMsg(2, testChannelID, testServerID, otherUserID),
+	)
+	path, newer := putRead(testChannelID, msgID(2))
+	_, older := putRead(testChannelID, msgID(1))
+	f.do(t, http.MethodPut, path, testUserID, newer)
+
+	repeated, raw := f.do(t, http.MethodPut, path, testUserID, newer)
+	require.Equal(t, http.StatusOK, repeated.StatusCode, string(raw))
+	stale, raw := f.do(t, http.MethodPut, path, testUserID, older)
+	require.Equal(t, http.StatusOK, stale.StatusCode, string(raw))
+
+	assert.Len(t, f.publisher.published(), 1, "only the first PUT advanced the state")
+}
+
+// El estado ya está guardado: el pedido salió bien, y la otra sesión se pone al
+// día cuando vuelve a pedir los no leídos.
+func TestMarkRead_WhenThePublishFails_AnswersOKAndKeepsTheState(t *testing.T) {
+	f := newReadFixture(t, readMsg(1, testChannelID, testServerID, otherUserID))
+	f.publisher.err = errors.New("broker down")
+	path, body := putRead(testChannelID, msgID(1))
+
+	resp, raw := f.do(t, http.MethodPut, path, testUserID, body)
+
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	assert.NotContains(t, string(raw), "broker down")
+	_, saved := f.states.get(testUserID, testChannelID)
+	assert.True(t, saved)
+}
+
+// Si el cliente corta justo después de que se guardó, el estado ya cambió y sus
+// otras sesiones igual tienen que enterarse.
+func TestMarkRead_WhenTheClientIsGone_StillPublishesWithALiveContext(t *testing.T) {
+	f := newReadFixture(t, readMsg(1, testChannelID, testServerID, otherUserID))
+	path, body := putRead(testChannelID, msgID(1))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body)).WithContext(ctx)
+	req.Header.Set("X-User-Id", testUserID)
+	req.SetPathValue("channelId", testChannelID)
+
+	f.handler.MarkRead(httptest.NewRecorder(), req)
+
+	require.Len(t, f.publisher.published(), 1)
+	assert.NoError(t, f.publisher.ctxErr, "the publish must not inherit the cancellation of the request")
+}
+
+func TestMarkAllRead_PublishesEveryChangedChannelInASingleEvent(t *testing.T) {
+	f := newReadFixture(t,
+		readMsg(1, testChannelID, testServerID, otherUserID),
+		readMsg(2, secondChannel, testServerID, otherUserID),
+	)
+
+	resp, raw := f.do(t, http.MethodPut, "/users/me/read-all", testUserID, "")
+
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	got := f.publisher.published()
+	require.Len(t, got, 1, "one user action is one event, not one per channel")
+	assert.Equal(t, testUserID, got[0].UserID)
+	channels := make([]string, len(got[0].States))
+	for i, s := range got[0].States {
+		channels[i] = s.ChannelID
+	}
+	assert.ElementsMatch(t, []string{testChannelID, secondChannel}, channels)
+}
+
+func TestMarkAllRead_WhenNothingChanged_PublishesNothing(t *testing.T) {
+	f := newReadFixture(t, readMsg(1, testChannelID, testServerID, testUserID))
+
+	resp, raw := f.do(t, http.MethodPut, "/users/me/read-all", testUserID, "")
+
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	assert.Empty(t, f.publisher.published())
+}
+
+func TestMarkAllRead_WhenThePublishFails_AnswersOK(t *testing.T) {
+	f := newReadFixture(t, readMsg(1, testChannelID, testServerID, otherUserID))
+	f.publisher.err = errors.New("broker down")
+
+	resp, raw := f.do(t, http.MethodPut, "/users/me/read-all", testUserID, "")
+
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	assert.NotContains(t, string(raw), "broker down")
 }

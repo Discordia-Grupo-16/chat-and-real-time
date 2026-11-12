@@ -124,7 +124,7 @@ func main() {
 		logger,
 		transport.WithReadStates(readStateStore),
 	)
-	readStates := transport.NewReadStates(projection, messageStore, readStateStore, logger)
+	readStates := transport.NewReadStates(projection, messageStore, readStateStore, publisher, logger)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)
@@ -133,6 +133,8 @@ func main() {
 		transport.NewSubscriptionsOnConnect(projection, logger),
 		messageSend, logger, cfg.MaxMessageLength))
 	mux.HandleFunc("GET /channels/{channelId}/messages", transport.Messages(projection, messageStore, logger))
+	mux.HandleFunc("PATCH /channels/{channelId}/messages/{messageId}",
+		transport.EditMessage(projection, messageStore, publisher, cfg.MaxMessageLength, logger))
 	mux.HandleFunc("POST /channels/{channelId}/voice-tokens", transport.VoiceToken(voiceService, logger))
 	// Sin voz no hay nadie en ninguna sala: el snapshot responde 200 con data
 	// vacío en vez de 503. Se pasa un nil sin tipo, no un *VoiceRoomStore.
