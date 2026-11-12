@@ -26,6 +26,8 @@ type Projection interface {
 	// por community en una sola lectura: viven en el mismo documento y esto
 	// corre por cada mensaje enviado.
 	MemberAccess(ctx context.Context, serverID, userID string) (domain.MemberAccess, error)
+	// IsServerSuspended reports whether community suspended serverID.
+	IsServerSuspended(ctx context.Context, serverID string) (bool, error)
 }
 
 // AuthorizeChannel devuelve el canal si userID es miembro activo del servidor

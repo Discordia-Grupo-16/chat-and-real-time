@@ -159,6 +159,20 @@ func TestService_IssueToken(t *testing.T) {
 			},
 		},
 		{
+			name: "servidor suspendido",
+			prepare: func(f *issueFixture) {
+				f.withMember(true, voicePermissions)
+				f.projection.suspended = true
+			},
+			channelID:   voiceChannelID,
+			expectedErr: access.ErrForbidden,
+			verify: func(t *testing.T, f *issueFixture, _ domain.VoiceToken) {
+				assert.Empty(t, f.sessions.swapped)
+				assert.Empty(t, f.rooms.evicts)
+				assert.Empty(t, f.signer.calls)
+			},
+		},
+		{
 			name:        "miembro sin view_channel",
 			prepare:     func(f *issueFixture) { f.withMember(true, domain.PermissionConnect) },
 			channelID:   voiceChannelID,
@@ -534,6 +548,43 @@ func TestService_OnServerDeleted_RoomFailureIsRetried(t *testing.T) {
 	require.ErrorIs(t, err, errLiveKitDown)
 	assert.Contains(t, f.sessions.byUser, userID, "la sesión queda para que el retry pueda volver a encontrar la sala")
 	assert.Empty(t, f.sessions.deleted)
+}
+
+func TestService_OnServerSuspended_EvictsOnlyExistingSessionsWithoutDeletingRooms(t *testing.T) {
+	t.Parallel()
+
+	occurredAt := signedAt
+	f := newCutFixture(occurredAt.Add(-time.Hour))
+	otherUserID := "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e"
+	f.sessions.byUser[otherUserID] = domain.VoiceSession{
+		UserID: otherUserID, ChannelID: voiceChannelID, ServerID: serverID, JoinedAt: occurredAt.Add(time.Hour),
+	}
+	service := f.service(true)
+
+	err := service.OnServerSuspended(context.Background(), ServerSuspended{ServerID: serverID, OccurredAt: occurredAt})
+
+	require.NoError(t, err)
+	require.Len(t, f.rooms.evicts, 1)
+	assert.Equal(t, userID, f.rooms.evicts[0].eviction.Identity)
+	assert.Equal(t, domain.VoiceDisconnectReasonSuspended, f.rooms.evicts[0].eviction.Reason)
+	assert.Empty(t, f.rooms.deleted, "suspender el servidor no borra salas")
+	assert.Len(t, f.sessions.deleted, 1)
+	assert.NotContains(t, f.sessions.byUser, userID)
+	assert.Contains(t, f.sessions.byUser, otherUserID, "no se corta una sesión posterior al evento")
+}
+
+func TestService_OnServerSuspended_EvictionFailureIsRetried(t *testing.T) {
+	t.Parallel()
+
+	f := newCutFixture(signedAt.Add(-time.Hour))
+	f.rooms.evictErr = errLiveKitDown
+
+	err := f.service(true).OnServerSuspended(context.Background(), ServerSuspended{ServerID: serverID, OccurredAt: signedAt})
+
+	require.ErrorIs(t, err, errLiveKitDown)
+	assert.Contains(t, f.sessions.byUser, userID)
+	assert.Empty(t, f.sessions.deleted)
+	assert.Empty(t, f.rooms.deleted)
 }
 
 func TestService_OnUserSuspended(t *testing.T) {

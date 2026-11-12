@@ -46,6 +46,8 @@ type memAuth struct {
 	channelErr  error
 	memberErr   error
 	permsErr    error
+	suspended   bool
+	suspendErr  error
 }
 
 // memberOfTestChannel es la proyección del caso feliz: testChannelID
@@ -91,6 +93,10 @@ func (a *memAuth) Channel(_ context.Context, channelID string) (domain.Channel, 
 		return domain.Channel{}, domain.ErrChannelNotFound
 	}
 	return ch, nil
+}
+
+func (a *memAuth) IsServerSuspended(context.Context, string) (bool, error) {
+	return a.suspended, a.suspendErr
 }
 
 // memStore es un transport.MessageStore en memoria con la misma semántica
@@ -199,6 +205,22 @@ func TestMessageSendHandler_NewMessage_PersistsAcksAndPublishes(t *testing.T) {
 	assert.Equal(t, testUserID, data.AuthorID)
 	assert.Equal(t, testClientMessageID, data.ClientMessageID)
 	assert.True(t, msg.CreatedAt.Equal(data.CreatedAt))
+}
+
+func TestMessageSendHandler_SuspendedServerRejectsWithoutPersisting(t *testing.T) {
+	auth := memberOfTestChannel()
+	auth.suspended = true
+	store := newMemStore()
+	memBus := pubsubtest.New()
+	handler := transport.NewMessageSendHandler(auth, store, bus.NewPublisher(memBus), discardLogger())
+	reply := &recordingReplier{}
+
+	handler.HandleMessageSend(context.Background(), reply, testUserID, sendFrame("hola"), testCorrelationID)
+
+	assert.Empty(t, store.all())
+	assert.Empty(t, reply.acks)
+	assert.Equal(t, []string{realtime.ErrorCodeForbidden + "|" + testCorrelationID}, reply.errors)
+	assert.Empty(t, memBus.PublishedOf(bus.EventMessageSent))
 }
 
 func TestMessageSendHandler_AcksBeforePublishing(t *testing.T) {

@@ -27,13 +27,14 @@ var errCutterDown = errors.New("livekit down")
 // cutterRecorder es un bus.VoiceAccessCutter que anota lo que le llega. err
 // hace fallar cada llamada.
 type cutterRecorder struct {
-	mu              sync.Mutex
-	memberLeft      []voice.MemberLeft
-	userSuspended   []voice.UserSuspended
-	channelsDeleted []string
-	serversDeleted  []string
-	permissions     []voice.PermissionsChanged
-	err             error
+	mu               sync.Mutex
+	memberLeft       []voice.MemberLeft
+	userSuspended    []voice.UserSuspended
+	channelsDeleted  []string
+	serversDeleted   []string
+	serversSuspended []voice.ServerSuspended
+	permissions      []voice.PermissionsChanged
+	err              error
 }
 
 func (c *cutterRecorder) OnMemberLeft(_ context.Context, e voice.MemberLeft) error {
@@ -47,6 +48,13 @@ func (c *cutterRecorder) OnServerDeleted(_ context.Context, serverID string) err
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.serversDeleted = append(c.serversDeleted, serverID)
+	return c.err
+}
+
+func (c *cutterRecorder) OnServerSuspended(_ context.Context, e voice.ServerSuspended) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.serversSuspended = append(c.serversSuspended, e)
 	return c.err
 }
 
@@ -74,7 +82,7 @@ func (c *cutterRecorder) OnPermissionsChanged(_ context.Context, e voice.Permiss
 func (c *cutterRecorder) calls() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.memberLeft) + len(c.userSuspended) + len(c.channelsDeleted) + len(c.serversDeleted) + len(c.permissions)
+	return len(c.memberLeft) + len(c.userSuspended) + len(c.channelsDeleted) + len(c.serversDeleted) + len(c.serversSuspended) + len(c.permissions)
 }
 
 func subscribedCutter(t *testing.T, memBus *pubsubtest.Bus) *cutterRecorder {
@@ -156,6 +164,18 @@ func TestVoiceAccess_ServerDeleted(t *testing.T) {
 	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventServerDeleted, bus.ServerDeleted{ServerID: strings.ToUpper(serverID)})))
 
 	assert.Equal(t, []string{serverID}, cutter.serversDeleted)
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+func TestVoiceAccess_ServerSuspended(t *testing.T) {
+	t.Parallel()
+	memBus := pubsubtest.New()
+	cutter := subscribedCutter(t, memBus)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventServerSuspended,
+		bus.ServerSuspended{ServerID: strings.ToUpper(serverID)})))
+
+	assert.Equal(t, []voice.ServerSuspended{{ServerID: serverID, OccurredAt: occurredAt}}, cutter.serversSuspended)
 	assert.Empty(t, memBus.DeadLettered())
 }
 

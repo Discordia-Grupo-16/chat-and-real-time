@@ -78,6 +78,12 @@ type UserSuspended struct {
 	OccurredAt time.Time // el del envelope
 }
 
+// ServerSuspended es un community.server.suspended ya parseado.
+type ServerSuspended struct {
+	ServerID   string
+	OccurredAt time.Time // el del envelope
+}
+
 // PermissionsChanged es un community.member.permissions-changed ya parseado.
 type PermissionsChanged struct {
 	ServerID   string
@@ -117,6 +123,13 @@ func (s *Service) IssueToken(ctx context.Context, userID, channelID, correlation
 	channel, err := access.AuthorizeChannel(ctx, s.auth, channelID, userID, joinPermissions)
 	if err != nil {
 		return domain.VoiceToken{}, err
+	}
+	suspended, err := s.auth.IsServerSuspended(ctx, channel.ServerID)
+	if err != nil {
+		return domain.VoiceToken{}, fmt.Errorf("check server suspension: %w", err)
+	}
+	if suspended {
+		return domain.VoiceToken{}, access.ErrForbidden
 	}
 	if channel.Type != domain.ChannelTypeVoice {
 		return domain.VoiceToken{}, domain.ErrNotVoiceChannel
@@ -222,6 +235,39 @@ func (s *Service) OnServerDeleted(ctx context.Context, serverID string) error {
 		}
 	}
 	for _, session := range sessions {
+		if err := s.sessions.DeleteIfUnchanged(ctx, session); err != nil {
+			return fmt.Errorf("delete voice session of %s: %w", session.UserID, err)
+		}
+	}
+	return nil
+}
+
+// OnServerSuspended corta las sesiones de voz anteriores a la suspensión sin
+// borrar las salas ni ningún dato persistente del servidor.
+func (s *Service) OnServerSuspended(ctx context.Context, e ServerSuspended) error {
+	if !s.isVoiceEnabled() {
+		return nil
+	}
+
+	sessions, err := s.sessions.ByServer(ctx, e.ServerID)
+	if err != nil {
+		return fmt.Errorf("list voice sessions of suspended server: %w", err)
+	}
+	for _, session := range sessions {
+		if !session.JoinedAt.Before(e.OccurredAt) {
+			continue
+		}
+		roomCtx, cancel := context.WithTimeout(ctx, s.apiTimeout)
+		err := s.rooms.Evict(roomCtx, Eviction{
+			RoomName:     session.ChannelID,
+			Identity:     session.UserID,
+			Reason:       domain.VoiceDisconnectReasonSuspended,
+			RevokeBefore: s.now().UTC(),
+		})
+		cancel()
+		if err != nil {
+			return fmt.Errorf("evict %s from suspended server voice room: %w", session.UserID, err)
+		}
 		if err := s.sessions.DeleteIfUnchanged(ctx, session); err != nil {
 			return fmt.Errorf("delete voice session of %s: %w", session.UserID, err)
 		}
