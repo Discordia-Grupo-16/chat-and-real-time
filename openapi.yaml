@@ -711,7 +711,7 @@ components:
             example: members
             description: >
               Hoy: `servers`, `server`, `channels`, `permissions`, `members`,
-              `bans`, `profile` y `ownershipTransfers`.
+              `bans`, `roles`, `profile` y `ownershipTransfers`.
         serverId:
           type: string
           format: uuid
