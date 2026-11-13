@@ -52,11 +52,13 @@ type Conn struct {
 
 	send chan []byte
 
-	// servers y closed los muta únicamente la goroutine de Hub.Run
-	// (suscripciones y el cierre en closeConn) — esta conexión nunca los
-	// toca directamente.
-	servers map[string]struct{}
-	closed  bool
+	// servers, noticeServers y closed los muta únicamente la goroutine de
+	// Hub.Run (suscripciones y el cierre en closeConn) — esta conexión nunca
+	// los toca directamente. servers son los servidores cuyos mensajes recibe y
+	// noticeServers, los servidores cuyos avisos de UI recibe (ADR-0019).
+	servers       map[string]struct{}
+	noticeServers map[string]struct{}
+	closed        bool
 
 	// closeCode y closeReason también los muta solo Hub.Run (CloseUser).
 	// 0 significa 1001 going away. Se setean antes de close(send), que
@@ -123,6 +125,7 @@ func NewConn(hub *Hub, ws *websocket.Conn, opts ...ConnOption) *Conn {
 		ws:               ws,
 		send:             make(chan []byte, sendBuffer),
 		servers:          make(map[string]struct{}),
+		noticeServers:    make(map[string]struct{}),
 		maxMessageLength: defaultMaxMessageLength,
 		handler:          noopMessageSendHandler{},
 		openedAt:         time.Now(),
@@ -172,6 +175,10 @@ type connSubscriber struct {
 
 func (s connSubscriber) Subscribe(serverID string) {
 	s.c.hub.Subscribe(serverID, s.c)
+}
+
+func (s connSubscriber) SubscribeNotices(serverID string) {
+	s.c.hub.SubscribeNotices(serverID, s.c)
 }
 
 // readPump lee frames del socket hasta que falla o el otro lado cierra, y

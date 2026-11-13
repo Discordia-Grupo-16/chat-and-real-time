@@ -236,6 +236,8 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 	mux.HandleFunc("GET /users/me/unread", readStates.Unread)
 	mux.HandleFunc("PATCH /channels/{channelId}/messages/{messageId}",
 		transport.EditMessage(projection, messages, publisher, cfg.MaxMessageLength, discardLogger))
+	mux.HandleFunc("DELETE /channels/{channelId}/messages/{messageId}",
+		transport.DeleteMessage(projection, messages, publisher, discardLogger))
 
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -693,6 +695,7 @@ func TestIntegration_ServerDeleted_NoticesClientsAndCleansProjection(t *testing.
 
 	serverID := uuid.NewString()
 	channelID := uuid.NewString()
+
 	userA := uuid.NewString()
 	userB := uuid.NewString()
 
@@ -749,4 +752,177 @@ func TestIntegration_ServerDeleted_NoticesClientsAndCleansProjection(t *testing.
 	otherMessage, err := instanceA.messages.Find(ctx, otherChannelID, messageB.ID)
 	require.NoError(t, err)
 	assert.Equal(t, messageB, otherMessage, "los mensajes de otros servidores deben conservarse")
+}
+
+// TestIntegration_DeleteReachesTheOtherInstance prueba SCRUM-45 entre réplicas:
+// el autor borra en una instancia y un cliente conectado a OTRA recibe
+// message.deleted (CA1); un tercero sin MANAGE_MESSAGES recibe 403 (CA3); un
+// moderador borra un mensaje ajeno (CA2); el historial ya no los trae, y el id
+// borrado sigue sirviendo de ancla para resincronizar.
+//
+// Protege la cola por instancia de chat.message.deleted: con una compartida el
+// borrado le llegaría a una sola réplica.
+func TestIntegration_DeleteReachesTheOtherInstance(t *testing.T) {
+	testcontainers.SkipIfProviderIsNotHealthy(t)
+
+	ctx := context.Background()
+	suffix := uuid.NewString()[:8]
+
+	mongoContainer, err := tcmongodb.Run(ctx, "mongo:7")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mongoContainer.Terminate(ctx) })
+
+	rabbitContainer, err := tcrabbitmq.Run(ctx, "rabbitmq:4-management")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rabbitContainer.Terminate(ctx) })
+
+	mongoURI, err := mongoContainer.ConnectionString(ctx)
+	require.NoError(t, err)
+	amqpURL, err := rabbitContainer.AmqpURL(ctx)
+	require.NoError(t, err)
+
+	t.Setenv("SERVICE_NAME", "chat")
+	t.Setenv("RABBITMQ_URL", amqpURL)
+	t.Setenv("RABBITMQ_EXCHANGE", "discordia.events.chat-itest-"+suffix)
+	t.Setenv("RABBITMQ_DEAD_LETTER_EXCHANGE", "discordia.events.chat-itest-"+suffix+".dlx")
+
+	cfg := config.Config{
+		MongoURI:                    mongoURI,
+		MongoDB:                     "discordia_chat_itest_" + suffix,
+		MongoMaxPoolSize:            20,
+		MongoConnectTimeout:         10 * time.Second,
+		MongoServerSelectionTimeout: 10 * time.Second,
+		MongoOperationTimeout:       10 * time.Second,
+		MaxMessageLength:            2000,
+	}
+
+	instanceA := newServiceInstance(ctx, t, cfg)
+	instanceB := newServiceInstance(ctx, t, cfg)
+
+	serverID := uuid.NewString()
+	channelID := uuid.NewString()
+	author := uuid.NewString()
+	viewer := uuid.NewString()
+	seedCommunityState(ctx, t, instanceA.busClient, instanceA.projection, serverID, channelID, author, viewer)
+
+	store := func(content string, at time.Time) domain.Message {
+		m, _, err := instanceA.messages.Create(ctx, domain.NewMessage(domain.Message{
+			ChannelID: channelID, ServerID: serverID, AuthorID: author, Content: content, ClientMessageID: uuid.NewString(),
+		}, at))
+		require.NoError(t, err)
+		return m
+	}
+	base := time.Now().Add(-time.Hour)
+	first := store("primero", base)
+	second := store("segundo", base.Add(time.Minute))
+	third := store("tercero", base.Add(2*time.Minute))
+
+	authorSession := instanceA.connectAs(t, author)
+	viewerSession := instanceB.connectAs(t, viewer)
+	require.Eventually(t, func() bool {
+		return instanceA.hub.HasUser(author) && instanceB.hub.HasUser(viewer)
+	}, 5*time.Second, 20*time.Millisecond)
+
+	del := func(instance *serviceInstance, userID, messageID string) int {
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete,
+			instance.httpURL+"/channels/"+channelID+"/messages/"+messageID, nil)
+		require.NoError(t, err)
+		req.Header.Set("X-User-Id", userID)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	// The permission change of CA2 also sends `invalidate` notices (ADR-0017): they are skipped
+	// here and counted, so the test can check the viewer was told to reload its permissions.
+	invalidates := map[*websocket.Conn][]map[string]any{}
+	nextNonInvalidate := func(session *websocket.Conn) map[string]any {
+		t.Helper()
+		for {
+			frame := readFrame(t, session)
+			if frame["type"] != realtime.FrameTypeInvalidate {
+				return frame
+			}
+			invalidates[session] = append(invalidates[session], frame)
+		}
+	}
+	expectDeleted := func(messageID string) {
+		t.Helper()
+		for name, session := range map[string]*websocket.Conn{"autor en la instancia A": authorSession, "lector en la instancia B": viewerSession} {
+			frame := nextNonInvalidate(session)
+			assert.Equal(t, realtime.FrameTypeMessageDeleted, frame["type"], name)
+			assert.Equal(t, messageID, frame["messageId"], name+": the next frame must be this delete, not a refused or retried one")
+			assert.Equal(t, channelID, frame["channelId"], name)
+			assert.NotContains(t, frame, "content", name+": a deleted message never travels with its text")
+		}
+	}
+
+	// CA3: el lector no tiene MANAGE_MESSAGES y el mensaje no es suyo.
+	require.Equal(t, http.StatusForbidden, del(instanceB, viewer, first.ID))
+
+	// CA1: el autor borra lo suyo en A y la otra instancia se entera.
+	require.Equal(t, http.StatusNoContent, del(instanceA, author, second.ID))
+	expectDeleted(second.ID)
+	// Un reintento no vuelve a avisar: el próximo frame tiene que ser el del moderador.
+	require.Equal(t, http.StatusNoContent, del(instanceA, author, second.ID))
+
+	// CA2: el lector pasa a moderar y borra un mensaje ajeno desde B.
+	event, err := pubsub.NewEnvelope(bus.EventPermissionsChanged, "community", bus.PermissionsChanged{
+		ServerID: serverID,
+		Members: []bus.MemberPermissions{{
+			UserID:      viewer,
+			Permissions: domain.PermissionViewChannel | domain.PermissionSendMessages | domain.PermissionManageMessages,
+		}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, instanceA.busClient.Publish(ctx, event))
+	require.Eventually(t, func() bool {
+		member, err := instanceB.projection.MemberAccess(ctx, serverID, viewer)
+		return err == nil && domain.HasPermission(member.Permissions, domain.PermissionManageMessages)
+	}, 5*time.Second, 50*time.Millisecond, "the projection did not apply MANAGE_MESSAGES in time")
+	require.Equal(t, http.StatusNoContent, del(instanceB, viewer, first.ID))
+	expectDeleted(first.ID)
+	// The viewer's open screen learns that its permissions changed: that notice is what makes the
+	// client show "Eliminar" on messages of others without reloading.
+	// It goes through another queue, so it may arrive before or after the delete: look at what was
+	// skipped and, if it is not there yet, keep reading until it comes (readFrame times out at 5 s).
+	hasPermissionsNotice := func(frames []map[string]any) bool {
+		for _, frame := range frames {
+			resources, _ := frame["resources"].([]any)
+			for _, r := range resources {
+				if r == realtime.ResourcePermissions {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for !hasPermissionsNotice(invalidates[viewerSession]) {
+		frame := readFrame(t, viewerSession)
+		require.Equal(t, realtime.FrameTypeInvalidate, frame["type"],
+			"the viewer has to be told to reload its permissions after becoming a moderator")
+		invalidates[viewerSession] = append(invalidates[viewerSession], frame)
+	}
+
+	history := func(query string) []string {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, instanceB.httpURL+"/api/v1/channels/"+channelID+"/messages"+query, nil)
+		require.NoError(t, err)
+		req.Header.Set("X-User-Id", viewer)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		require.Equal(t, http.StatusOK, resp.StatusCode, "query %q", query)
+		var page struct {
+			Data []map[string]any `json:"data"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&page))
+		out := make([]string, len(page.Data))
+		for i, m := range page.Data {
+			out[i] = m["messageId"].(string)
+		}
+		return out
+	}
+	assert.Equal(t, []string{third.ID}, history(""), "the history no longer brings deleted messages")
+	assert.Equal(t, []string{third.ID}, history("?after="+second.ID),
+		"a deleted message still works as the anchor of a reconnection")
 }

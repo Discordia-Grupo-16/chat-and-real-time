@@ -10,12 +10,16 @@ import (
 // ActiveServersReader es lo que SubscriptionsOnConnect necesita de la
 // proyección. *repository.ProjectionStore lo implementa.
 type ActiveServersReader interface {
+	// ActiveServers son los servidores cuyos mensajes recibe el usuario.
 	ActiveServers(ctx context.Context, userID string) ([]string, error)
+	// MemberServers son los servidores cuyos avisos de UI recibe (ADR-0019).
+	MemberServers(ctx context.Context, userID string) ([]string, error)
 }
 
 // SubscriptionsOnConnect es el realtime.ConnectHandler de producción: al
-// abrirse una conexión, la suscribe a todos los servidores de los que el
-// usuario es miembro activo según la proyección. Así recibe los mensajes
+// abrirse una conexión, la suscribe a los mensajes de los servidores donde el
+// usuario es miembro activo con VIEW_CHANNEL, y a los avisos de todos los
+// servidores donde es miembro activo (ADR-0019), según la proyección. Así recibe los mensajes
 // (y los no leídos) de todos sus servidores desde el primer momento, y al
 // reconectar las suscripciones se rearman solas, sin que el cliente tenga
 // que recordar nada.
@@ -39,9 +43,17 @@ func (h *SubscriptionsOnConnect) HandleConnect(ctx context.Context, subs realtim
 		h.logger.Error("read active servers failed, closing connection", "userId", userID, "error", err)
 		return err
 	}
+	members, err := h.servers.MemberServers(ctx, userID)
+	if err != nil {
+		h.logger.Error("read member servers failed, closing connection", "userId", userID, "error", err)
+		return err
+	}
 	for _, serverID := range servers {
 		subs.Subscribe(serverID)
 	}
-	h.logger.Debug("connection subscribed", "userId", userID, "servers", len(servers))
+	for _, serverID := range members {
+		subs.SubscribeNotices(serverID)
+	}
+	h.logger.Debug("connection subscribed", "userId", userID, "servers", len(servers), "noticeServers", len(members))
 	return nil
 }

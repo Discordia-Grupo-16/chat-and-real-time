@@ -332,3 +332,75 @@ func TestHub_SendToUser_DropsConnectionOnceSendBufferIsFull(t *testing.T) {
 	}
 	assert.Eventually(t, sendClosed, time.Second, 10*time.Millisecond)
 }
+
+// Los avisos y los mensajes van por suscripciones separadas: un miembro sin
+// VIEW_CHANNEL recibe los avisos de su servidor, pero nunca sus mensajes
+// (ADR-0019).
+func TestHub_BroadcastNotice_ReachesOnlyNoticeSubscribers(t *testing.T) {
+	hub := runHub(t)
+	notices := rawConn(t, hub, "user-1")
+	messages := rawConn(t, hub, "user-2")
+	hub.SubscribeNotices("server-1", notices)
+	hub.Subscribe("server-1", messages)
+
+	hub.BroadcastNotice("server-1", []byte("aviso"))
+
+	assert.Equal(t, "aviso", string(received(notices)))
+	assert.Nil(t, received(messages), "un aviso no sale por la suscripción de mensajes")
+}
+
+func TestHub_Broadcast_DoesNotReachNoticeOnlySubscribers(t *testing.T) {
+	hub := runHub(t)
+	notices := rawConn(t, hub, "user-1")
+	messages := rawConn(t, hub, "user-2")
+	hub.SubscribeNotices("server-1", notices)
+	hub.Subscribe("server-1", messages)
+
+	hub.Broadcast("server-1", []byte("mensaje"))
+
+	assert.Equal(t, "mensaje", string(received(messages)))
+	assert.Nil(t, received(notices), "quien no ve los canales no recibe sus mensajes")
+}
+
+func TestHub_SubscribeUserNotices_ReachesEveryConnectionOfThatUserOnly(t *testing.T) {
+	hub := runHub(t)
+	tab1 := rawConn(t, hub, "user-1")
+	tab2 := rawConn(t, hub, "user-1")
+	other := rawConn(t, hub, "user-2")
+
+	hub.SubscribeUserNotices("user-1", "server-1")
+	hub.BroadcastNotice("server-1", []byte("aviso"))
+
+	assert.Equal(t, "aviso", string(received(tab1)))
+	assert.Equal(t, "aviso", string(received(tab2)), "un usuario con dos pestañas recibe en las dos")
+	assert.Nil(t, received(other))
+}
+
+func TestHub_UnsubscribeUserNotices_StopsOnlyThoseNotices(t *testing.T) {
+	hub := runHub(t)
+	conn := rawConn(t, hub, "user-1")
+	hub.SubscribeUserNotices("user-1", "server-1")
+	hub.SubscribeUserNotices("user-1", "server-2")
+	hub.SubscribeUser("user-1", "server-1")
+
+	hub.UnsubscribeUserNotices("user-1", "server-1")
+	hub.BroadcastNotice("server-1", []byte("aviso de server-1"))
+	hub.BroadcastNotice("server-2", []byte("aviso de server-2"))
+	hub.Broadcast("server-1", []byte("mensaje de server-1"))
+
+	assert.Equal(t, "aviso de server-2", string(received(conn)))
+	assert.Equal(t, "mensaje de server-1", string(received(conn)), "los mensajes no dependen de los avisos")
+	assert.Nil(t, received(conn))
+}
+
+func TestHub_BroadcastNotice_AfterTheConnectionClosed_DoesNotPanic(t *testing.T) {
+	hub := runHub(t)
+	conn := rawConn(t, hub, "user-1")
+	hub.SubscribeNotices("server-1", conn)
+	hub.Unregister(conn)
+
+	hub.SubscribeNotices("server-1", conn)
+	assert.NotPanics(t, func() { hub.BroadcastNotice("server-1", []byte("aviso")) })
+	// Si Run se hubiera trabado o caído, esta consulta no volvería.
+	assert.False(t, hub.HasUser("user-1"))
+}
