@@ -18,9 +18,10 @@ import (
 // además por usuario, para la foto de servidores al conectar (ver
 // MembershipsIndexes).
 const (
-	ChannelsCollection       = "channels"
-	MembershipsCollection    = "memberships"
-	DeletedServersCollection = "deletedServers"
+	ChannelsCollection         = "channels"
+	MembershipsCollection      = "memberships"
+	DeletedServersCollection   = "deletedServers"
+	SuspendedServersCollection = "suspendedServers"
 )
 
 // Marcas de agua de idempotencia. Un documento de membresía lo escriben dos
@@ -58,19 +59,21 @@ func ChannelsIndexes() []mongo.IndexModel {
 // "Idempotencia"). Así un evento repetido no cambia nada, y uno que llega
 // fuera de orden no pisa un estado más reciente.
 type ProjectionStore struct {
-	channels       *mongo.Collection
-	memberships    *mongo.Collection
-	messages       *mongo.Collection
-	deletedServers *mongo.Collection
+	channels         *mongo.Collection
+	memberships      *mongo.Collection
+	messages         *mongo.Collection
+	deletedServers   *mongo.Collection
+	suspendedServers *mongo.Collection
 }
 
 // NewProjectionStore arma la proyección sobre db.
 func NewProjectionStore(db *mongo.Database) *ProjectionStore {
 	return &ProjectionStore{
-		channels:       db.Collection(ChannelsCollection),
-		memberships:    db.Collection(MembershipsCollection),
-		messages:       db.Collection(MessagesCollection),
-		deletedServers: db.Collection(DeletedServersCollection),
+		channels:         db.Collection(ChannelsCollection),
+		memberships:      db.Collection(MembershipsCollection),
+		messages:         db.Collection(MessagesCollection),
+		deletedServers:   db.Collection(DeletedServersCollection),
+		suspendedServers: db.Collection(SuspendedServersCollection),
 	}
 }
 
@@ -85,6 +88,45 @@ type channelDoc struct {
 
 type deletedServerDoc struct {
 	UserIDs []string `bson:"userIds"`
+}
+
+type serverSuspensionDoc struct {
+	Suspended   *bool      `bson:"suspended"`
+	SuspendedAt *time.Time `bson:"suspendedAt"`
+}
+
+// ApplyServerSuspended registra la suspensión sin eliminar datos del servidor.
+func (s *ProjectionStore) ApplyServerSuspended(ctx context.Context, serverID string, occurredAt time.Time) (bool, error) {
+	return applyIfNewer(ctx, s.suspendedServers, serverID, eventWatermark, occurredAt, bson.D{
+		{Key: "suspended", Value: true},
+		{Key: "suspendedAt", Value: occurredAt},
+	})
+}
+
+// ApplyServerReactivated registra la reactivación sin eliminar la marca de
+// tiempo, así eventos de suspensión atrasados no vuelven a bloquear el server.
+func (s *ProjectionStore) ApplyServerReactivated(ctx context.Context, serverID string, occurredAt time.Time) (bool, error) {
+	return applyIfNewer(ctx, s.suspendedServers, serverID, eventWatermark, occurredAt, bson.D{
+		{Key: "suspended", Value: false},
+		{Key: "reactivatedAt", Value: occurredAt},
+	})
+}
+
+// IsServerSuspended indica si community suspendió serverID.
+func (s *ProjectionStore) IsServerSuspended(ctx context.Context, serverID string) (bool, error) {
+	var doc serverSuspensionDoc
+	err := s.suspendedServers.FindOne(ctx, bson.D{{Key: "_id", Value: serverID}}).Decode(&doc)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("find suspended server %s: %w", serverID, err)
+	}
+	if doc.Suspended != nil {
+		return *doc.Suspended, nil
+	}
+	// Older suspension records predate the explicit state field.
+	return doc.SuspendedAt != nil, nil
 }
 
 // ApplyChannelCreated aplica community.channel.created. Devuelve

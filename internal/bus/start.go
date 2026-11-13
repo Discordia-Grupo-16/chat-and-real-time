@@ -45,6 +45,8 @@ type Projection interface {
 //   - Los eventos de community e identity que cambian lo que el front tiene
 //     cargado, cola por instancia: los traduce a avisos de invalidación
 //     (ADR-0017).
+//   - community.server.suspended bloquea los envíos, corta las sesiones de voz
+//     y avisa a los miembros sin borrar la proyección ni los mensajes.
 //   - chat.read-state.updated, cola por instancia: lleva el estado de lectura
 //     a las conexiones del usuario en hub.
 //

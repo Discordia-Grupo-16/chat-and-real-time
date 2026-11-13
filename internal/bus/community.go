@@ -29,6 +29,8 @@ const (
 	EventMemberLeft         = "community.member.left"
 	EventPermissionsChanged = "community.member.permissions-changed"
 	EventServerDeleted      = "community.server.deleted"
+	EventServerSuspended    = "community.server.suspended"
+	EventServerReactivated  = "community.server.reactivated"
 )
 
 // CommunityProjectionQueue nombra la cola COMPARTIDA de la proyección: las
@@ -59,6 +61,16 @@ type ChannelDeleted struct {
 
 // ServerDeleted es el `data` de community.server.deleted.
 type ServerDeleted struct {
+	ServerID string `json:"serverId"`
+}
+
+// ServerSuspended es el `data` de community.server.suspended.
+type ServerSuspended struct {
+	ServerID string `json:"serverId"`
+}
+
+// ServerReactivated es el `data` de community.server.reactivated.
+type ServerReactivated struct {
 	ServerID string `json:"serverId"`
 }
 
@@ -102,6 +114,8 @@ type AuthorizationProjection interface {
 	ApplyMembership(ctx context.Context, m domain.Membership, occurredAt time.Time) (applied bool, err error)
 	ApplyMemberPermissions(ctx context.Context, serverID, userID string, permissions int64, occurredAt time.Time) (applied bool, err error)
 	ApplyServerDeleted(ctx context.Context, serverID string, occurredAt time.Time) (applied bool, err error)
+	ApplyServerSuspended(ctx context.Context, serverID string, occurredAt time.Time) (applied bool, err error)
+	ApplyServerReactivated(ctx context.Context, serverID string, occurredAt time.Time) (applied bool, err error)
 }
 
 // SubscribeCommunityProjection registra el consumer de la proyección de
@@ -118,7 +132,7 @@ func SubscribeCommunityProjection(ctx context.Context, bus pubsub.Bus, queue str
 			EventChannelCreated, EventChannelDeleted,
 			EventMemberJoined, EventMemberLeft,
 			EventPermissionsChanged,
-			EventServerDeleted,
+			EventServerDeleted, EventServerSuspended, EventServerReactivated,
 		},
 	}
 	if err := bus.Subscribe(ctx, spec, communityProjectionHandler(bus, proj, logger)); err != nil {
@@ -259,6 +273,28 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 			return false, err
 		}
 		return proj.ApplyServerDeleted(ctx, serverID, event.OccurredAt)
+
+	case EventServerSuspended:
+		var data ServerSuspended
+		if err := event.UnmarshalData(&data); err != nil {
+			return false, pubsub.Permanent(err)
+		}
+		serverID, err := canonicalID(event, "serverId", data.ServerID)
+		if err != nil {
+			return false, err
+		}
+		return proj.ApplyServerSuspended(ctx, serverID, event.OccurredAt)
+
+	case EventServerReactivated:
+		var data ServerReactivated
+		if err := event.UnmarshalData(&data); err != nil {
+			return false, pubsub.Permanent(err)
+		}
+		serverID, err := canonicalID(event, "serverId", data.ServerID)
+		if err != nil {
+			return false, err
+		}
+		return proj.ApplyServerReactivated(ctx, serverID, event.OccurredAt)
 
 	default:
 		// No debería llegar nada más: la cola solo está bindeada a los

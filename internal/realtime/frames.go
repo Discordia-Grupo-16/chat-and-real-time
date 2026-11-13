@@ -146,8 +146,8 @@ type MessageDeletedFrame struct {
 // `components/schemas/InvalidateFrame` en openapi.yaml.
 type InvalidateFrame struct {
 	Type string `json:"type"`
-	// ServerID es el servidor al que se refieren los recursos. Falta con
-	// ResourceServers y ResourceProfile, que no son de un servidor.
+	// ServerID es el servidor al que se refieren los recursos. Puede faltar
+	// con ResourceServers y ResourceProfile; server.suspended envía "".
 	ServerID  string   `json:"serverId,omitempty"`
 	Resources []string `json:"resources"`
 	// UserID es de quién cambió el perfil. Solo va cuando un perfil es la

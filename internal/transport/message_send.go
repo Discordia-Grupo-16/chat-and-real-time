@@ -142,16 +142,24 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 func (h *MessageSendHandler) authorize(ctx context.Context, log *slog.Logger, channelID, userID string) (domain.Channel, string) {
 	channel, err := access.AuthorizeChannel(ctx, h.auth, channelID, userID, domain.PermissionSendMessages)
 	switch {
-	case err == nil:
-		return channel, ""
 	case errors.Is(err, domain.ErrChannelNotFound):
 		return domain.Channel{}, realtime.ErrorCodeChannelNotFound
 	case errors.Is(err, access.ErrForbidden):
 		return domain.Channel{}, realtime.ErrorCodeForbidden
-	default:
+	case err != nil:
 		log.Error("authorize channel failed", "error", err)
 		return domain.Channel{}, realtime.ErrorCodeInternal
 	}
+
+	suspended, err := h.auth.IsServerSuspended(ctx, channel.ServerID)
+	if err != nil {
+		log.Error("read server suspension failed", "error", err)
+		return domain.Channel{}, realtime.ErrorCodeInternal
+	}
+	if suspended {
+		return domain.Channel{}, realtime.ErrorCodeForbidden
+	}
+	return channel, ""
 }
 
 // markAuthorRead deja leído el canal hasta el mensaje que el autor acaba de

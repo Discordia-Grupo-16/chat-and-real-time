@@ -165,6 +165,57 @@ func TestProjection_RejoinAfterLeaving_IsMemberAgain(t *testing.T) {
 	assert.True(t, member)
 }
 
+func TestProjection_ServerSuspendedPreservesServerData(t *testing.T) {
+	store := projectionForTest(t)
+	serverID, userID := uuid.NewString(), uuid.NewString()
+	ch := domain.Channel{ID: uuid.NewString(), ServerID: serverID, Name: "general", Type: "text"}
+	_, err := store.ApplyChannelCreated(context.Background(), ch, t1)
+	require.NoError(t, err)
+	_, err = store.ApplyMembership(context.Background(), membership(serverID, userID, domain.MembershipActive), t1)
+	require.NoError(t, err)
+
+	applied, err := store.ApplyServerSuspended(context.Background(), serverID, t2)
+	require.NoError(t, err)
+	assert.True(t, applied)
+
+	suspended, err := store.IsServerSuspended(context.Background(), serverID)
+	require.NoError(t, err)
+	assert.True(t, suspended)
+	got, err := store.Channel(context.Background(), ch.ID)
+	require.NoError(t, err)
+	assert.Equal(t, ch, got)
+	active, err := store.IsActiveMember(context.Background(), serverID, userID)
+	require.NoError(t, err)
+	assert.True(t, active)
+
+	applied, err = store.ApplyServerSuspended(context.Background(), serverID, t2)
+	require.NoError(t, err)
+	assert.False(t, applied, "repeated suspension is idempotent")
+}
+
+func TestProjection_ServerReactivatedEnablesAccessAndIgnoresDelayedSuspension(t *testing.T) {
+	store := projectionForTest(t)
+	serverID := uuid.NewString()
+
+	applied, err := store.ApplyServerSuspended(context.Background(), serverID, t1)
+	require.NoError(t, err)
+	assert.True(t, applied)
+
+	applied, err = store.ApplyServerReactivated(context.Background(), serverID, t2)
+	require.NoError(t, err)
+	assert.True(t, applied)
+	suspended, err := store.IsServerSuspended(context.Background(), serverID)
+	require.NoError(t, err)
+	assert.False(t, suspended, "reactivated server must allow messages and voice")
+
+	applied, err = store.ApplyServerSuspended(context.Background(), serverID, t1.Add(time.Second))
+	require.NoError(t, err)
+	assert.False(t, applied, "a delayed suspension must not supersede reactivation")
+	suspended, err = store.IsServerSuspended(context.Background(), serverID)
+	require.NoError(t, err)
+	assert.False(t, suspended)
+}
+
 // Dos instancias aplicando a la vez el joined y el left de una membresía que
 // todavía no existe: las dos intentan el upsert y una pierde por clave
 // duplicada. Si la que pierde es el left (el más nuevo), el reintento sin

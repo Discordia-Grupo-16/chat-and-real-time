@@ -884,7 +884,8 @@ components:
           description: >
             Qué hay que volver a pedir. Es un conjunto abierto: el cliente
             ignora los valores que no conoce. `servers` y `profile` no son de
-            un servidor y van sin `serverId`; los demás van con él.
+            un servidor y normalmente van sin `serverId`. `community.server.suspended`
+            envía `serverId` vacío junto con `server` y `servers`.
           items:
             type: string
             example: members
@@ -893,8 +894,9 @@ components:
               `bans`, `roles`, `profile` y `ownershipTransfers`.
         serverId:
           type: string
-          format: uuid
-          description: Servidor al que se refieren los recursos.
+          description: >
+            Servidor al que se refieren los recursos. Vacío para la invalidación
+            enviada al suspender un servidor.
         userId:
           type: string
           format: uuid

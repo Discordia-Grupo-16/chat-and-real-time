@@ -15,6 +15,8 @@ type fakeProjection struct {
 	members    map[string]domain.MemberAccess // serverID + "/" + userID
 	channelErr error
 	memberErr  error
+	suspended  bool
+	suspendErr error
 }
 
 func (f *fakeProjection) Channel(_ context.Context, channelID string) (domain.Channel, error) {
@@ -33,6 +35,10 @@ func (f *fakeProjection) MemberAccess(_ context.Context, serverID, userID string
 		return domain.MemberAccess{}, f.memberErr
 	}
 	return f.members[serverID+"/"+userID], nil
+}
+
+func (f *fakeProjection) IsServerSuspended(context.Context, string) (bool, error) {
+	return f.suspended, f.suspendErr
 }
 
 // fakeSessions es un SessionStore en memoria que registra los Swap.
