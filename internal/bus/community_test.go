@@ -141,7 +141,7 @@ func (p *projectionRecorder) ActiveServers(context.Context, string) ([]string, e
 }
 
 func (p *projectionRecorder) ServerMembers(context.Context, string) ([]string, error) {
-  return nil, nil
+	return nil, nil
 }
 func (p *projectionRecorder) MemberServers(context.Context, string) ([]string, error) {
 	return nil, nil

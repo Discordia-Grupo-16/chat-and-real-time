@@ -78,7 +78,7 @@ func (r *uiRecorder) snapshot() []notice {
 // tiene que depender de ellos (ADR-0019).
 type serversStub struct {
 	servers       []string
-  visible []string
+	visible       []string
 	members       []string
 	err           error
 	asked         []string
@@ -199,7 +199,7 @@ func TestUIEvents_ServerCreated_NoticesTheOwnersOtherSessions(t *testing.T) {
 
 func TestUIEvents_ServerDeleted_NoticesTheServer(t *testing.T) {
 	servers := &serversStub{members: []string{userID, uiMemberID}}
-	rec, memBus := publishUI(t, servers, uiEvent(t, bus.EventServerDeleted,
+	rec, _ := publishUI(t, servers, uiEvent(t, bus.EventServerDeleted,
 		map[string]string{"serverId": serverID}))
 
 	assert.Equal(t, []notice{
@@ -207,6 +207,8 @@ func TestUIEvents_ServerDeleted_NoticesTheServer(t *testing.T) {
 		userNotice(uiMemberID, serverID, "server", "servers"),
 	}, rec.snapshot())
 	assert.Equal(t, []string{serverID}, servers.askedForUsers)
+}
+
 // A todos los suscriptos al servidor: tienen que ver la corona en el nuevo
 // owner. Los permisos de los dos llegan aparte, con permissions-changed.
 func TestUIEvents_OwnershipTransferred_NoticesTheServerToRefetchIt(t *testing.T) {

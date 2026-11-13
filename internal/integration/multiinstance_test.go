@@ -657,7 +657,7 @@ func TestIntegration_EditReachesTheOtherInstance(t *testing.T) {
 }
 
 func TestIntegration_ServerDeleted_NoticesClientsAndCleansProjection(t *testing.T) {
-  	testcontainers.SkipIfProviderIsNotHealthy(t)
+	testcontainers.SkipIfProviderIsNotHealthy(t)
 
 	ctx := context.Background()
 	suffix := uuid.NewString()[:8]
@@ -689,14 +689,14 @@ func TestIntegration_ServerDeleted_NoticesClientsAndCleansProjection(t *testing.
 		MongoOperationTimeout:       10 * time.Second,
 		MaxMessageLength:            2000,
 	}
-  
-  instanceA := newServiceInstance(ctx, t, cfg)
+
+	instanceA := newServiceInstance(ctx, t, cfg)
 	instanceB := newServiceInstance(ctx, t, cfg)
 
 	serverID := uuid.NewString()
 	channelID := uuid.NewString()
-  
-  userA := uuid.NewString()
+
+	userA := uuid.NewString()
 	userB := uuid.NewString()
 
 	seedCommunityState(ctx, t, instanceA.busClient, instanceA.projection, serverID, channelID, userA, userB)
@@ -753,6 +753,7 @@ func TestIntegration_ServerDeleted_NoticesClientsAndCleansProjection(t *testing.
 	require.NoError(t, err)
 	assert.Equal(t, messageB, otherMessage, "los mensajes de otros servidores deben conservarse")
 }
+
 // TestIntegration_DeleteReachesTheOtherInstance prueba SCRUM-45 entre réplicas:
 // el autor borra en una instancia y un cliente conectado a OTRA recibe
 // message.deleted (CA1); un tercero sin MANAGE_MESSAGES recibe 403 (CA3); un
