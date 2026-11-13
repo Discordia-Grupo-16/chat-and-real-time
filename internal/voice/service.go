@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -16,6 +17,8 @@ type Service struct {
 	sessions   SessionStore
 	signer     TokenSigner
 	rooms      RoomAdmin
+	roster     RosterStore
+	publisher  ParticipantsPublisher
 	apiTimeout time.Duration
 	now        func() time.Time
 	logger     *slog.Logger
@@ -33,6 +36,29 @@ func WithLiveKit(signer TokenSigner, rooms RoomAdmin, apiTimeout time.Duration) 
 		s.rooms = rooms
 		s.apiTimeout = apiTimeout
 	}
+}
+
+// WithRoster habilita el roster de participantes (SCRUM-54): SyncRoom guarda
+// ahí la foto de la sala y OnChannelDeleted la borra. Va en el constructor,
+// antes de arrancar los consumidores del bus, porque OnChannelDeleted corre
+// desde ellos. Sin esta opción, SyncRoom no hace nada y OnChannelDeleted no
+// toca el roster.
+func WithRoster(roster RosterStore) Option {
+	return func(s *Service) {
+		s.roster = roster
+	}
+}
+
+// SetPublisher le da a SyncRoom el publisher de chat.voice.participants-changed.
+// No puede ir en el constructor: el publisher se arma sobre el cliente que
+// devuelve bus.Start, y bus.Start necesita este servicio para registrar los
+// consumidores.
+//
+// Se llama una sola vez, después de bus.Start y antes de servir requests: solo
+// lo lee SyncRoom, que solo llama el handler del webhook, así que no necesita
+// sincronización. Sin publisher, SyncRoom no hace nada.
+func (s *Service) SetPublisher(publisher ParticipantsPublisher) {
+	s.publisher = publisher
 }
 
 // WithClock reemplaza el reloj, para los tests. Default: time.Now.
@@ -78,6 +104,12 @@ type UserSuspended struct {
 	OccurredAt time.Time // el del envelope
 }
 
+// ServerSuspended es un community.server.suspended ya parseado.
+type ServerSuspended struct {
+	ServerID   string
+	OccurredAt time.Time // el del envelope
+}
+
 // PermissionsChanged es un community.member.permissions-changed ya parseado.
 type PermissionsChanged struct {
 	ServerID   string
@@ -117,6 +149,13 @@ func (s *Service) IssueToken(ctx context.Context, userID, channelID, correlation
 	channel, err := access.AuthorizeChannel(ctx, s.auth, channelID, userID, joinPermissions)
 	if err != nil {
 		return domain.VoiceToken{}, err
+	}
+	suspended, err := s.auth.IsServerSuspended(ctx, channel.ServerID)
+	if err != nil {
+		return domain.VoiceToken{}, fmt.Errorf("check server suspension: %w", err)
+	}
+	if suspended {
+		return domain.VoiceToken{}, access.ErrForbidden
 	}
 	if channel.Type != domain.ChannelTypeVoice {
 		return domain.VoiceToken{}, domain.ErrNotVoiceChannel
@@ -170,6 +209,75 @@ func (s *Service) isVoiceEnabled() bool {
 	return s.signer != nil && s.rooms != nil
 }
 
+// isRosterEnabled dice si hay roster (WithRoster) y publisher (SetPublisher).
+func (s *Service) isRosterEnabled() bool {
+	return s.roster != nil && s.publisher != nil
+}
+
+// SyncRoom relee quién está en la sala roomName, guarda esa foto y la publica
+// (SCRUM-54). El webhook de LiveKit solo dispara esto: no se aplica el delta
+// del evento, se lee la sala entera, así un aviso perdido o repetido lo
+// corrige el siguiente (W1).
+//
+// Una sala que no es un canal de voz conocido, o una voz sin configurar,
+// devuelve nil: no hay a quién avisar. Cualquier otro error se devuelve para
+// que el handler responda 500 y LiveKit reintente (W4), también el de la
+// publicación: si se lo tragara, Mongo quedaría bien pero ningún cliente se
+// enteraría hasta recargar.
+func (s *Service) SyncRoom(ctx context.Context, roomName, correlationID string) error {
+	if !s.isVoiceEnabled() || !s.isRosterEnabled() {
+		return nil
+	}
+
+	channel, err := s.auth.Channel(ctx, roomName)
+	if errors.Is(err, domain.ErrChannelNotFound) {
+		s.logger.DebugContext(ctx, "voice room sync skipped: unknown channel",
+			"correlationId", correlationID, "channelId", roomName)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read channel projection: %w", err)
+	}
+	if channel.Type != domain.ChannelTypeVoice {
+		s.logger.DebugContext(ctx, "voice room sync skipped: not a voice channel",
+			"correlationId", correlationID, "channelId", channel.ID)
+		return nil
+	}
+
+	// La hora se toma antes de llamar a LiveKit (W7): la foto no puede ser más
+	// nueva que el momento en que se pidió. Se trunca a milisegundos, la
+	// precisión de Mongo, para que el frame y el snapshot lleven el mismo valor.
+	syncedAt := s.now().UTC().Truncate(time.Millisecond)
+
+	listCtx, cancel := context.WithTimeout(ctx, s.apiTimeout)
+	defer cancel()
+	participants, err := s.rooms.ListParticipants(listCtx, channel.ID)
+	if err != nil {
+		return fmt.Errorf("list voice room participants: %w", err)
+	}
+
+	room := domain.VoiceRoom{
+		ChannelID:    channel.ID,
+		ServerID:     channel.ServerID,
+		Participants: participants,
+		SyncedAt:     syncedAt,
+	}
+	applied, err := s.roster.Save(ctx, room)
+	if err != nil {
+		return fmt.Errorf("save voice room: %w", err)
+	}
+	if !applied {
+		s.logger.DebugContext(ctx, "voice room snapshot discarded: a newer one is stored",
+			"correlationId", correlationID, "channelId", channel.ID)
+		return nil
+	}
+
+	if err := s.publisher.PublishVoiceParticipantsChanged(ctx, room, correlationID); err != nil {
+		return fmt.Errorf("publish voice participants changed: %w", err)
+	}
+	return nil
+}
+
 // OnMemberLeft corta la llamada de quien dejó el servidor, si su sesión de
 // voz es de ese servidor y empezó antes del evento. Un error de LiveKit se
 // devuelve, para que el evento se reintente.
@@ -180,7 +288,7 @@ func (s *Service) OnMemberLeft(ctx context.Context, e MemberLeft) error {
 }
 
 // OnChannelDeleted corta a todos los participantes del canal borrado y borra
-// sus sesiones. Un error de LiveKit se devuelve, para que el evento se
+// sus sesiones y la foto de su sala (W8: el roster solo se borra con el canal). Un error de LiveKit se devuelve, para que el evento se
 // reintente.
 func (s *Service) OnChannelDeleted(ctx context.Context, channelID string) error {
 	if !s.isVoiceEnabled() {
@@ -192,8 +300,77 @@ func (s *Service) OnChannelDeleted(ctx context.Context, channelID string) error 
 	if err := s.rooms.DeleteRoom(roomCtx, channelID); err != nil {
 		return fmt.Errorf("delete voice room: %w", err)
 	}
+	if s.roster != nil {
+		if err := s.roster.DeleteByChannel(ctx, channelID); err != nil {
+			return fmt.Errorf("delete voice room snapshot: %w", err)
+		}
+	}
 	if err := s.sessions.DeleteByChannel(ctx, channelID); err != nil {
 		return fmt.Errorf("delete voice sessions of channel: %w", err)
+	}
+	return nil
+}
+
+// OnServerDeleted corta todas las salas con sesiones registradas del servidor
+// y luego elimina esas sesiones. Un error se devuelve para reintentar el evento.
+func (s *Service) OnServerDeleted(ctx context.Context, serverID string) error {
+	if !s.isVoiceEnabled() {
+		return nil
+	}
+
+	sessions, err := s.sessions.ByServer(ctx, serverID)
+	if err != nil {
+		return fmt.Errorf("list voice sessions of server: %w", err)
+	}
+	rooms := make(map[string]struct{}, len(sessions))
+	for _, session := range sessions {
+		rooms[session.ChannelID] = struct{}{}
+	}
+	for roomName := range rooms {
+		roomCtx, cancel := context.WithTimeout(ctx, s.apiTimeout)
+		err := s.rooms.DeleteRoom(roomCtx, roomName)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("delete voice room %s: %w", roomName, err)
+		}
+	}
+	for _, session := range sessions {
+		if err := s.sessions.DeleteIfUnchanged(ctx, session); err != nil {
+			return fmt.Errorf("delete voice session of %s: %w", session.UserID, err)
+		}
+	}
+	return nil
+}
+
+// OnServerSuspended corta las sesiones de voz anteriores a la suspensión sin
+// borrar las salas ni ningún dato persistente del servidor.
+func (s *Service) OnServerSuspended(ctx context.Context, e ServerSuspended) error {
+	if !s.isVoiceEnabled() {
+		return nil
+	}
+
+	sessions, err := s.sessions.ByServer(ctx, e.ServerID)
+	if err != nil {
+		return fmt.Errorf("list voice sessions of suspended server: %w", err)
+	}
+	for _, session := range sessions {
+		if !session.JoinedAt.Before(e.OccurredAt) {
+			continue
+		}
+		roomCtx, cancel := context.WithTimeout(ctx, s.apiTimeout)
+		err := s.rooms.Evict(roomCtx, Eviction{
+			RoomName:     session.ChannelID,
+			Identity:     session.UserID,
+			Reason:       domain.VoiceDisconnectReasonSuspended,
+			RevokeBefore: s.now().UTC(),
+		})
+		cancel()
+		if err != nil {
+			return fmt.Errorf("evict %s from suspended server voice room: %w", session.UserID, err)
+		}
+		if err := s.sessions.DeleteIfUnchanged(ctx, session); err != nil {
+			return fmt.Errorf("delete voice session of %s: %w", session.UserID, err)
+		}
 	}
 	return nil
 }

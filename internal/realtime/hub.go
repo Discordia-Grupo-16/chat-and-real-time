@@ -20,9 +20,21 @@ import (
 // membresía (SubscribeUser / UnsubscribeUser, que dispara el relevo
 // chat.membership.changed del bus).
 //
-// En CP2, con permisos por canal, un miembro puede no ver todos los canales
-// del servidor: ahí el broadcast tiene que filtrar por canal o la
-// suscripción bajar a ese nivel.
+// Con permisos por canal (ADR-0012, SCRUM-66, todavía sin implementar) un
+// miembro puede no ver todos los canales del servidor: ahí el broadcast tiene
+// que filtrar por canal o la suscripción bajar a ese nivel.
+//
+// Cada conexión tiene dos suscripciones por servidor (ADR-0019). La de
+// mensajes (Subscribe, Broadcast) es la de los miembros con VIEW_CHANNEL: por
+// ahí van los frames con datos, como los mensajes y los participantes de voz.
+// La de avisos (SubscribeNotices, BroadcastNotice) es la de todos los miembros
+// activos: por ahí van los avisos de UI de un servidor, que no llevan datos.
+// Quien pierde VIEW_CHANNEL deja de recibir mensajes y sigue recibiendo avisos.
+//
+// Además del servidor, un frame puede ir a un usuario (SendToUser): llega a
+// todas sus conexiones sin pasar por las suscripciones. Lo necesitan los
+// avisos que no pueden depender de ellas, como el de quien acaba de perder el
+// acceso a un servidor y ya fue desuscripto (ADR-0017).
 //
 // Además de broadcast y suscripciones, el hub cierra las conexiones de un
 // usuario a pedido del bus (CloseUser), con el código de cierre que le pasen.
@@ -34,25 +46,29 @@ type Hub struct {
 	hasUserCh    chan hasUserQuery
 	closeUserCh  chan closeUserRequest
 	broadcastCh  chan broadcastMsg
+	userCastCh   chan userCastMsg
 	unicastCh    chan unicastMsg
 	shutdownCh   chan chan struct{}
 
 	wg sync.WaitGroup
 
-	conns   map[*Conn]struct{}
-	servers map[string]map[*Conn]struct{}
-	users   map[string]map[*Conn]struct{}
+	conns         map[*Conn]struct{}
+	servers       map[string]map[*Conn]struct{}
+	noticeServers map[string]map[*Conn]struct{}
+	users         map[string]map[*Conn]struct{}
 }
 
 type subscription struct {
 	serverID string
 	conn     *Conn
+	notices  bool
 }
 
 type userSubscription struct {
 	userID    string
 	serverID  string
 	subscribe bool
+	notices   bool
 }
 
 type hasUserQuery struct {
@@ -71,6 +87,12 @@ type closeUserRequest struct {
 type broadcastMsg struct {
 	serverID string
 	payload  []byte
+	notices  bool
+}
+
+type userCastMsg struct {
+	userID  string
+	payload []byte
 }
 
 type unicastMsg struct {
@@ -82,18 +104,20 @@ type unicastMsg struct {
 // antes de servir cualquier conexión.
 func NewHub() *Hub {
 	return &Hub{
-		registerCh:   make(chan *Conn),
-		unregisterCh: make(chan *Conn),
-		subscribeCh:  make(chan subscription),
-		userSubCh:    make(chan userSubscription),
-		hasUserCh:    make(chan hasUserQuery),
-		closeUserCh:  make(chan closeUserRequest),
-		broadcastCh:  make(chan broadcastMsg),
-		unicastCh:    make(chan unicastMsg),
-		shutdownCh:   make(chan chan struct{}),
-		conns:        make(map[*Conn]struct{}),
-		servers:      make(map[string]map[*Conn]struct{}),
-		users:        make(map[string]map[*Conn]struct{}),
+		registerCh:    make(chan *Conn),
+		unregisterCh:  make(chan *Conn),
+		subscribeCh:   make(chan subscription),
+		userSubCh:     make(chan userSubscription),
+		hasUserCh:     make(chan hasUserQuery),
+		closeUserCh:   make(chan closeUserRequest),
+		broadcastCh:   make(chan broadcastMsg),
+		userCastCh:    make(chan userCastMsg),
+		unicastCh:     make(chan unicastMsg),
+		shutdownCh:    make(chan chan struct{}),
+		conns:         make(map[*Conn]struct{}),
+		servers:       make(map[string]map[*Conn]struct{}),
+		noticeServers: make(map[string]map[*Conn]struct{}),
+		users:         make(map[string]map[*Conn]struct{}),
 	}
 }
 
@@ -121,13 +145,13 @@ func (h *Hub) Run(ctx context.Context) {
 				// escriba en un channel cerrado y tire el proceso.
 				continue
 			}
-			h.subscribe(sub.serverID, sub.conn)
+			h.subscribe(sub.serverID, sub.conn, sub.notices)
 		case sub := <-h.userSubCh:
 			for c := range h.users[sub.userID] {
 				if sub.subscribe {
-					h.subscribe(sub.serverID, c)
+					h.subscribe(sub.serverID, c, sub.notices)
 				} else {
-					h.unsubscribe(sub.serverID, c)
+					h.unsubscribe(sub.serverID, c, sub.notices)
 				}
 			}
 		case q := <-h.hasUserCh:
@@ -146,12 +170,26 @@ func (h *Hub) Run(ctx context.Context) {
 			}
 			req.resp <- closed
 		case msg := <-h.broadcastCh:
-			for c := range h.servers[msg.serverID] {
+			index := h.servers
+			if msg.notices {
+				index = h.noticeServers
+			}
+			for c := range index[msg.serverID] {
 				select {
 				case c.send <- msg.payload:
 				default:
 					// Cliente lento: en vez de bloquear el broadcast para
 					// todos los demás suscriptos, se lo descarta.
+					h.closeConn(c)
+				}
+			}
+		case msg := <-h.userCastCh:
+			for c := range h.users[msg.userID] {
+				select {
+				case c.send <- msg.payload:
+				default:
+					// Mismo criterio que Broadcast. closeConn saca a c de
+					// h.users[msg.userID] mientras se itera: válido en Go.
 					h.closeConn(c)
 				}
 			}
@@ -179,12 +217,22 @@ func (h *Hub) Run(ctx context.Context) {
 	}
 }
 
-func (h *Hub) subscribe(serverID string, c *Conn) {
+func (h *Hub) subscribe(serverID string, c *Conn, notices bool) {
+	if notices {
+		addTo(h.noticeServers, serverID, c)
+		c.noticeServers[serverID] = struct{}{}
+		return
+	}
 	addTo(h.servers, serverID, c)
 	c.servers[serverID] = struct{}{}
 }
 
-func (h *Hub) unsubscribe(serverID string, c *Conn) {
+func (h *Hub) unsubscribe(serverID string, c *Conn, notices bool) {
+	if notices {
+		removeFrom(h.noticeServers, serverID, c)
+		delete(c.noticeServers, serverID)
+		return
+	}
 	removeFrom(h.servers, serverID, c)
 	delete(c.servers, serverID)
 }
@@ -201,6 +249,9 @@ func (h *Hub) closeConn(c *Conn) {
 	delete(h.conns, c)
 	for id := range c.servers {
 		removeFrom(h.servers, id, c)
+	}
+	for id := range c.noticeServers {
+		removeFrom(h.noticeServers, id, c)
 	}
 	if c.userID != "" {
 		removeFrom(h.users, c.userID, c)
@@ -293,6 +344,15 @@ func (h *Hub) Broadcast(serverID string, payload []byte) {
 	h.broadcastCh <- broadcastMsg{serverID: serverID, payload: payload}
 }
 
+// SendToUser encola payload para todas las conexiones abiertas de userID en
+// esta instancia (un usuario puede tener varias pestañas), estén o no
+// suscriptas a algún servidor. Que el usuario no tenga ninguna es el caso
+// normal en las N-1 instancias que no lo tienen conectado, no un error. Un
+// buffer de salida lleno descarta la conexión, igual que en Broadcast.
+func (h *Hub) SendToUser(userID string, payload []byte) {
+	h.userCastCh <- userCastMsg{userID: userID, payload: payload}
+}
+
 // SendToConn encola payload para c en particular, no para todos los
 // suscriptos a un servidor. Es lo que usa Conn para contestarle un
 // ErrorFrame o un ack al socket que mandó un MessageSendFrame: pasa por Run
@@ -300,6 +360,30 @@ func (h *Hub) Broadcast(serverID string, payload []byte) {
 // su cuenta y compite con el cierre que hace closeConn.
 func (h *Hub) SendToConn(c *Conn, payload []byte) {
 	h.unicastCh <- unicastMsg{conn: c, payload: payload}
+}
+
+// SubscribeNotices agrega a c al conjunto que recibe los BroadcastNotice de
+// serverID. Si el hub ya cerró c, no hace nada.
+func (h *Hub) SubscribeNotices(serverID string, c *Conn) {
+	h.subscribeCh <- subscription{serverID: serverID, conn: c, notices: true}
+}
+
+// SubscribeUserNotices suscribe a los avisos de serverID todas las
+// conexiones de userID en esta instancia. Sin conexiones, no hace nada.
+func (h *Hub) SubscribeUserNotices(userID, serverID string) {
+	h.userSubCh <- userSubscription{userID: userID, serverID: serverID, subscribe: true, notices: true}
+}
+
+// UnsubscribeUserNotices saca a todas las conexiones de userID de los avisos
+// de serverID.
+func (h *Hub) UnsubscribeUserNotices(userID, serverID string) {
+	h.userSubCh <- userSubscription{userID: userID, serverID: serverID, subscribe: false, notices: true}
+}
+
+// BroadcastNotice entrega payload a las conexiones suscriptas a los avisos de
+// serverID: todos los miembros activos, tengan o no VIEW_CHANNEL.
+func (h *Hub) BroadcastNotice(serverID string, payload []byte) {
+	h.broadcastCh <- broadcastMsg{serverID: serverID, payload: payload, notices: true}
 }
 
 // Shutdown cierra cada conexión abierta con un cierre WebSocket ordenado

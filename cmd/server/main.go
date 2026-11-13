@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/livekit/protocol/auth"
+
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/config"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/livekit"
@@ -47,7 +49,10 @@ func main() {
 	if err := repository.EnsureIndexes(ctx, db, repository.IndexSpecs{
 		repository.MessagesCollection:      repository.MessagesIndexes(),
 		repository.MembershipsCollection:   repository.MembershipsIndexes(),
+		repository.ChannelsCollection:      repository.ChannelsIndexes(),
+		repository.ReadStatesCollection:    repository.ReadStatesIndexes(),
 		repository.VoiceSessionsCollection: repository.VoiceSessionsIndexes(),
+		repository.VoiceRoomsCollection:    repository.VoiceRoomsIndexes(),
 	}); err != nil {
 		logger.Error("mongo ensure indexes failed", "error", err)
 		os.Exit(1)
@@ -61,7 +66,14 @@ func main() {
 
 	// La voz es opcional por entorno: sin LiveKit configurado, chat arranca
 	// igual y el endpoint del token responde 503.
-	voiceOpts := []voice.Option{voice.WithLogger(logger)}
+	// El roster va en el constructor, antes de bus.Start: OnChannelDeleted lo
+	// usa y corre desde los consumidores. El publisher no puede ir acá (se arma
+	// sobre el cliente del bus); se le da con SetPublisher después de Start.
+	voiceRooms := repository.NewVoiceRoomStore(db)
+	voiceOpts := []voice.Option{
+		voice.WithLogger(logger),
+		voice.WithRoster(voiceRooms),
+	}
 	if cfg.VoiceEnabled() {
 		voiceOpts = append(voiceOpts, voice.WithLiveKit(
 			livekit.NewSigner(cfg.LiveKitAPIKey, cfg.LiveKitAPISecret, cfg.LiveKitURL, cfg.VoiceTokenTTL),
@@ -95,16 +107,24 @@ func main() {
 		}
 	}()
 
+	publisher := bus.NewPublisher(busClient)
+	// Una sola vez, antes de servir requests: solo lo lee SyncRoom, que solo
+	// llama el handler del webhook.
+	voiceService.SetPublisher(publisher)
+
 	// El camino de envío: autoriza contra la proyección, persiste en Mongo,
 	// ackea al emisor y publica chat.message.sent, que vuelve a esta y a las
 	// demás instancias por el consumer de arriba.
 	messageStore := repository.NewMessageStore(db)
+	readStateStore := repository.NewReadStateStore(db)
 	messageSend := transport.NewMessageSendHandler(
 		projection,
 		messageStore,
-		bus.NewPublisher(busClient),
+		publisher,
 		logger,
+		transport.WithReadStates(readStateStore),
 	)
+	readStates := transport.NewReadStates(projection, messageStore, readStateStore, publisher, logger)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)
@@ -113,7 +133,30 @@ func main() {
 		transport.NewSubscriptionsOnConnect(projection, logger),
 		messageSend, logger, cfg.MaxMessageLength))
 	mux.HandleFunc("GET /channels/{channelId}/messages", transport.Messages(projection, messageStore, logger))
+	mux.HandleFunc("PATCH /channels/{channelId}/messages/{messageId}",
+		transport.EditMessage(projection, messageStore, publisher, cfg.MaxMessageLength, logger))
+	mux.HandleFunc("DELETE /channels/{channelId}/messages/{messageId}",
+		transport.DeleteMessage(projection, messageStore, publisher, logger))
 	mux.HandleFunc("POST /channels/{channelId}/voice-tokens", transport.VoiceToken(voiceService, logger))
+	// Sin voz no hay nadie en ninguna sala: el snapshot responde 200 con data
+	// vacío en vez de 503. Se pasa un nil sin tipo, no un *VoiceRoomStore.
+	var voiceRoster transport.VoiceRosterReader
+	if cfg.VoiceEnabled() {
+		voiceRoster = voiceRooms
+	}
+	mux.HandleFunc("GET /servers/{serverId}/voice-participants", transport.VoiceParticipants(projection, voiceRoster, logger))
+	// Sin LiveKit no hay a quién escuchar. La autenticación es la firma de
+	// LiveKit, con las mismas claves con las que chat firma los tokens.
+	if cfg.VoiceEnabled() {
+		mux.HandleFunc("POST /webhooks/livekit", transport.LiveKitWebhook(
+			voiceService,
+			auth.NewSimpleKeyProvider(cfg.LiveKitAPIKey, cfg.LiveKitAPISecret),
+			logger,
+		))
+	}
+	mux.HandleFunc("GET /users/me/unread", readStates.Unread)
+	mux.HandleFunc("PUT /channels/{channelId}/read", readStates.MarkRead)
+	mux.HandleFunc("PUT /users/me/read-all", readStates.MarkAllRead)
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,

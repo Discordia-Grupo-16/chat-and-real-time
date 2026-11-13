@@ -15,6 +15,8 @@ type fakeProjection struct {
 	members    map[string]domain.MemberAccess // serverID + "/" + userID
 	channelErr error
 	memberErr  error
+	suspended  bool
+	suspendErr error
 }
 
 func (f *fakeProjection) Channel(_ context.Context, channelID string) (domain.Channel, error) {
@@ -33,6 +35,10 @@ func (f *fakeProjection) MemberAccess(_ context.Context, serverID, userID string
 		return domain.MemberAccess{}, f.memberErr
 	}
 	return f.members[serverID+"/"+userID], nil
+}
+
+func (f *fakeProjection) IsServerSuspended(context.Context, string) (bool, error) {
+	return f.suspended, f.suspendErr
 }
 
 // fakeSessions es un SessionStore en memoria que registra los Swap.
@@ -78,6 +84,18 @@ func (f *fakeSessions) Get(_ context.Context, userID string) (*domain.VoiceSessi
 	return &s, nil
 }
 
+func (f *fakeSessions) ByServer(_ context.Context, serverID string) ([]domain.VoiceSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sessions := make([]domain.VoiceSession, 0)
+	for _, session := range f.byUser {
+		if session.ServerID == serverID {
+			sessions = append(sessions, session)
+		}
+	}
+	return sessions, nil
+}
+
 func (f *fakeSessions) DeleteIfUnchanged(_ context.Context, s domain.VoiceSession) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -99,6 +117,59 @@ func (f *fakeSessions) DeleteByChannel(_ context.Context, channelID string) erro
 		}
 	}
 	return nil
+}
+
+// fakeRoster es un RosterStore en memoria. stale hace que Save responda
+// applied=false, como cuando ya hay una foto más nueva.
+type fakeRoster struct {
+	mu        sync.Mutex
+	saved     []domain.VoiceRoom
+	deleted   []string
+	stale     bool
+	saveErr   error
+	deleteErr error
+}
+
+func (f *fakeRoster) Save(_ context.Context, room domain.VoiceRoom) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.saveErr != nil {
+		return false, f.saveErr
+	}
+	f.saved = append(f.saved, room)
+	return !f.stale, nil
+}
+
+func (f *fakeRoster) ByServer(context.Context, string) ([]domain.VoiceRoom, error) {
+	return nil, nil
+}
+
+func (f *fakeRoster) DeleteByChannel(_ context.Context, channelID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, channelID)
+	return f.deleteErr
+}
+
+// publishCall es una llamada registrada a fakeParticipantsPublisher.
+type publishCall struct {
+	room          domain.VoiceRoom
+	correlationID string
+}
+
+// fakeParticipantsPublisher es un ParticipantsPublisher que registra las
+// llamadas.
+type fakeParticipantsPublisher struct {
+	mu        sync.Mutex
+	published []publishCall
+	err       error
+}
+
+func (f *fakeParticipantsPublisher) PublishVoiceParticipantsChanged(_ context.Context, room domain.VoiceRoom, correlationID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.published = append(f.published, publishCall{room: room, correlationID: correlationID})
+	return f.err
 }
 
 // signCall es una llamada registrada a fakeSigner.Sign.
@@ -139,11 +210,31 @@ type evictCall struct {
 
 // fakeRooms es un RoomAdmin que registra las llamadas.
 type fakeRooms struct {
-	mu        sync.Mutex
-	evicts    []evictCall
-	deleted   []string
-	evictErr  error
-	deleteErr error
+	mu           sync.Mutex
+	evicts       []evictCall
+	deleted      []string
+	evictErr     error
+	deleteErr    error
+	participants []domain.VoiceParticipant // lo que devuelve ListParticipants
+	listed       []string                  // salas con las que se llamó a ListParticipants
+	listErr      error
+	onList       func() // se ejecuta dentro de ListParticipants, para simular que pasa el tiempo
+	listDeadline time.Time
+	listHasLimit bool
+}
+
+func (f *fakeRooms) ListParticipants(ctx context.Context, roomName string) ([]domain.VoiceParticipant, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listed = append(f.listed, roomName)
+	f.listDeadline, f.listHasLimit = ctx.Deadline()
+	if f.onList != nil {
+		f.onList()
+	}
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.participants, nil
 }
 
 func (f *fakeRooms) Evict(ctx context.Context, e Eviction) error {

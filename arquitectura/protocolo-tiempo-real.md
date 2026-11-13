@@ -30,13 +30,15 @@ del emisor es la única que valida, persiste y hace de origen del evento;
 las demás instancias se enteran por el bus, igual que la propia instancia
 emisora en su rol de suscriptora.
 
-## Los cuatro frames
+## Los frames
 
 | Frame | Dirección | Cuándo |
 | --- | --- | --- |
 | `MessageSendFrame` | cliente → servidor | El usuario manda un mensaje. |
 | `MessageAckFrame` | servidor → emisor | Justo después de persistir en Mongo, antes del round-trip por el bus. Confirma `clientMessageId` → `messageId`. |
 | `MessageCreatedFrame` | servidor → todas las conexiones de los miembros del servidor del canal, incluido el emisor (ver "Quién recibe qué") | Cuando la instancia recibe `chat.message.sent` del bus (para el emisor, es el mismo camino que para cualquier otro cliente — sin eco local). |
+| `InvalidateFrame` | servidor → los suscriptos a un servidor, o todas las conexiones de un usuario (ver "Avisos de UI") | Cuando cambió algo de `community` o `identity` que el cliente tiene cargado. No lleva el dato: el cliente lo vuelve a pedir por HTTP. |
+| `ReadStateUpdatedFrame` | servidor → todas las conexiones del usuario (ver "Estado de lectura") | Cuando el usuario marcó algo como leído desde cualquiera de sus sesiones. Lleva el dato. |
 | `ErrorFrame` | servidor → emisor | Si `MessageSendFrame` no pasa validación. Siempre síncrono, nunca pasa por el bus. |
 
 **Por qué existen dos confirmaciones distintas para el emisor** (`ack` y
@@ -96,12 +98,19 @@ código terminal (4400–4499, hoy solo 4403) y el cliente no reconecta.
 ## Quién recibe qué
 
 Una conexión se suscribe a **servidores**, no a canales, y no hay ningún
-frame de suscripción: lo resuelve el servidor.
+frame de suscripción: lo resuelve el servidor. Tiene dos suscripciones por
+servidor (ADR-0019):
+
+| Suscripción | Quién está | Qué recibe |
+| --- | --- | --- |
+| De mensajes | Miembros activos con `VIEW_CHANNEL` | Frames con datos: mensajes y participantes de voz |
+| De avisos | Todos los miembros activos | Los `invalidate` con alcance de servidor |
 
 - **Al conectar**, `chat` suscribe la conexión a todos los servidores de los
   que el usuario es miembro activo **y que puede ver** (`VIEW_CHANNEL`), según
   su proyección local. Así recibe los mensajes (y puede mostrar no leídos) de
-  todos sus servidores desde el primer momento.
+  todos sus servidores desde el primer momento. A los avisos la suscribe en
+  todos los servidores donde es miembro activo, tenga o no `VIEW_CHANNEL`.
 
   El permiso se aplica acá y no solo en el relevo: el relevo desuscribe en vivo
   a quien lo pierde, pero cualquier reconexión vuelve a tomar esta foto, y
@@ -111,10 +120,13 @@ frame de suscripción: lo resuelve el servidor.
   `community.member.joined`, `.left` o `.permissions-changed` a la proyección
   publica el relevo interno `chat.membership.changed`. Todas las instancias lo
   reciben por su cola por instancia, y la que tiene al usuario conectado relee
-  la proyección y lo suscribe o desuscribe de ese servidor.
-- **Estar suscrito pide membresía activa y `VIEW_CHANNEL`** (ADR-0011). A
-  quien le quitan ese permiso se lo desuscribe aunque siga siendo miembro, y
-  si lo recupera se lo vuelve a suscribir, sin reconectar.
+  la proyección y actualiza las dos suscripciones de ese servidor: los avisos
+  según si es miembro activo, y los mensajes según si además tiene
+  `VIEW_CHANNEL`.
+- **Recibir los mensajes pide membresía activa y `VIEW_CHANNEL`** (ADR-0011). A
+  quien le quitan ese permiso se lo desuscribe de los mensajes aunque siga
+  siendo miembro, y sigue recibiendo los avisos. Si lo recupera se lo vuelve a
+  suscribir, sin reconectar.
 - **Un `MessageCreatedFrame`** le llega a todas las conexiones de los
   miembros del servidor del canal. El cliente filtra por `channelId`. Un
   canal creado después de conectarse no necesita nada: el usuario ya está
@@ -155,6 +167,86 @@ nada.
 - **Irse de un servidor borra el bitmask.** Quien vuelve a entrar no recupera
   los permisos que tenía: hacen falta los nuevos. Es a propósito, porque el
   rol por defecto pudo haber cambiado mientras no estaba.
+
+## Avisos de UI
+
+Decisión en el [ADR-0017](https://github.com/Discordia-Grupo-16/discordia-docs/blob/develop/adr/0017-eventos-de-ui-por-el-websocket.md)
+(`discordia-docs`). Reemplaza el polling de 5 s del front: cuando cambia algo
+que el cliente tiene cargado, `chat` le manda un `InvalidateFrame` y el
+cliente vuelve a pedirlo por HTTP.
+
+```json
+{ "type": "invalidate", "serverId": "0f4e…", "resources": ["members", "bans"] }
+```
+
+- **Qué los genera.** Un consumer propio (`internal/bus/ui_events.go`) traduce
+  los eventos del bus, con una cola por instancia, a avisos. La tabla de qué
+  evento produce qué aviso está en el ADR-0017, y cada caso del archivo
+  explica por qué va por el servidor o por el usuario. Un evento que no existe todavía no produce nada.
+- **El frame no lleva el dato.** Si el dato es de `community` o `identity`,
+  esos servicios siguen siendo la única fuente y por el bus no viaja nada
+  personal. Los frames con datos (mensajes, lectura, voz) son los que tienen
+  a `chat` como fuente, y los define cada historia.
+- **Dos formas de entregarlo.** A los suscriptos a los avisos de un servidor
+  (`Hub.BroadcastNotice`), para los cambios del servidor, o a todas las
+  conexiones de un usuario (`Hub.SendToUser`), para los que lo afectan a él.
+  Los avisos de servidor les llegan a todos los miembros activos, tengan o no
+  `VIEW_CHANNEL` (ADR-0019): no salen por `Hub.Broadcast`, que es la
+  suscripción de los mensajes. La segunda existe porque
+  hay avisos que no pueden depender de las suscripciones: a quien expulsan, el
+  relevo `chat.membership.changed` lo desuscribe de forma asincrónica y un
+  `Broadcast` puede llegarle o no.
+- **`resources` es un conjunto abierto.** El cliente ignora los valores que no
+  conoce, igual que ignora un `type` de frame que no conoce. Hoy: `servers`,
+  `server`, `channels`, `permissions`, `members`, `bans`, `roles`, `profile` y
+  `ownershipTransfers`. `servers` y `profile` van sin `serverId`.
+- **`userId` es opcional** y solo está cuando un perfil es la causa: sirve
+  para que el cliente descarte el perfil guardado de esa persona.
+- **Idempotente por construcción.** Un aviso repetido o fuera de orden solo
+  provoca una relectura.
+- **Los avisos no se reponen.** Una conexión cortada se pierde los que pasaron
+  mientras tanto, y el bus no tiene replay. Por eso el cliente, al reconectar
+  y al volver a la pestaña, vuelve a pedir todo lo que tiene cargado, y deja
+  un polling de respaldo cada 60 s.
+- **Quién recibe los avisos de un servidor:** todos sus miembros activos,
+  también los que no tienen `VIEW_CHANNEL` y por eso no reciben los mensajes
+  (ADR-0019). Quien ya no es miembro no los recibe, pero sí los que le llegan
+  por `SendToUser`.
+
+## Estado de lectura
+
+Los no leídos se piden por HTTP (`GET /users/me/unread`, ver `openapi.yaml`).
+Este frame mantiene al día a las **otras sesiones** del mismo usuario cuando
+marca algo como leído (SCRUM-76).
+
+```json
+{
+  "type": "read-state.updated",
+  "userId": "a1b2…",
+  "states": [
+    { "channelId": "c3d4…", "serverId": "0f4e…", "lastReadMessageId": "e5f6…", "lastReadAt": "2026-11-05T12:00:00.000Z" }
+  ]
+}
+```
+
+- **Lleva el dato.** El estado de lectura es de `chat`, así que no hay otra
+  fuente a la que volver a pedirlo: no es un `invalidate` (ADR-0017).
+- **Pasa por el bus.** `Hub.SendToUser` solo llega a las conexiones de la
+  instancia, y la otra sesión del usuario puede estar en otra. La instancia que
+  atendió el `PUT` publica `chat.read-state.updated` y cada una, con su cola por
+  instancia, se lo entrega a las conexiones que tiene del usuario. También le
+  llega a la sesión que hizo el `PUT`.
+- **Solo si cambió algo.** Un `PUT` viejo o repetido no publica. "Marcar todo"
+  manda todos los canales que avanzaron en un solo frame.
+- **El autor no lo recibe por escribir.** Enviar un mensaje deja leído el canal
+  para su autor, pero no publica: sus otras sesiones ya reciben el
+  `message.created` con su propio `authorId` y lo deducen.
+- **El cliente aplica solo lo que avanza**, comparando `(lastReadAt,
+  lastReadMessageId)`, la misma tupla que usa el servidor. Por eso un frame
+  repetido o fuera de orden no hace retroceder nada.
+- **No se repone.** Si el publish falla, el `PUT` responde igual, porque el
+  estado ya está guardado. Una sesión que no recibió el frame se pone al día al
+  volver a pedir los no leídos cuando reconecta.
 
 ## Ciclo de vida de un `MessageSendFrame`
 
@@ -253,6 +345,72 @@ Estos no los escribe `chat`; los usa el cliente para cortes propios:
 | --- | --- |
 | `connection_lost` | Se perdió la conexión y la reconexión del SDK no la recuperó. |
 | `app_backgrounded` | Mobile: la app pasó a segundo plano y cortó la llamada. |
+
+### Participantes de cada canal
+
+Para pintar quién está conectado a cada canal de voz sin estar adentro
+(SCRUM-54), `chat` guarda una foto de cada sala y empuja un frame cuando cambia.
+Es un camino aparte del `message.send`: lo dispara LiveKit, no un cliente.
+
+```
+Cliente de A ──se une a la sala (token de SCRUM-51)──▶ LiveKit
+LiveKit ──POST /api/v1/webhooks/livekit (participant_joined, firmado)──▶ api-gateway
+api-gateway ──POST /webhooks/livekit (Authorization y body intactos)──▶ chat, instancia 1
+
+chat, instancia 1
+  1. valida la firma y el sha256 del body            (401 si no cierra)
+  2. syncedAt = ahora (UTC, en ms)                   (antes de llamar a LiveKit)
+  3. ListParticipants(sala) ──▶ LiveKit
+  4. guarda la foto en Mongo si syncedAt es más nuevo (si no, la descarta y corta)
+  5. publica chat.voice.participants-changed ──▶ RabbitMQ
+  6. responde 200                                    (5xx si falla 3, 4 o 5: LiveKit reintenta)
+
+RabbitMQ ──cola por instancia──▶ chat, instancia 1  ┐
+RabbitMQ ──cola por instancia──▶ chat, instancia 2  ┴─▶ Broadcast(serverId) del frame
+                                                         voice-participants.updated
+                                                         ──▶ clientes conectados (Cliente de B)
+
+Cliente de B, al abrir el servidor o al reconectar:
+  GET /servers/{serverId}/voice-participants
+```
+
+El mismo evento llega por la cola de cada instancia, incluida la que recibió el
+webhook: la instancia 1 también empuja el frame a sus propios clientes.
+
+**El webhook solo dispara (W1).** LiveKit no garantiza la entrega: reintenta,
+después abandona, y puede repetir. Por eso `chat` no aplica el delta del evento
+(`+userId` / `-userId`): ante cada `participant_joined`, `participant_left`,
+`participant_connection_aborted` o `room_finished` relee la sala entera con
+`ListParticipants` y guarda esa foto. Un `left` perdido no deja un fantasma
+para siempre, porque cualquier evento posterior repara la lista; un evento
+repetido escribe lo mismo. Si guardar o publicar falla, `chat` responde `5xx` y
+LiveKit reintenta. El evento y el frame llevan la lista completa por la misma
+razón.
+
+**La marca de agua `syncedAt` (W7).** Dos instancias pueden procesar dos avisos
+de la misma sala a la vez. Cada una toma `syncedAt` (en UTC, truncado a
+milisegundos) **antes** de llamar a LiveKit y solo guarda su foto si ese valor
+es mayor que el de la que ya está en Mongo; si no, la descarta y no publica. Una
+sala vacía queda guardada con `participants: []` y no se borra (se borra solo
+con el canal): borrarla perdería la marca y una foto atrasada volvería a
+crearla con gente que ya se fue.
+
+**Carrera residual.** `syncedAt` ordena por cuándo empezó cada lectura, no por
+qué estado vio. Si dos lecturas se solapan, la que empezó después puede llegar a
+LiveKit antes y ver un estado más viejo; la que empezó antes lo ve más nuevo
+pero, como su `syncedAt` es menor, se descarta. Entonces una foto apenas más
+vieja gana. La ventana es lo que dura un `ListParticipants` y se corrige sola
+con el próximo aviso de esa sala, que relee todo. Se acepta.
+
+**Qué hace el cliente con el frame (W13).** `voice-participants.updated` llega
+con `Broadcast(serverId)`, o sea a las conexiones de los miembros activos del
+servidor (ver "Quién recibe qué"), y cada cliente filtra por `channelId`. El
+bus no garantiza el orden entre instancias, así que el cliente aplica un frame
+solo si su `syncedAt` es **mayor** que el que ya tiene para ese canal; uno
+atrasado o repetido no pisa a uno más nuevo. El snapshot HTTP respeta la misma
+regla por canal. Un `participants` vacío es un frame válido: el canal quedó
+vacío.
+
 ## Códigos de cierre
 
 Cuando el servidor cierra el socket manda un close frame con un código y un

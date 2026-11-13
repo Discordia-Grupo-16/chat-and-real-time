@@ -39,6 +39,12 @@ type ChannelAccessCutter interface {
 	OnChannelDeleted(ctx context.Context, channelID string) error
 }
 
+// ServerAccessCutter corta las salas de un servidor eliminado.
+type ServerAccessCutter interface {
+	OnServerDeleted(ctx context.Context, serverID string) error
+	OnServerSuspended(ctx context.Context, e voice.ServerSuspended) error
+}
+
 // PermissionsAccessCutter corta a los miembros que perdieron los permisos de
 // voz.
 type PermissionsAccessCutter interface {
@@ -50,12 +56,14 @@ type PermissionsAccessCutter interface {
 type VoiceAccessCutter interface {
 	MemberAccessCutter
 	ChannelAccessCutter
+	ServerAccessCutter
 	PermissionsAccessCutter
 }
 
 // SubscribeVoiceAccess registra el consumidor de cortes de voz sobre la cola
 // compartida queue (ver VoiceAccessQueue): community.member.left,
-// community.channel.deleted, community.member.permissions-changed e
+// community.channel.deleted, community.server.deleted,
+// community.member.permissions-changed, community.server.suspended e
 // identity.user.suspended. No bloquea.
 //
 // Un payload inválido va directo a la DLQ; un error del cutter (por ejemplo,
@@ -63,7 +71,7 @@ type VoiceAccessCutter interface {
 func SubscribeVoiceAccess(ctx context.Context, bus pubsub.Bus, queue string, cutter VoiceAccessCutter, logger *slog.Logger) error {
 	spec := pubsub.Subscription{
 		Queue:       pubsub.SharedQueue(queue),
-		BindingKeys: []string{EventMemberLeft, EventChannelDeleted, EventPermissionsChanged, EventUserSuspended},
+		BindingKeys: []string{EventMemberLeft, EventChannelDeleted, EventServerDeleted, EventServerSuspended, EventPermissionsChanged, EventUserSuspended},
 	}
 	if err := bus.Subscribe(ctx, spec, voiceAccessHandler(cutter, logger)); err != nil {
 		return fmt.Errorf("subscribe to voice access events: %w", err)
@@ -117,6 +125,30 @@ func cutVoiceAccess(ctx context.Context, cutter VoiceAccessCutter, event pubsub.
 			return err
 		}
 		return cutter.OnChannelDeleted(ctx, channelID)
+
+	case EventServerDeleted:
+		var data ServerDeleted
+		if err := event.UnmarshalData(&data); err != nil {
+			return pubsub.Permanent(err)
+		}
+		serverID, err := canonicalID(event, "serverId", data.ServerID)
+		if err != nil {
+			return err
+		}
+		return cutter.OnServerDeleted(ctx, serverID)
+
+	case EventServerSuspended:
+		var data ServerSuspended
+		if err := event.UnmarshalData(&data); err != nil {
+			return pubsub.Permanent(err)
+		}
+		serverID, err := canonicalID(event, "serverId", data.ServerID)
+		if err != nil {
+			return err
+		}
+		return cutter.OnServerSuspended(ctx, voice.ServerSuspended{
+			ServerID: serverID, OccurredAt: event.OccurredAt,
+		})
 
 	case EventPermissionsChanged:
 		e, err := voicePermissionsChanged(event)

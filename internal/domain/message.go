@@ -10,16 +10,39 @@ import (
 var ErrAfterAnchorNotFound = errors.New("after anchor not found in channel")
 var ErrBeforeAnchorNotFound = errors.New("before anchor not found in channel")
 
+// ErrMessageNotFound es un mensaje que no existe en el canal pedido. Un
+// mensaje de otro canal cuenta como inexistente: el id solo se resuelve dentro
+// del canal contra el que se autorizó.
+var ErrMessageNotFound = errors.New("message not found in channel")
+
+// ErrNotMessageAuthor es un usuario que quiso editar un mensaje que existe
+// pero escribió otro. Solo el autor edita (CA2 de SCRUM-44).
+var ErrNotMessageAuthor = errors.New("user is not the message author")
+
+// CanDelete dice si userID puede borrar msg (SCRUM-45): hace falta ser miembro
+// activo con VIEW_CHANNEL, y además ser el autor (CA1) o tener MANAGE_MESSAGES
+// (CA2). Borrar lo propio no pide SEND_MESSAGES: retirar lo que uno dijo tiene
+// que poder hacerse siempre, aunque lo hayan silenciado.
+func CanDelete(msg Message, userID string, member MemberAccess) bool {
+	if !member.Active || !HasPermission(member.Permissions, PermissionViewChannel) {
+		return false
+	}
+	return msg.AuthorID == userID || HasPermission(member.Permissions, PermissionManageMessages)
+}
+
 // Message es un mensaje ya aceptado en un canal: pasó CA2/CA4 (y CA3 cuando
 // exista la proyección de SCRUM-137). Es lo que se persiste en la colección
 // messages y lo que viaja en chat.message.sent.
 type Message struct {
-	ID              string
-	ChannelID       string
-	ServerID        string
-	AuthorID        string
-	Content         string
-	CreatedAt       time.Time
+	ID        string
+	ChannelID string
+	ServerID  string
+	AuthorID  string
+	Content   string
+	CreatedAt time.Time
+	// EditedAt es la última edición, en UTC y truncada a milisegundos como
+	// CreatedAt, o nil si nunca se editó. No hay historial: solo la última.
+	EditedAt        *time.Time
 	ClientMessageID string
 }
 

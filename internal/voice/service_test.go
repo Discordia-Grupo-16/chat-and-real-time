@@ -45,7 +45,10 @@ type issueFixture struct {
 	sessions   *fakeSessions
 	signer     *fakeSigner
 	rooms      *fakeRooms
+	roster     *fakeRoster
+	publisher  *fakeParticipantsPublisher
 	logs       *bytes.Buffer
+	now        func() time.Time // reloj del servicio; nil usa signedAt
 }
 
 func newIssueFixture() *issueFixture {
@@ -60,22 +63,31 @@ func newIssueFixture() *issueFixture {
 				serverID + "/" + userID: {Active: true, Permissions: voicePermissions},
 			},
 		},
-		sessions: newFakeSessions(),
-		signer:   &fakeSigner{},
-		rooms:    &fakeRooms{},
-		logs:     &bytes.Buffer{},
+		sessions:  newFakeSessions(),
+		signer:    &fakeSigner{},
+		rooms:     &fakeRooms{},
+		roster:    &fakeRoster{},
+		publisher: &fakeParticipantsPublisher{},
+		logs:      &bytes.Buffer{},
 	}
 }
 
 func (f *issueFixture) service(withLiveKit bool) *Service {
+	now := f.now
+	if now == nil {
+		now = func() time.Time { return signedAt }
+	}
 	opts := []Option{
-		WithClock(func() time.Time { return signedAt }),
+		WithClock(now),
 		WithLogger(slog.New(slog.NewJSONHandler(f.logs, nil))),
+		WithRoster(f.roster),
 	}
 	if withLiveKit {
 		opts = append(opts, WithLiveKit(f.signer, f.rooms, apiTimeout))
 	}
-	return New(f.projection, f.sessions, opts...)
+	service := New(f.projection, f.sessions, opts...)
+	service.SetPublisher(f.publisher)
+	return service
 }
 
 // logRecords devuelve las líneas de log, decodificadas.
@@ -150,6 +162,20 @@ func TestService_IssueToken(t *testing.T) {
 		{
 			name:        "miembro sin connect (CA2 de SCRUM-51, Unirse a canal de voz de servidor)",
 			prepare:     func(f *issueFixture) { f.withMember(true, domain.PermissionViewChannel) },
+			channelID:   voiceChannelID,
+			expectedErr: access.ErrForbidden,
+			verify: func(t *testing.T, f *issueFixture, _ domain.VoiceToken) {
+				assert.Empty(t, f.sessions.swapped)
+				assert.Empty(t, f.rooms.evicts)
+				assert.Empty(t, f.signer.calls)
+			},
+		},
+		{
+			name: "servidor suspendido",
+			prepare: func(f *issueFixture) {
+				f.withMember(true, voicePermissions)
+				f.projection.suspended = true
+			},
 			channelID:   voiceChannelID,
 			expectedErr: access.ErrForbidden,
 			verify: func(t *testing.T, f *issueFixture, _ domain.VoiceToken) {
@@ -473,20 +499,28 @@ func TestService_OnChannelDeleted(t *testing.T) {
 	tests := []struct {
 		name        string
 		deleteErr   error
+		rosterErr   error
 		expectedErr error
 	}{
-		{name: "borra la sala y las sesiones"},
+		{name: "borra la sala, el roster y las sesiones"},
 		{name: "livekit falla y se devuelve el error para reintentar", deleteErr: errLiveKitDown, expectedErr: errLiveKitDown},
+		{name: "el roster falla y se devuelve el error para reintentar", rosterErr: errStoreDown, expectedErr: errStoreDown},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			f := newCutFixture(signedAt.Add(-time.Hour))
 			f.rooms.deleteErr = tt.deleteErr
+			f.roster.deleteErr = tt.rosterErr
 
 			err := f.service(true).OnChannelDeleted(context.Background(), voiceChannelID)
 
 			assert.Equal(t, []string{voiceChannelID}, f.rooms.deleted)
+			if tt.deleteErr != nil {
+				assert.Empty(t, f.roster.deleted, "si livekit falla, el roster queda para el reintento")
+			} else {
+				assert.Equal(t, []string{voiceChannelID}, f.roster.deleted)
+			}
 			if tt.expectedErr != nil {
 				require.ErrorIs(t, err, tt.expectedErr)
 				assert.Empty(t, f.sessions.channels)
@@ -497,6 +531,80 @@ func TestService_OnChannelDeleted(t *testing.T) {
 			assert.NotContains(t, f.sessions.byUser, userID)
 		})
 	}
+}
+
+func TestService_OnServerDeleted(t *testing.T) {
+	t.Parallel()
+
+	f := newCutFixture(signedAt.Add(-time.Hour))
+	otherUserID := "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e"
+	f.sessions.byUser[otherUserID] = domain.VoiceSession{
+		UserID: otherUserID, ChannelID: voiceChannelID, ServerID: serverID, JoinedAt: signedAt.Add(-2 * time.Hour),
+	}
+	otherServerUserID := "c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f"
+	f.sessions.byUser[otherServerUserID] = domain.VoiceSession{
+		UserID: otherServerUserID, ChannelID: otherVoiceID, ServerID: "different-server", JoinedAt: signedAt.Add(-time.Hour),
+	}
+
+	err := f.service(true).OnServerDeleted(context.Background(), serverID)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{voiceChannelID}, f.rooms.deleted, "se elimina la sala una sola vez aunque tenga varios participantes")
+	assert.Len(t, f.sessions.deleted, 2)
+	assert.NotContains(t, f.sessions.byUser, userID)
+	assert.NotContains(t, f.sessions.byUser, otherUserID)
+	assert.Contains(t, f.sessions.byUser, otherServerUserID)
+}
+
+func TestService_OnServerDeleted_RoomFailureIsRetried(t *testing.T) {
+	t.Parallel()
+
+	f := newCutFixture(signedAt.Add(-time.Hour))
+	f.rooms.deleteErr = errLiveKitDown
+	service := f.service(true)
+
+	err := service.OnServerDeleted(context.Background(), serverID)
+
+	require.ErrorIs(t, err, errLiveKitDown)
+	assert.Contains(t, f.sessions.byUser, userID, "la sesión queda para que el retry pueda volver a encontrar la sala")
+	assert.Empty(t, f.sessions.deleted)
+}
+
+func TestService_OnServerSuspended_EvictsOnlyExistingSessionsWithoutDeletingRooms(t *testing.T) {
+	t.Parallel()
+
+	occurredAt := signedAt
+	f := newCutFixture(occurredAt.Add(-time.Hour))
+	otherUserID := "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e"
+	f.sessions.byUser[otherUserID] = domain.VoiceSession{
+		UserID: otherUserID, ChannelID: voiceChannelID, ServerID: serverID, JoinedAt: occurredAt.Add(time.Hour),
+	}
+	service := f.service(true)
+
+	err := service.OnServerSuspended(context.Background(), ServerSuspended{ServerID: serverID, OccurredAt: occurredAt})
+
+	require.NoError(t, err)
+	require.Len(t, f.rooms.evicts, 1)
+	assert.Equal(t, userID, f.rooms.evicts[0].eviction.Identity)
+	assert.Equal(t, domain.VoiceDisconnectReasonSuspended, f.rooms.evicts[0].eviction.Reason)
+	assert.Empty(t, f.rooms.deleted, "suspender el servidor no borra salas")
+	assert.Len(t, f.sessions.deleted, 1)
+	assert.NotContains(t, f.sessions.byUser, userID)
+	assert.Contains(t, f.sessions.byUser, otherUserID, "no se corta una sesión posterior al evento")
+}
+
+func TestService_OnServerSuspended_EvictionFailureIsRetried(t *testing.T) {
+	t.Parallel()
+
+	f := newCutFixture(signedAt.Add(-time.Hour))
+	f.rooms.evictErr = errLiveKitDown
+
+	err := f.service(true).OnServerSuspended(context.Background(), ServerSuspended{ServerID: serverID, OccurredAt: signedAt})
+
+	require.ErrorIs(t, err, errLiveKitDown)
+	assert.Contains(t, f.sessions.byUser, userID)
+	assert.Empty(t, f.sessions.deleted)
+	assert.Empty(t, f.rooms.deleted)
 }
 
 func TestService_OnUserSuspended(t *testing.T) {

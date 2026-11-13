@@ -30,8 +30,9 @@ type Replier interface {
 }
 
 // ConnectHandler arma las suscripciones iniciales de una conexión recién
-// abierta: en producción, a todos los servidores de los que userID es
-// miembro activo según la proyección (transport.SubscriptionsOnConnect).
+// abierta: en producción (transport.SubscriptionsOnConnect), a los mensajes de
+// los servidores donde userID es miembro activo con VIEW_CHANNEL, y a los
+// avisos de todos los servidores donde es miembro activo (ADR-0019).
 // Corre una vez, después de registrar la conexión y antes de leer frames.
 // Si devuelve error, la conexión se cierra con 1011.
 type ConnectHandler interface {
@@ -40,7 +41,10 @@ type ConnectHandler interface {
 
 // Subscriber suscribe a la conexión que se está abriendo.
 type Subscriber interface {
+	// Subscribe suscribe la conexión a los mensajes del servidor.
 	Subscribe(serverID string)
+	// SubscribeNotices la suscribe a los avisos de UI del servidor.
+	SubscribeNotices(serverID string)
 }
 
 // noopMessageSendHandler es el default de NewConn cuando no se pasa

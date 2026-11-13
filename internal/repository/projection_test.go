@@ -165,6 +165,57 @@ func TestProjection_RejoinAfterLeaving_IsMemberAgain(t *testing.T) {
 	assert.True(t, member)
 }
 
+func TestProjection_ServerSuspendedPreservesServerData(t *testing.T) {
+	store := projectionForTest(t)
+	serverID, userID := uuid.NewString(), uuid.NewString()
+	ch := domain.Channel{ID: uuid.NewString(), ServerID: serverID, Name: "general", Type: "text"}
+	_, err := store.ApplyChannelCreated(context.Background(), ch, t1)
+	require.NoError(t, err)
+	_, err = store.ApplyMembership(context.Background(), membership(serverID, userID, domain.MembershipActive), t1)
+	require.NoError(t, err)
+
+	applied, err := store.ApplyServerSuspended(context.Background(), serverID, t2)
+	require.NoError(t, err)
+	assert.True(t, applied)
+
+	suspended, err := store.IsServerSuspended(context.Background(), serverID)
+	require.NoError(t, err)
+	assert.True(t, suspended)
+	got, err := store.Channel(context.Background(), ch.ID)
+	require.NoError(t, err)
+	assert.Equal(t, ch, got)
+	active, err := store.IsActiveMember(context.Background(), serverID, userID)
+	require.NoError(t, err)
+	assert.True(t, active)
+
+	applied, err = store.ApplyServerSuspended(context.Background(), serverID, t2)
+	require.NoError(t, err)
+	assert.False(t, applied, "repeated suspension is idempotent")
+}
+
+func TestProjection_ServerReactivatedEnablesAccessAndIgnoresDelayedSuspension(t *testing.T) {
+	store := projectionForTest(t)
+	serverID := uuid.NewString()
+
+	applied, err := store.ApplyServerSuspended(context.Background(), serverID, t1)
+	require.NoError(t, err)
+	assert.True(t, applied)
+
+	applied, err = store.ApplyServerReactivated(context.Background(), serverID, t2)
+	require.NoError(t, err)
+	assert.True(t, applied)
+	suspended, err := store.IsServerSuspended(context.Background(), serverID)
+	require.NoError(t, err)
+	assert.False(t, suspended, "reactivated server must allow messages and voice")
+
+	applied, err = store.ApplyServerSuspended(context.Background(), serverID, t1.Add(time.Second))
+	require.NoError(t, err)
+	assert.False(t, applied, "a delayed suspension must not supersede reactivation")
+	suspended, err = store.IsServerSuspended(context.Background(), serverID)
+	require.NoError(t, err)
+	assert.False(t, suspended)
+}
+
 // Dos instancias aplicando a la vez el joined y el left de una membresía que
 // todavía no existe: las dos intentan el upsert y una pierde por clave
 // duplicada. Si la que pierde es el left (el más nuevo), el reintento sin
@@ -231,6 +282,41 @@ func TestProjection_ActiveServers_UnknownUser_IsEmpty(t *testing.T) {
 	store := projectionForTest(t)
 
 	servers, err := store.ActiveServers(context.Background(), uuid.NewString())
+
+	require.NoError(t, err)
+	assert.Empty(t, servers)
+}
+
+// MemberServers es la foto de los avisos: incluye los servidores donde el
+// usuario no tiene VIEW_CHANNEL, y deja afuera los que abandonó.
+func TestProjection_MemberServers_IncludesActiveMembershipsWithoutViewChannel(t *testing.T) {
+	store := projectionForTest(t)
+	userID := uuid.NewString()
+	visible, hidden, left := uuid.NewString(), uuid.NewString(), uuid.NewString()
+
+	for _, serverID := range []string{visible, hidden, left} {
+		_, err := store.ApplyMembership(context.Background(), membership(serverID, userID, domain.MembershipActive), t1)
+		require.NoError(t, err)
+	}
+	_, err := store.ApplyMemberPermissions(context.Background(), visible, userID, viewChannel, t1)
+	require.NoError(t, err)
+	_, err = store.ApplyMembership(context.Background(), membership(left, userID, domain.MembershipLeft), t2)
+	require.NoError(t, err)
+
+	servers, err := store.MemberServers(context.Background(), userID)
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{visible, hidden}, servers)
+
+	active, err := store.ActiveServers(context.Background(), userID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{visible}, active, "los mensajes siguen pidiendo VIEW_CHANNEL")
+}
+
+func TestProjection_MemberServers_UnknownUser_IsEmpty(t *testing.T) {
+	store := projectionForTest(t)
+
+	servers, err := store.MemberServers(context.Background(), uuid.NewString())
 
 	require.NoError(t, err)
 	assert.Empty(t, servers)
@@ -480,4 +566,115 @@ func TestProjection_LeavingClearsThePermissions(t *testing.T) {
 	canView, err = store.CanViewServer(ctx, serverID, userID)
 	require.NoError(t, err)
 	assert.True(t, canView)
+}
+
+func TestProjection_ServerDeleted_DeletesChannelsMembershipsAndMessages(t *testing.T) {
+	client, cfg := connectForTest(t)
+	db := client.Database(fmt.Sprintf("%s_test_%d", cfg.MongoDB, time.Now().UnixNano()))
+	t.Cleanup(func() {
+		_ = db.Drop(context.Background())
+	})
+	store := repository.NewProjectionStore(db)
+	messages := repository.NewMessageStore(db)
+	ctx := context.Background()
+
+	serverA := uuid.NewString()
+	serverB := uuid.NewString()
+	chA := domain.Channel{ID: uuid.NewString(), ServerID: serverA, Name: "general-a", Type: "text"}
+	chB := domain.Channel{ID: uuid.NewString(), ServerID: serverB, Name: "general-b", Type: "text"}
+	userA := uuid.NewString()
+	userB := uuid.NewString()
+
+	_, err := store.ApplyChannelCreated(ctx, chA, t1)
+	require.NoError(t, err)
+	_, err = store.ApplyChannelCreated(ctx, chB, t1)
+	require.NoError(t, err)
+
+	_, err = store.ApplyMembership(ctx, membership(serverA, userA, domain.MembershipActive), t1)
+	require.NoError(t, err)
+	_, err = store.ApplyMemberPermissions(ctx, serverA, userA, viewChannel, t1)
+	require.NoError(t, err)
+
+	_, err = store.ApplyMembership(ctx, membership(serverB, userB, domain.MembershipActive), t1)
+	require.NoError(t, err)
+	_, err = store.ApplyMemberPermissions(ctx, serverB, userB, viewChannel, t1)
+	require.NoError(t, err)
+
+	messageA := domain.NewMessage(domain.Message{
+		ChannelID: chA.ID, ServerID: serverA, AuthorID: userA, Content: "mensaje de A",
+		ClientMessageID: uuid.NewString(),
+	}, t1)
+	messageB := domain.NewMessage(domain.Message{
+		ChannelID: chB.ID, ServerID: serverB, AuthorID: userB, Content: "mensaje de B",
+		ClientMessageID: uuid.NewString(),
+	}, t1)
+	_, created, err := messages.Create(ctx, messageA)
+	require.NoError(t, err)
+	require.True(t, created)
+	_, created, err = messages.Create(ctx, messageB)
+	require.NoError(t, err)
+	require.True(t, created)
+
+	// Pre-verificaciones
+	_, err = store.Channel(ctx, chA.ID)
+	require.NoError(t, err)
+	activeA, err := store.IsActiveMember(ctx, serverA, userA)
+	require.NoError(t, err)
+	assert.True(t, activeA)
+
+	// Eliminar serverA
+	applied, err := store.ApplyServerDeleted(ctx, serverA, t2)
+	require.NoError(t, err)
+	assert.True(t, applied)
+
+	// Canales y membresías de serverA ya no existen
+	_, err = store.Channel(ctx, chA.ID)
+	assert.ErrorIs(t, err, domain.ErrChannelNotFound)
+	activeA, err = store.IsActiveMember(ctx, serverA, userA)
+	require.NoError(t, err)
+	assert.False(t, activeA)
+	_, err = messages.Find(ctx, chA.ID, messageA.ID)
+	assert.ErrorIs(t, err, domain.ErrMessageNotFound)
+	serversA, err := store.ActiveServers(ctx, userA)
+	require.NoError(t, err)
+	assert.NotContains(t, serversA, serverA)
+	channelsA, err := store.TextChannels(ctx, []string{serverA})
+	require.NoError(t, err)
+	assert.Empty(t, channelsA)
+
+	// serverB queda intacto
+	gotB, err := store.Channel(ctx, chB.ID)
+	require.NoError(t, err)
+	assert.Equal(t, chB, gotB)
+	activeB, err := store.IsActiveMember(ctx, serverB, userB)
+	require.NoError(t, err)
+	assert.True(t, activeB)
+	gotMessageB, err := messages.Find(ctx, chB.ID, messageB.ID)
+	require.NoError(t, err)
+	assert.Equal(t, messageB, gotMessageB)
+
+	// Aplicar de nuevo es idempotente y devuelve applied=false
+	applied2, err := store.ApplyServerDeleted(ctx, serverA, t2.Add(time.Second))
+	require.NoError(t, err)
+	assert.False(t, applied2)
+	deletedMembers, err := store.ServerMembers(ctx, serverA)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{userA}, deletedMembers)
+
+	// Los eventos que estaban en vuelo no pueden revivir el servidor borrado.
+	staleChannel := domain.Channel{ID: uuid.NewString(), ServerID: serverA, Name: "tarde", Type: domain.ChannelTypeText}
+	applied, err = store.ApplyChannelCreated(ctx, staleChannel, t1)
+	require.NoError(t, err)
+	assert.False(t, applied)
+	applied, err = store.ApplyMembership(ctx, membership(serverA, userA, domain.MembershipActive), t1)
+	require.NoError(t, err)
+	assert.False(t, applied)
+	applied, err = store.ApplyMemberPermissions(ctx, serverA, userA, viewChannel, t1)
+	require.NoError(t, err)
+	assert.False(t, applied)
+	_, err = store.Channel(ctx, staleChannel.ID)
+	assert.ErrorIs(t, err, domain.ErrChannelNotFound)
+	activeA, err = store.IsActiveMember(ctx, serverA, userA)
+	require.NoError(t, err)
+	assert.False(t, activeA)
 }

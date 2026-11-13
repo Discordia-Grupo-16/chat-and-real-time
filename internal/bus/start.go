@@ -12,6 +12,8 @@ import (
 // *realtime.Hub lo implementa.
 type Hub interface {
 	Broadcaster
+	NoticeBroadcaster
+	UserSender
 	ConnectedUsers
 	UserCloser
 }
@@ -21,11 +23,14 @@ type Hub interface {
 type Projection interface {
 	AuthorizationProjection
 	MembershipReader
+	UserServersReader
 }
 
 // Start conecta al broker con la configuración del entorno (SERVICE_NAME,
 // RABBITMQ_URL, ver README) y deja corriendo los consumers de chat:
 //   - chat.message.sent, cola por instancia: fan-out a las conexiones de hub.
+//   - chat.message.updated, cola por instancia: lo mismo para las ediciones.
+//   - chat.message.deleted, cola por instancia: lo mismo para los borrados.
 //   - Los eventos de community, cola compartida: alimentan proj y relevan
 //     cada cambio de membresía como chat.membership.changed.
 //   - chat.membership.changed, cola por instancia: actualiza las
@@ -35,6 +40,15 @@ type Projection interface {
 //     configurada no se registra, así la cola no se declara ni junta eventos.
 //   - identity.user.suspended, cola por instancia: cierra con 4403 las
 //     conexiones de hub del usuario suspendido.
+//   - chat.voice.participants-changed, cola por instancia: fan-out a las
+//     conexiones de hub del frame voice-participants.updated.
+//   - Los eventos de community e identity que cambian lo que el front tiene
+//     cargado, cola por instancia: los traduce a avisos de invalidación
+//     (ADR-0017).
+//   - community.server.suspended bloquea los envíos, corta las sesiones de voz
+//     y avisa a los miembros sin borrar la proyección ni los mensajes.
+//   - chat.read-state.updated, cola por instancia: lleva el estado de lectura
+//     a las conexiones del usuario en hub.
 //
 // Falla si el broker no está disponible: un servicio de tiempo real que
 // arranca sin bus no entrega nada, y conviene enterarse al arrancar y no con
@@ -57,6 +71,14 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 		_ = client.Close()
 		return nil, err
 	}
+	if err := SubscribeMessageUpdated(ctx, client, hub, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+	if err := SubscribeMessageDeleted(ctx, client, hub, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
 	if err := SubscribeCommunityProjection(ctx, client, CommunityProjectionQueue(cfg.ServiceName), proj, logger); err != nil {
 		_ = client.Close()
 		return nil, err
@@ -72,6 +94,20 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 		}
 	}
 	if err := SubscribeUserSuspended(ctx, client, hub, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+	if err := SubscribeUIEvents(ctx, client, hub, proj, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+
+	if err := SubscribeVoiceParticipantsChanged(ctx, client, hub, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+
+	if err := SubscribeReadStates(ctx, client, hub, logger); err != nil {
 		_ = client.Close()
 		return nil, err
 	}

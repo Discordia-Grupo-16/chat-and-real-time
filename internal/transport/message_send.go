@@ -38,15 +38,36 @@ type MessagePublisher interface {
 // por el CSOT del cliente (MONGO_OPERATION_TIMEOUT) y el publish por el
 // PublishTimeout del cliente de pubsub.
 type MessageSendHandler struct {
-	auth      Authorization
-	store     MessageStore
-	publisher MessagePublisher
-	logger    *slog.Logger
+	auth       Authorization
+	store      MessageStore
+	publisher  MessagePublisher
+	logger     *slog.Logger
+	readStates ReadAdvancer
+}
+
+// ReadAdvancer es lo que el envío necesita del estado de lectura: dejar leído
+// el canal hasta el mensaje que el usuario acaba de mandar. *repository.ReadStateStore
+// lo implementa.
+type ReadAdvancer interface {
+	Advance(ctx context.Context, state domain.ReadState) (domain.ReadState, bool, error)
+}
+
+// MessageSendOption configura un MessageSendHandler.
+type MessageSendOption func(*MessageSendHandler)
+
+// WithReadStates hace que cada mensaje enviado deje leído el canal para su
+// autor (SCRUM-75). Sin esta opción el envío no toca el estado de lectura.
+func WithReadStates(advancer ReadAdvancer) MessageSendOption {
+	return func(h *MessageSendHandler) { h.readStates = advancer }
 }
 
 // NewMessageSendHandler arma el handler.
-func NewMessageSendHandler(auth Authorization, store MessageStore, publisher MessagePublisher, logger *slog.Logger) *MessageSendHandler {
-	return &MessageSendHandler{auth: auth, store: store, publisher: publisher, logger: logger}
+func NewMessageSendHandler(auth Authorization, store MessageStore, publisher MessagePublisher, logger *slog.Logger, opts ...MessageSendOption) *MessageSendHandler {
+	h := &MessageSendHandler{auth: auth, store: store, publisher: publisher, logger: logger}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
 }
 
 // HandleMessageSend implementa realtime.MessageSendHandler.
@@ -86,6 +107,10 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 		CreatedAt:       stored.CreatedAt,
 	})
 
+	// Después del ack y antes de la rama del reenvío: un reenvío también lo
+	// intenta, así que si el avance del envío original falló, este lo repara.
+	h.markAuthorRead(ctx, log, stored)
+
 	if !created {
 		// Reenvío de un clientMessageId que ya estaba: se contesta con el
 		// ack del original y no se vuelve a publicar. El envío original ya
@@ -117,15 +142,46 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 func (h *MessageSendHandler) authorize(ctx context.Context, log *slog.Logger, channelID, userID string) (domain.Channel, string) {
 	channel, err := access.AuthorizeChannel(ctx, h.auth, channelID, userID, domain.PermissionSendMessages)
 	switch {
-	case err == nil:
-		return channel, ""
 	case errors.Is(err, domain.ErrChannelNotFound):
 		return domain.Channel{}, realtime.ErrorCodeChannelNotFound
 	case errors.Is(err, access.ErrForbidden):
 		return domain.Channel{}, realtime.ErrorCodeForbidden
-	default:
+	case err != nil:
 		log.Error("authorize channel failed", "error", err)
 		return domain.Channel{}, realtime.ErrorCodeInternal
+	}
+
+	suspended, err := h.auth.IsServerSuspended(ctx, channel.ServerID)
+	if err != nil {
+		log.Error("read server suspension failed", "error", err)
+		return domain.Channel{}, realtime.ErrorCodeInternal
+	}
+	if suspended {
+		return domain.Channel{}, realtime.ErrorCodeForbidden
+	}
+	return channel, ""
+}
+
+// markAuthorRead deja leído el canal hasta el mensaje que el autor acaba de
+// mandar, para que lo que escribe desde un dispositivo no le aparezca como no
+// leído en los otros. Da por visto lo anterior en el canal: quien escribe tiene
+// el canal abierto.
+//
+// Un fallo no corta el envío: el mensaje ya está guardado y ackeado, y un
+// indicador de no leído de más no justifica reportarle un error al emisor.
+func (h *MessageSendHandler) markAuthorRead(ctx context.Context, log *slog.Logger, msg domain.Message) {
+	if h.readStates == nil {
+		return
+	}
+	_, _, err := h.readStates.Advance(ctx, domain.ReadState{
+		UserID:            msg.AuthorID,
+		ChannelID:         msg.ChannelID,
+		ServerID:          msg.ServerID,
+		LastReadMessageID: msg.ID,
+		LastReadAt:        msg.CreatedAt,
+	})
+	if err != nil {
+		log.Warn("advance author read state failed", "messageId", msg.ID, "error", err)
 	}
 }
 
