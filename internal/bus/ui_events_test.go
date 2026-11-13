@@ -32,6 +32,9 @@ type notice struct {
 	serverID string
 	userID   string
 	frame    realtime.InvalidateFrame
+	// viaMessages marca un aviso de servidor que salió por la suscripción de
+	// mensajes (Broadcast) y no por la de avisos (ADR-0019).
+	viaMessages bool
 }
 
 // uiRecorder es un bus.UIHub que anota los avisos que le entregan.
@@ -41,6 +44,10 @@ type uiRecorder struct {
 }
 
 func (r *uiRecorder) Broadcast(serverID string, payload []byte) {
+	r.record(notice{serverID: serverID, viaMessages: true}, payload)
+}
+
+func (r *uiRecorder) BroadcastNotice(serverID string, payload []byte) {
 	r.record(notice{serverID: serverID}, payload)
 }
 
@@ -66,15 +73,24 @@ func (r *uiRecorder) snapshot() []notice {
 }
 
 // serversStub es un bus.UserServersReader con una respuesta fija.
+// servers son los servidores donde el usuario es miembro activo. Los que
+// además puede ver (ActiveServers) se responden aparte: el aviso de perfil no
+// tiene que depender de ellos (ADR-0019).
 type serversStub struct {
 	servers []string
+	visible []string
 	err     error
 	asked   []string
 }
 
-func (s *serversStub) ActiveServers(_ context.Context, userID string) ([]string, error) {
+func (s *serversStub) MemberServers(_ context.Context, userID string) ([]string, error) {
 	s.asked = append(s.asked, userID)
 	return s.servers, s.err
+}
+
+func (s *serversStub) ActiveServers(_ context.Context, userID string) ([]string, error) {
+	s.asked = append(s.asked, userID)
+	return s.visible, s.err
 }
 
 func uiEvent(t *testing.T, eventType string, data any) pubsub.Envelope {
@@ -219,6 +235,26 @@ func TestUIEvents_ProfileUpdated_NoticesTheUserAndEachOfTheirServers(t *testing.
 	assert.Equal(t, []string{userID}, servers.asked)
 }
 
+// El aviso de perfil llega también a los servidores donde el usuario no tiene
+// VIEW_CHANNEL: sus miembros igual lo ven en la lista de miembros (ADR-0019).
+func TestUIEvents_ProfileUpdated_ReachesServersWhereTheUserCannotViewChannels(t *testing.T) {
+	servers := &serversStub{servers: []string{serverID}}
+
+	rec, _ := publishUI(t, servers, uiEvent(t, bus.EventProfileUpdated, map[string]string{"userId": userID}))
+
+	members := serverNotice(serverID, "members")
+	members.frame.UserID = userID
+	assert.Equal(t, []notice{userNotice(userID, "", "profile"), members}, rec.snapshot())
+}
+
+func TestUIEvents_RoleDeleted_NoticesTheServerToRefetchRolesAndMembers(t *testing.T) {
+	rec, memBus := publishUI(t, &serversStub{}, uiEvent(t, bus.EventRoleDeleted,
+		map[string]string{"serverId": serverID, "roleId": channelID}))
+
+	assert.Equal(t, []notice{serverNotice(serverID, realtime.ResourceRoles, realtime.ResourceMembers)}, rec.snapshot())
+	assert.Empty(t, memBus.DeadLettered())
+}
+
 func TestUIEvents_ProfileUpdated_UserWithoutServers_OnlyNoticesTheUser(t *testing.T) {
 	rec, _ := publishUI(t, &serversStub{}, uiEvent(t, bus.EventProfileUpdated, map[string]string{"userId": userID}))
 
@@ -259,6 +295,7 @@ func TestUIEvents_InvalidPayload_IsDroppedWithoutRetriesAndSendsNothing(t *testi
 			map[string]string{"serverId": serverID, "fromUserId": uiOwnerID, "toUserId": "no-es-uuid"}),
 		"transferencia cambiada con un fromUserId inválido": uiEvent(t, bus.EventOwnershipTransferChanged,
 			map[string]string{"serverId": serverID, "fromUserId": "no-es-uuid", "toUserId": uiMemberID}),
+		"rol eliminado sin serverId": uiEvent(t, bus.EventRoleDeleted, map[string]string{"roleId": channelID}),
 	}
 	for name, event := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -287,10 +324,10 @@ func TestUIEvents_EveryInstanceNoticesItsOwnClients(t *testing.T) {
 	for _, inst := range []*instance{instanceA, instanceB} {
 		require.NoError(t, bus.SubscribeUIEvents(context.Background(), memBus, inst.hub, &serversStub{}, discardLogger))
 	}
-	// El suscripto al servidor recibe el aviso del servidor; el otro cliente,
-	// que no está suscripto a nada, el que va a su usuario.
-	subscribedA := instanceA.connectSubscribed(t, serverID)
-	subscribedB := instanceB.connectSubscribed(t, serverID)
+	// El suscripto a los avisos del servidor recibe el aviso del servidor; el
+	// otro cliente, que no está suscripto a nada, el que va a su usuario.
+	subscribedA := instanceA.connectSubscribedToNotices(t, serverID)
+	subscribedB := instanceB.connectSubscribedToNotices(t, serverID)
 	userA := instanceA.connectAs(t, userID)
 	userB := instanceB.connectAs(t, userID)
 

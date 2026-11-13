@@ -58,6 +58,9 @@ const (
 	// ResourceOwnershipTransfers son las transferencias de propiedad
 	// pendientes que tiene el usuario como destinatario.
 	ResourceOwnershipTransfers = "ownershipTransfers"
+
+	// ResourceRoles es la lista de roles de un servidor (SCRUM-64).
+	ResourceRoles = "roles"
 )
 
 // Códigos de ErrorFrame.error.code, del contrato en openapi.yaml.

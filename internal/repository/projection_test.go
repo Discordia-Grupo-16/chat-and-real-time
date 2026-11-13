@@ -236,6 +236,41 @@ func TestProjection_ActiveServers_UnknownUser_IsEmpty(t *testing.T) {
 	assert.Empty(t, servers)
 }
 
+// MemberServers es la foto de los avisos: incluye los servidores donde el
+// usuario no tiene VIEW_CHANNEL, y deja afuera los que abandonó.
+func TestProjection_MemberServers_IncludesActiveMembershipsWithoutViewChannel(t *testing.T) {
+	store := projectionForTest(t)
+	userID := uuid.NewString()
+	visible, hidden, left := uuid.NewString(), uuid.NewString(), uuid.NewString()
+
+	for _, serverID := range []string{visible, hidden, left} {
+		_, err := store.ApplyMembership(context.Background(), membership(serverID, userID, domain.MembershipActive), t1)
+		require.NoError(t, err)
+	}
+	_, err := store.ApplyMemberPermissions(context.Background(), visible, userID, viewChannel, t1)
+	require.NoError(t, err)
+	_, err = store.ApplyMembership(context.Background(), membership(left, userID, domain.MembershipLeft), t2)
+	require.NoError(t, err)
+
+	servers, err := store.MemberServers(context.Background(), userID)
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{visible, hidden}, servers)
+
+	active, err := store.ActiveServers(context.Background(), userID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{visible}, active, "los mensajes siguen pidiendo VIEW_CHANNEL")
+}
+
+func TestProjection_MemberServers_UnknownUser_IsEmpty(t *testing.T) {
+	store := projectionForTest(t)
+
+	servers, err := store.MemberServers(context.Background(), uuid.NewString())
+
+	require.NoError(t, err)
+	assert.Empty(t, servers)
+}
+
 func TestMembershipsIndexes_AreCreatedIdempotently(t *testing.T) {
 	client, cfg := connectForTest(t)
 	db := client.Database(fmt.Sprintf("%s_test_%d", cfg.MongoDB, time.Now().UnixNano()))

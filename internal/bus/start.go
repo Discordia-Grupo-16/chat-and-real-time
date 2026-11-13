@@ -12,6 +12,7 @@ import (
 // *realtime.Hub lo implementa.
 type Hub interface {
 	Broadcaster
+	NoticeBroadcaster
 	UserSender
 	ConnectedUsers
 	UserCloser

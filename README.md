@@ -84,12 +84,14 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
   `channel.updated` no se consume: nombre y tipo no cambian quién puede
   escribir.
 - **Suscripciones:** una conexión se suscribe a **servidores**, no a canales,
-  sin ningún frame del cliente. Al conectar, `chat` la suscribe a todos los
-  servidores de los que el usuario es miembro activo según la proyección.
-  Cuando se aplica un `member.joined` o `.left`, la instancia que lo aplicó
-  publica el relevo `chat.membership.changed`. Cada instancia lo consume de
-  su propia cola **por instancia**, y la que tiene al usuario conectado
-  relee la proyección y lo suscribe o desuscribe. `MessageCreatedFrame` va a
+  sin ningún frame del cliente, y tiene dos suscripciones por servidor
+  (ADR-0019): a los **mensajes**, en los servidores donde el usuario es miembro
+  activo con `VIEW_CHANNEL`, y a los **avisos de UI**, en todos los servidores
+  donde es miembro activo. Al conectar, `chat` arma las dos con la proyección.
+  Cuando se aplica un `member.joined`, `.left` o `.permissions-changed`, la
+  instancia que lo aplicó publica el relevo `chat.membership.changed`. Cada
+  instancia lo consume de su propia cola **por instancia**, y la que tiene al
+  usuario conectado relee la proyección y actualiza las dos suscripciones. `MessageCreatedFrame` va a
   todos los miembros conectados del servidor y el cliente filtra por
   `channelId`.
 - **Suspensión de cuentas:** `identity.user.suspended` también llega por una
@@ -100,9 +102,11 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
   atrasado o duplicado no corta una sesión vigente. No tener sockets del
   usuario no es un error: es lo normal en N−1 instancias.
 - **Avisos de UI:** los eventos de `community` que cambian lo que el front tiene
-  cargado (servidores, canales, miembros, permisos) y `identity.user.profile-updated`
+  cargado (servidores, canales, miembros, roles, permisos) y `identity.user.profile-updated`
   se traducen a un `InvalidateFrame` que se empuja a los clientes conectados
-  (ADR-0017, tabla en `internal/bus/ui_events.go`). También en una cola **por
+  (ADR-0017, tabla en `internal/bus/ui_events.go`). Los avisos de un servidor
+  les llegan a todos sus miembros activos, tengan o no `VIEW_CHANNEL`
+  (ADR-0019). También en una cola **por
   instancia** y propia: cada réplica tiene sus propias conexiones. No escribe en
   Mongo; solo el de perfil lee la proyección, para saber a qué servidores avisar.
 - **Estado de lectura:** un `PUT` de lectura que cambió algo publica
