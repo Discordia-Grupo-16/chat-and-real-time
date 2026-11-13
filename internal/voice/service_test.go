@@ -519,6 +519,43 @@ func TestService_OnChannelDeleted(t *testing.T) {
 	}
 }
 
+func TestService_OnServerDeleted(t *testing.T) {
+	t.Parallel()
+
+	f := newCutFixture(signedAt.Add(-time.Hour))
+	otherUserID := "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e"
+	f.sessions.byUser[otherUserID] = domain.VoiceSession{
+		UserID: otherUserID, ChannelID: voiceChannelID, ServerID: serverID, JoinedAt: signedAt.Add(-2 * time.Hour),
+	}
+	otherServerUserID := "c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f"
+	f.sessions.byUser[otherServerUserID] = domain.VoiceSession{
+		UserID: otherServerUserID, ChannelID: otherVoiceID, ServerID: "different-server", JoinedAt: signedAt.Add(-time.Hour),
+	}
+
+	err := f.service(true).OnServerDeleted(context.Background(), serverID)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{voiceChannelID}, f.rooms.deleted, "se elimina la sala una sola vez aunque tenga varios participantes")
+	assert.Len(t, f.sessions.deleted, 2)
+	assert.NotContains(t, f.sessions.byUser, userID)
+	assert.NotContains(t, f.sessions.byUser, otherUserID)
+	assert.Contains(t, f.sessions.byUser, otherServerUserID)
+}
+
+func TestService_OnServerDeleted_RoomFailureIsRetried(t *testing.T) {
+	t.Parallel()
+
+	f := newCutFixture(signedAt.Add(-time.Hour))
+	f.rooms.deleteErr = errLiveKitDown
+	service := f.service(true)
+
+	err := service.OnServerDeleted(context.Background(), serverID)
+
+	require.ErrorIs(t, err, errLiveKitDown)
+	assert.Contains(t, f.sessions.byUser, userID, "la sesión queda para que el retry pueda volver a encontrar la sala")
+	assert.Empty(t, f.sessions.deleted)
+}
+
 func TestService_OnUserSuspended(t *testing.T) {
 	t.Parallel()
 

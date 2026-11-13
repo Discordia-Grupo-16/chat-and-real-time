@@ -31,6 +31,7 @@ type cutterRecorder struct {
 	memberLeft      []voice.MemberLeft
 	userSuspended   []voice.UserSuspended
 	channelsDeleted []string
+	serversDeleted  []string
 	permissions     []voice.PermissionsChanged
 	err             error
 }
@@ -39,6 +40,13 @@ func (c *cutterRecorder) OnMemberLeft(_ context.Context, e voice.MemberLeft) err
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.memberLeft = append(c.memberLeft, e)
+	return c.err
+}
+
+func (c *cutterRecorder) OnServerDeleted(_ context.Context, serverID string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.serversDeleted = append(c.serversDeleted, serverID)
 	return c.err
 }
 
@@ -66,7 +74,7 @@ func (c *cutterRecorder) OnPermissionsChanged(_ context.Context, e voice.Permiss
 func (c *cutterRecorder) calls() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.memberLeft) + len(c.userSuspended) + len(c.channelsDeleted) + len(c.permissions)
+	return len(c.memberLeft) + len(c.userSuspended) + len(c.channelsDeleted) + len(c.serversDeleted) + len(c.permissions)
 }
 
 func subscribedCutter(t *testing.T, memBus *pubsubtest.Bus) *cutterRecorder {
@@ -140,6 +148,17 @@ func TestVoiceAccess_UserSuspended(t *testing.T) {
 	assert.Empty(t, memBus.DeadLettered())
 }
 
+func TestVoiceAccess_ServerDeleted(t *testing.T) {
+	t.Parallel()
+	memBus := pubsubtest.New()
+	cutter := subscribedCutter(t, memBus)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventServerDeleted, bus.ServerDeleted{ServerID: strings.ToUpper(serverID)})))
+
+	assert.Equal(t, []string{serverID}, cutter.serversDeleted)
+	assert.Empty(t, memBus.DeadLettered())
+}
+
 func TestVoiceAccess_ChannelDeleted(t *testing.T) {
 	t.Parallel()
 	memBus := pubsubtest.New()
@@ -172,6 +191,17 @@ func TestVoiceAccess_QueueIsShared(t *testing.T) {
 	assert.Equal(t, 1, first.calls()+second.calls(), "con la cola compartida, el corte lo hace una sola instancia")
 }
 
+func TestVoiceAccess_ServerDeletedUsesSharedQueue(t *testing.T) {
+	t.Parallel()
+	memBus := pubsubtest.New()
+	first := subscribedCutter(t, memBus)
+	second := subscribedCutter(t, memBus)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventServerDeleted, bus.ServerDeleted{ServerID: serverID})))
+
+	assert.Equal(t, 1, first.calls()+second.calls(), "el corte de las salas lo hace una sola instancia")
+}
+
 func TestVoiceAccess_InvalidPayloadGoesToDeadLetterWithoutRetries(t *testing.T) {
 	t.Parallel()
 
@@ -183,6 +213,18 @@ func TestVoiceAccess_InvalidPayloadGoesToDeadLetterWithoutRetries(t *testing.T) 
 			name: "userId que no es uuid",
 			event: func(t *testing.T) pubsub.Envelope {
 				return communityEvent(t, bus.EventMemberLeft, bus.MemberLeft{ServerID: serverID, UserID: "juan"})
+			},
+		},
+		{
+			name: "servidor borrado sin serverId",
+			event: func(t *testing.T) pubsub.Envelope {
+				return communityEvent(t, bus.EventServerDeleted, bus.ServerDeleted{})
+			},
+		},
+		{
+			name: "serverId de server.deleted que no es uuid",
+			event: func(t *testing.T) pubsub.Envelope {
+				return communityEvent(t, bus.EventServerDeleted, bus.ServerDeleted{ServerID: "no-es-uuid"})
 			},
 		},
 		{

@@ -18,8 +18,9 @@ import (
 // además por usuario, para la foto de servidores al conectar (ver
 // MembershipsIndexes).
 const (
-	ChannelsCollection    = "channels"
-	MembershipsCollection = "memberships"
+	ChannelsCollection       = "channels"
+	MembershipsCollection    = "memberships"
+	DeletedServersCollection = "deletedServers"
 )
 
 // Marcas de agua de idempotencia. Un documento de membresía lo escriben dos
@@ -57,15 +58,19 @@ func ChannelsIndexes() []mongo.IndexModel {
 // "Idempotencia"). Así un evento repetido no cambia nada, y uno que llega
 // fuera de orden no pisa un estado más reciente.
 type ProjectionStore struct {
-	channels    *mongo.Collection
-	memberships *mongo.Collection
+	channels       *mongo.Collection
+	memberships    *mongo.Collection
+	messages       *mongo.Collection
+	deletedServers *mongo.Collection
 }
 
 // NewProjectionStore arma la proyección sobre db.
 func NewProjectionStore(db *mongo.Database) *ProjectionStore {
 	return &ProjectionStore{
-		channels:    db.Collection(ChannelsCollection),
-		memberships: db.Collection(MembershipsCollection),
+		channels:       db.Collection(ChannelsCollection),
+		memberships:    db.Collection(MembershipsCollection),
+		messages:       db.Collection(MessagesCollection),
+		deletedServers: db.Collection(DeletedServersCollection),
 	}
 }
 
@@ -78,9 +83,20 @@ type channelDoc struct {
 	LastEventAt time.Time  `bson:"lastEventAt"`
 }
 
+type deletedServerDoc struct {
+	UserIDs []string `bson:"userIds"`
+}
+
 // ApplyChannelCreated aplica community.channel.created. Devuelve
 // applied=false si el canal ya tenía un evento igual o más nuevo.
 func (s *ProjectionStore) ApplyChannelCreated(ctx context.Context, ch domain.Channel, occurredAt time.Time) (bool, error) {
+	deleted, err := s.serverDeleted(ctx, ch.ServerID)
+	if err != nil {
+		return false, err
+	}
+	if deleted {
+		return false, nil
+	}
 	return applyIfNewer(ctx, s.channels, ch.ID, eventWatermark, occurredAt, bson.D{
 		{Key: "serverId", Value: ch.ServerID},
 		{Key: "name", Value: ch.Name},
@@ -99,6 +115,88 @@ func (s *ProjectionStore) ApplyChannelDeleted(ctx context.Context, channelID str
 	})
 }
 
+// ApplyServerDeleted registra el borrado permanente de serverID y elimina sus
+// canales, membresías y mensajes. La marca impide que eventos atrasados vuelvan
+// a habilitar el servidor.
+func (s *ProjectionStore) ApplyServerDeleted(ctx context.Context, serverID string, occurredAt time.Time) (bool, error) {
+	var deleted deletedServerDoc
+	err := s.deletedServers.FindOne(ctx, bson.D{{Key: "_id", Value: serverID}}).Decode(&deleted)
+	tombstoneCreated := false
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		userIDs, err := s.activeMemberIDs(ctx, serverID)
+		if err != nil {
+			return false, err
+		}
+		tombstone, err := s.deletedServers.UpdateOne(ctx,
+			bson.D{{Key: "_id", Value: serverID}},
+			bson.D{{Key: "$setOnInsert", Value: bson.D{
+				{Key: "deletedAt", Value: occurredAt},
+				{Key: "userIds", Value: userIDs},
+			}}},
+			options.UpdateOne().SetUpsert(true),
+		)
+		if err != nil && !mongo.IsDuplicateKeyError(err) {
+			return false, fmt.Errorf("mark server %s deleted: %w", serverID, err)
+		}
+		tombstoneCreated = tombstone != nil && tombstone.UpsertedCount > 0
+	} else if err != nil {
+		return false, fmt.Errorf("find deleted server %s: %w", serverID, err)
+	}
+	resChannels, err := s.channels.DeleteMany(ctx, bson.D{{Key: "serverId", Value: serverID}})
+	if err != nil {
+		return false, fmt.Errorf("delete channels for server %s: %w", serverID, err)
+	}
+	resMemberships, err := s.memberships.DeleteMany(ctx, bson.D{{Key: "serverId", Value: serverID}})
+	if err != nil {
+		return false, fmt.Errorf("delete memberships for server %s: %w", serverID, err)
+	}
+	resMessages, err := s.messages.DeleteMany(ctx, bson.D{{Key: "serverId", Value: serverID}})
+	if err != nil {
+		return false, fmt.Errorf("delete messages for server %s: %w", serverID, err)
+	}
+	return tombstoneCreated ||
+		resChannels.DeletedCount > 0 ||
+		resMemberships.DeletedCount > 0 ||
+		resMessages.DeletedCount > 0, nil
+}
+
+// ServerMembers devuelve los miembros activos capturados al borrar serverID.
+// Se conserva en el tombstone para que los avisos UI no dependan del orden
+// entre este evento y los relevos de membresía.
+func (s *ProjectionStore) ServerMembers(ctx context.Context, serverID string) ([]string, error) {
+	var doc deletedServerDoc
+	err := s.deletedServers.FindOne(ctx, bson.D{{Key: "_id", Value: serverID}}).Decode(&doc)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return s.activeMemberIDs(ctx, serverID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find deleted server members: %w", err)
+	}
+	return doc.UserIDs, nil
+}
+
+func (s *ProjectionStore) activeMemberIDs(ctx context.Context, serverID string) ([]string, error) {
+	cur, err := s.memberships.Find(ctx, bson.D{
+		{Key: "serverId", Value: serverID},
+		{Key: "status", Value: string(domain.MembershipActive)},
+	}, options.Find().SetProjection(bson.D{{Key: "userId", Value: 1}}))
+	if err != nil {
+		return nil, fmt.Errorf("find active members of server %s: %w", serverID, err)
+	}
+	defer cur.Close(ctx)
+	var docs []struct {
+		UserID string `bson:"userId"`
+	}
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, fmt.Errorf("decode active members of server %s: %w", serverID, err)
+	}
+	userIDs := make([]string, len(docs))
+	for i, doc := range docs {
+		userIDs[i] = doc.UserID
+	}
+	return userIDs, nil
+}
+
 // ApplyMembership aplica community.member.joined (status active) y
 // community.member.left (status left).
 //
@@ -114,6 +212,13 @@ func (s *ProjectionStore) ApplyChannelDeleted(ctx context.Context, channelID str
 // permissions-changed más viejo que el left tampoco lo revive, porque su propia
 // marca quedó atrás.
 func (s *ProjectionStore) ApplyMembership(ctx context.Context, m domain.Membership, occurredAt time.Time) (bool, error) {
+	deleted, err := s.serverDeleted(ctx, m.ServerID)
+	if err != nil {
+		return false, err
+	}
+	if deleted {
+		return false, nil
+	}
 	fields := bson.D{
 		{Key: "serverId", Value: m.ServerID},
 		{Key: "userId", Value: m.UserID},
@@ -140,6 +245,13 @@ func (s *ProjectionStore) ApplyMembership(ctx context.Context, m domain.Membersh
 func (s *ProjectionStore) ApplyMemberPermissions(
 	ctx context.Context, serverID, userID string, permissions int64, occurredAt time.Time,
 ) (bool, error) {
+	deleted, err := s.serverDeleted(ctx, serverID)
+	if err != nil {
+		return false, err
+	}
+	if deleted {
+		return false, nil
+	}
 	return applyIfNewer(ctx, s.memberships, membershipID(serverID, userID), permissionsWatermark, occurredAt, bson.D{
 		{Key: "serverId", Value: serverID},
 		{Key: "userId", Value: userID},
@@ -155,8 +267,15 @@ type membershipDoc struct {
 }
 
 func (s *ProjectionStore) membership(ctx context.Context, serverID, userID string) (membershipDoc, error) {
+	deleted, err := s.serverDeleted(ctx, serverID)
+	if err != nil {
+		return membershipDoc{}, err
+	}
+	if deleted {
+		return membershipDoc{}, nil
+	}
 	var doc membershipDoc
-	err := s.memberships.FindOne(ctx, bson.D{
+	err = s.memberships.FindOne(ctx, bson.D{
 		{Key: "_id", Value: membershipID(serverID, userID)},
 	}).Decode(&doc)
 	if errors.Is(err, mongo.ErrNoDocuments) {
@@ -237,6 +356,13 @@ func (s *ProjectionStore) Channel(ctx context.Context, channelID string) (domain
 	if doc.DeletedAt != nil || doc.ServerID == "" {
 		return domain.Channel{}, domain.ErrChannelNotFound
 	}
+	deleted, err := s.serverDeleted(ctx, doc.ServerID)
+	if err != nil {
+		return domain.Channel{}, err
+	}
+	if deleted {
+		return domain.Channel{}, domain.ErrChannelNotFound
+	}
 	return domain.Channel{ID: doc.ID, ServerID: doc.ServerID, Name: doc.Name, Type: doc.Type}, nil
 }
 
@@ -269,11 +395,18 @@ func (s *ProjectionStore) TextChannels(ctx context.Context, serverIDs []string) 
 	for i, d := range docs {
 		channels[i] = domain.Channel{ID: d.ID, ServerID: d.ServerID, Name: d.Name, Type: d.Type}
 	}
-	return channels, nil
+	return s.withoutDeletedServerChannels(ctx, channels)
 }
 
 // IsActiveMember indica si userID es miembro activo de serverID.
 func (s *ProjectionStore) IsActiveMember(ctx context.Context, serverID, userID string) (bool, error) {
+	deleted, err := s.serverDeleted(ctx, serverID)
+	if err != nil {
+		return false, err
+	}
+	if deleted {
+		return false, nil
+	}
 	n, err := s.memberships.CountDocuments(ctx, bson.D{
 		{Key: "_id", Value: membershipID(serverID, userID)},
 		{Key: "status", Value: string(domain.MembershipActive)},
@@ -335,7 +468,68 @@ func (s *ProjectionStore) serversOf(ctx context.Context, filter bson.D) ([]strin
 	for _, d := range docs {
 		servers = append(servers, d.ServerID)
 	}
-	return servers, nil
+	return s.withoutDeletedServers(ctx, servers)
+}
+
+func (s *ProjectionStore) serverDeleted(ctx context.Context, serverID string) (bool, error) {
+	err := s.deletedServers.FindOne(ctx, bson.D{{Key: "_id", Value: serverID}}).Err()
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("find deleted server %s: %w", serverID, err)
+	}
+	return true, nil
+}
+
+func (s *ProjectionStore) withoutDeletedServers(ctx context.Context, serverIDs []string) ([]string, error) {
+	if len(serverIDs) == 0 {
+		return serverIDs, nil
+	}
+	cur, err := s.deletedServers.Find(ctx, bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: serverIDs}}}})
+	if err != nil {
+		return nil, fmt.Errorf("find deleted servers: %w", err)
+	}
+	defer cur.Close(ctx)
+	var deleted []struct {
+		ID string `bson:"_id"`
+	}
+	if err := cur.All(ctx, &deleted); err != nil {
+		return nil, fmt.Errorf("decode deleted servers: %w", err)
+	}
+	deletedSet := make(map[string]struct{}, len(deleted))
+	for _, server := range deleted {
+		deletedSet[server.ID] = struct{}{}
+	}
+	active := make([]string, 0, len(serverIDs))
+	for _, serverID := range serverIDs {
+		if _, isDeleted := deletedSet[serverID]; !isDeleted {
+			active = append(active, serverID)
+		}
+	}
+	return active, nil
+}
+
+func (s *ProjectionStore) withoutDeletedServerChannels(ctx context.Context, channels []domain.Channel) ([]domain.Channel, error) {
+	serverIDs := make([]string, 0, len(channels))
+	for _, channel := range channels {
+		serverIDs = append(serverIDs, channel.ServerID)
+	}
+	activeServers, err := s.withoutDeletedServers(ctx, serverIDs)
+	if err != nil {
+		return nil, err
+	}
+	activeSet := make(map[string]struct{}, len(activeServers))
+	for _, serverID := range activeServers {
+		activeSet[serverID] = struct{}{}
+	}
+	activeChannels := make([]domain.Channel, 0, len(channels))
+	for _, channel := range channels {
+		if _, ok := activeSet[channel.ServerID]; ok {
+			activeChannels = append(activeChannels, channel)
+		}
+	}
+	return activeChannels, nil
 }
 
 func membershipID(serverID, userID string) string {

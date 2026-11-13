@@ -18,10 +18,11 @@ import (
 // usuario: un documento por usuario.
 const VoiceSessionsCollection = "voiceSessions"
 
-// VoiceSessionsIndexes es el índice que usa DeleteByChannel.
+// VoiceSessionsIndexes son los índices usados para los cortes por servidor y canal.
 func VoiceSessionsIndexes() []mongo.IndexModel {
 	return []mongo.IndexModel{
 		{Keys: bson.D{{Key: "channelId", Value: 1}}},
+		{Keys: bson.D{{Key: "serverId", Value: 1}}},
 	}
 }
 
@@ -75,6 +76,24 @@ func (s *VoiceSessionStore) Get(ctx context.Context, userID string) (*domain.Voi
 		return nil, fmt.Errorf("get voice session: %w", err)
 	}
 	return doc.toDomain(), nil
+}
+
+// ByServer devuelve las sesiones registradas en serverID.
+func (s *VoiceSessionStore) ByServer(ctx context.Context, serverID string) ([]domain.VoiceSession, error) {
+	cur, err := s.sessions.Find(ctx, bson.D{{Key: "serverId", Value: serverID}})
+	if err != nil {
+		return nil, fmt.Errorf("find voice sessions by server: %w", err)
+	}
+	defer cur.Close(ctx)
+	var docs []voiceSessionDoc
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, fmt.Errorf("decode voice sessions by server: %w", err)
+	}
+	sessions := make([]domain.VoiceSession, len(docs))
+	for i, doc := range docs {
+		sessions[i] = *doc.toDomain()
+	}
+	return sessions, nil
 }
 
 // DeleteIfUnchanged borra la sesión solo si sigue siendo la misma sala y el

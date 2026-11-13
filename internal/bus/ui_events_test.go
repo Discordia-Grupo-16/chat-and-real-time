@@ -77,10 +77,12 @@ func (r *uiRecorder) snapshot() []notice {
 // además puede ver (ActiveServers) se responden aparte: el aviso de perfil no
 // tiene que depender de ellos (ADR-0019).
 type serversStub struct {
-	servers []string
-	visible []string
-	err     error
-	asked   []string
+	servers       []string
+	visible       []string
+	members       []string
+	err           error
+	asked         []string
+	askedForUsers []string
 }
 
 func (s *serversStub) MemberServers(_ context.Context, userID string) ([]string, error) {
@@ -88,6 +90,10 @@ func (s *serversStub) MemberServers(_ context.Context, userID string) ([]string,
 	return s.servers, s.err
 }
 
+func (s *serversStub) ServerMembers(_ context.Context, serverID string) ([]string, error) {
+	s.askedForUsers = append(s.askedForUsers, serverID)
+	return s.members, s.err
+}
 func (s *serversStub) ActiveServers(_ context.Context, userID string) ([]string, error) {
 	s.asked = append(s.asked, userID)
 	return s.visible, s.err
@@ -191,6 +197,18 @@ func TestUIEvents_ServerCreated_NoticesTheOwnersOtherSessions(t *testing.T) {
 	assert.Equal(t, []notice{userNotice(uiOwnerID, "", "servers")}, rec.snapshot())
 }
 
+func TestUIEvents_ServerDeleted_NoticesTheServer(t *testing.T) {
+	servers := &serversStub{members: []string{userID, uiMemberID}}
+	rec, _ := publishUI(t, servers, uiEvent(t, bus.EventServerDeleted,
+		map[string]string{"serverId": serverID}))
+
+	assert.Equal(t, []notice{
+		userNotice(userID, serverID, "server", "servers"),
+		userNotice(uiMemberID, serverID, "server", "servers"),
+	}, rec.snapshot())
+	assert.Equal(t, []string{serverID}, servers.askedForUsers)
+}
+
 // A todos los suscriptos al servidor: tienen que ver la corona en el nuevo
 // owner. Los permisos de los dos llegan aparte, con permissions-changed.
 func TestUIEvents_OwnershipTransferred_NoticesTheServerToRefetchIt(t *testing.T) {
@@ -285,8 +303,10 @@ func TestUIEvents_InvalidPayload_IsDroppedWithoutRetriesAndSendsNothing(t *testi
 			ServerID: serverID,
 			Members:  []bus.MemberPermissions{{UserID: userID}, {UserID: "no-es-uuid"}},
 		}),
-		"servidor sin ownerId": uiEvent(t, bus.EventServerCreated, map[string]string{"serverId": serverID}),
-		"perfil sin userId":    uiEvent(t, bus.EventProfileUpdated, map[string]string{}),
+		"servidor sin ownerId":                uiEvent(t, bus.EventServerCreated, map[string]string{"serverId": serverID}),
+		"server.deleted sin serverId":         uiEvent(t, bus.EventServerDeleted, map[string]string{}),
+		"server.deleted con serverId no uuid": uiEvent(t, bus.EventServerDeleted, map[string]string{"serverId": "no-es-uuid"}),
+		"perfil sin userId":                   uiEvent(t, bus.EventProfileUpdated, map[string]string{}),
 		"transferencia aceptada sin serverId": uiEvent(t, bus.EventOwnershipTransferred,
 			map[string]string{"previousOwnerId": uiOwnerID, "newOwnerId": uiMemberID}),
 		"transferencia cambiada sin serverId": uiEvent(t, bus.EventOwnershipTransferChanged,

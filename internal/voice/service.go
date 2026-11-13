@@ -298,6 +298,37 @@ func (s *Service) OnChannelDeleted(ctx context.Context, channelID string) error 
 	return nil
 }
 
+// OnServerDeleted corta todas las salas con sesiones registradas del servidor
+// y luego elimina esas sesiones. Un error se devuelve para reintentar el evento.
+func (s *Service) OnServerDeleted(ctx context.Context, serverID string) error {
+	if !s.isVoiceEnabled() {
+		return nil
+	}
+
+	sessions, err := s.sessions.ByServer(ctx, serverID)
+	if err != nil {
+		return fmt.Errorf("list voice sessions of server: %w", err)
+	}
+	rooms := make(map[string]struct{}, len(sessions))
+	for _, session := range sessions {
+		rooms[session.ChannelID] = struct{}{}
+	}
+	for roomName := range rooms {
+		roomCtx, cancel := context.WithTimeout(ctx, s.apiTimeout)
+		err := s.rooms.DeleteRoom(roomCtx, roomName)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("delete voice room %s: %w", roomName, err)
+		}
+	}
+	for _, session := range sessions {
+		if err := s.sessions.DeleteIfUnchanged(ctx, session); err != nil {
+			return fmt.Errorf("delete voice session of %s: %w", session.UserID, err)
+		}
+	}
+	return nil
+}
+
 // OnUserSuspended corta la llamada de la cuenta suspendida, si empezó antes
 // del evento. Un error de LiveKit se devuelve, para que el evento se
 // reintente.

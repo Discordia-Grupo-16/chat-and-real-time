@@ -78,6 +78,18 @@ func (f *fakeSessions) Get(_ context.Context, userID string) (*domain.VoiceSessi
 	return &s, nil
 }
 
+func (f *fakeSessions) ByServer(_ context.Context, serverID string) ([]domain.VoiceSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sessions := make([]domain.VoiceSession, 0)
+	for _, session := range f.byUser {
+		if session.ServerID == serverID {
+			sessions = append(sessions, session)
+		}
+	}
+	return sessions, nil
+}
+
 func (f *fakeSessions) DeleteIfUnchanged(_ context.Context, s domain.VoiceSession) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

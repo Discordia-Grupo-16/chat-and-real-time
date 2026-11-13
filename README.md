@@ -74,13 +74,16 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
   a las conexiones suscriptas al servidor del mensaje.
 - El emisor no recibe eco local: espera la vuelta del bus como todos.
 - **Proyección de autorización (CA3):** los eventos de `community`
-  (`channel.created`, `channel.deleted`, `member.joined`, `member.left`)
+  (`channel.created`, `channel.deleted`, `member.joined`, `member.left`,
+  `server.deleted`)
   llegan por una cola **compartida** (`chat.community-projection`): cada
   evento lo aplica una sola instancia sobre las colecciones `channels` y
-  `memberships`. Cada documento guarda `lastEventAt` y un evento se aplica
-  solo si su `occurredAt` es más nuevo, así que los repetidos y los que
-  llegan fuera de orden no pisan nada. Un payload inválido va directo a la
-  DLQ (`chat.community-projection.dlq`); un error de Mongo se reintenta.
+  `memberships`. `server.deleted` deja una marca permanente con los miembros
+  activos al momento del borrado y elimina canales, membresías y mensajes; así
+  se rechazan nuevos envíos, los eventos atrasados no reviven el servidor y la
+  UI puede avisar a los miembros aunque un relevo ya los haya desuscripto. Un
+  payload inválido va directo a la DLQ
+  (`chat.community-projection.dlq`); un error de Mongo se reintenta.
   `channel.updated` no se consume: nombre y tipo no cambian quién puede
   escribir.
 - **Suscripciones:** una conexión se suscribe a **servidores**, no a canales,
@@ -181,8 +184,10 @@ token. El contrato está en `discordia-docs/arquitectura/contratos/chat.yaml`.
 Para unirse hace falta ser miembro activo del servidor con `VIEW_CHANNEL` y
 `CONNECT` (si no, `403`). La cola compartida `chat.voice-access` corta la
 llamada de quien pierde el acceso: escucha `community.member.left`,
-`community.channel.deleted`, `community.member.permissions-changed` e
-`identity.user.suspended`, y solo corta sesiones que empezaron antes del
+`community.channel.deleted`, `community.server.deleted`,
+`community.member.permissions-changed` e `identity.user.suspended`. Al borrar
+un servidor elimina sus salas de LiveKit y sesiones de voz. Los cortes por
+baja de miembro, permisos o suspensión solo afectan sesiones anteriores al
 `occurredAt` del evento (ver [eventos.md](https://github.com/Discordia-Grupo-16/discordia-docs/blob/develop/arquitectura/eventos.md)).
 
 | Variable | Secreta | Para qué |
