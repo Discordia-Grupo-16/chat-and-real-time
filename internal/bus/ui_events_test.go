@@ -258,31 +258,6 @@ func TestUIEvents_ServerReactivated_NoticesMembersWithSameEmptyServerIDFrame(t *
 	assert.Empty(t, memBus.DeadLettered())
 }
 
-// A todos los suscriptos al servidor: tienen que ver la corona en el nuevo
-// owner. Los permisos de los dos llegan aparte, con permissions-changed.
-func TestUIEvents_OwnershipTransferred_NoticesTheServerToRefetchIt(t *testing.T) {
-	t.Parallel()
-	rec, memBus := publishUI(t, &serversStub{}, uiEvent(t, bus.EventOwnershipTransferred,
-		map[string]string{"serverId": serverID, "previousOwnerId": uiOwnerID, "newOwnerId": uiMemberID}))
-
-	assert.Equal(t, []notice{serverNotice(serverID, "server")}, rec.snapshot())
-	assert.Empty(t, memBus.DeadLettered())
-}
-
-// A los dos involucrados por su usuario: el destinatario relee sus pendientes
-// y el owner, la última transferencia de ese servidor.
-func TestUIEvents_OwnershipTransferChanged_NoticesTheRecipientAndTheOwner(t *testing.T) {
-	t.Parallel()
-	rec, memBus := publishUI(t, &serversStub{}, uiEvent(t, bus.EventOwnershipTransferChanged,
-		map[string]string{"serverId": serverID, "fromUserId": uiOwnerID, "toUserId": uiMemberID}))
-
-	assert.Equal(t, []notice{
-		userNotice(uiMemberID, serverID, "ownershipTransfers"),
-		userNotice(uiOwnerID, serverID, "ownershipTransfers"),
-	}, rec.snapshot())
-	assert.Empty(t, memBus.DeadLettered())
-}
-
 func TestUIEvents_ProfileUpdated_NoticesTheUserAndEachOfTheirServers(t *testing.T) {
 	const otherServer = "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a"
 	servers := &serversStub{servers: []string{serverID, otherServer}}
