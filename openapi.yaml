@@ -59,6 +59,9 @@ paths:
         ?after=<messageId>: messages newer than that cursor (reconnect resync).
           Returns 404 if the anchor message does not exist in this channel.
         ?limit=N: overrides the page size (max 100, only applies to before/no-params).
+        No devuelve los mensajes borrados (SCRUM-45), pero un id borrado sigue
+        sirviendo como ancla de ?before y ?after, para que un cliente cuyo último
+        mensaje visto se borró pueda resincronizar.
       parameters:
         - name: channelId
           in: path
@@ -219,6 +222,62 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+    delete:
+      summary: Eliminar un mensaje
+      description: >
+        SCRUM-45. Borra el mensaje para todos. Lo puede borrar su autor, o quien
+        tenga `MANAGE_MESSAGES`; en los dos casos hace falta ser miembro activo
+        con `VIEW_CHANNEL`. Borrar lo propio no pide `SEND_MESSAGES`. Es un
+        borrado lógico (`deletedAt`, `deletedBy`): el contenido queda en Mongo
+        como evidencia de moderación, pero la API no lo vuelve a devolver.
+        Quien no ve el canal recibe 403 sin que se mire el mensaje. Un mensaje
+        ya borrado responde 204 sin publicar. Si se borró, publica
+        `chat.message.deleted` (frame `message.deleted`, sin contenido).
+      parameters:
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/ChannelId"
+        - name: messageId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: El mensaje quedó borrado, o ya lo estaba.
+        "400":
+          description: UUID mal formado.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Falta X-User-Id o no es un UUID válido.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: >
+            No es miembro activo del servidor, le falta `VIEW_CHANNEL`, o el
+            mensaje no es suyo y no tiene `MANAGE_MESSAGES`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: El canal no existe, o el mensaje no existe en ese canal.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error interno del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /ws:
     get:
       summary: Upgrade a WebSocket para el protocolo de tiempo real de chat
@@ -233,7 +292,7 @@ paths:
         Una vez abierto el socket, los frames que viajan por él son
         `MessageSendFrame` (cliente → servidor) y
         `MessageAckFrame` / `MessageCreatedFrame` / `MessageUpdatedFrame` /
-        `InvalidateFrame` / `ReadStateUpdatedFrame` / `ErrorFrame` (servidor → cliente). Un cliente ignora los frames de
+        `MessageDeletedFrame` / `InvalidateFrame` / `ReadStateUpdatedFrame` / `ErrorFrame` (servidor → cliente). Un cliente ignora los frames de
         un `type` que no conoce, así que sumar frames no rompe a los viejos. Ver
         [`arquitectura/protocolo-tiempo-real.md`](arquitectura/protocolo-tiempo-real.md)
         para la máquina de estados completa.
@@ -1044,6 +1103,33 @@ components:
         content:
           type: string
         editedAt:
+          type: string
+          format: date-time
+
+    MessageDeletedFrame:
+      type: object
+      description: >
+        Servidor → todas las conexiones de los miembros del servidor del canal
+        (SCRUM-45). No lleva contenido: el texto de un mensaje borrado no vuelve
+        a salir de `chat`. El payload coincide con `data` del evento
+        `chat.message.deleted`. El cliente saca el mensaje de la lista; si no lo
+        tenía cargado, lo ignora. Quien estuvo desconectado se lo perdió y lo ve
+        al volver a pedir el historial.
+      required: [type, messageId, channelId, serverId, deletedAt]
+      properties:
+        type:
+          type: string
+          enum: [message.deleted]
+        messageId:
+          type: string
+          format: uuid
+        channelId:
+          type: string
+          format: uuid
+        serverId:
+          type: string
+          format: uuid
+        deletedAt:
           type: string
           format: date-time
 

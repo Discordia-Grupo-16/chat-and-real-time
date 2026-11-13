@@ -16,6 +16,9 @@ const (
 	// FrameTypeMessageUpdated es el discriminador de MessageUpdatedFrame.
 	FrameTypeMessageUpdated = "message.updated"
 
+	// FrameTypeMessageDeleted es el discriminador de MessageDeletedFrame.
+	FrameTypeMessageDeleted = "message.deleted"
+
 	// FrameTypeError es el discriminador de ErrorFrame.
 	FrameTypeError = "error"
 
@@ -118,6 +121,19 @@ type MessageUpdatedFrame struct {
 	AuthorID  string    `json:"authorId"`
 	Content   string    `json:"content"`
 	EditedAt  time.Time `json:"editedAt"`
+}
+
+// MessageDeletedFrame es el frame que se empuja a cada cliente suscripto al
+// servidor cuando se borra un mensaje (SCRUM-45). No lleva contenido: el
+// mensaje borrado no vuelve a salir de chat. Su forma es la de
+// `components/schemas/MessageDeletedFrame` en openapi.yaml: el payload de
+// chat.message.deleted más el discriminador `type`.
+type MessageDeletedFrame struct {
+	Type      string    `json:"type"`
+	MessageID string    `json:"messageId"`
+	ChannelID string    `json:"channelId"`
+	ServerID  string    `json:"serverId"`
+	DeletedAt time.Time `json:"deletedAt"`
 }
 
 // InvalidateFrame avisa que algo que el cliente tiene cargado quedó viejo. No

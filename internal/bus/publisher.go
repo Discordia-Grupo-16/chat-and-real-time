@@ -70,6 +70,28 @@ func (p *Publisher) PublishMessageUpdated(ctx context.Context, msg MessageUpdate
 	return nil
 }
 
+// PublishMessageDeleted publica chat.message.deleted. El borrado ya tiene que
+// estar guardado en Mongo. correlationID es el del DELETE que lo originó.
+func (p *Publisher) PublishMessageDeleted(ctx context.Context, msg MessageDeleted, correlationID string) error {
+	var opts []pubsub.EnvelopeOption
+	if correlationID != "" {
+		opts = append(opts, pubsub.WithCorrelationID(correlationID))
+	}
+	// occurredAt es cuándo se borró, no cuándo se publica.
+	if !msg.DeletedAt.IsZero() {
+		opts = append(opts, pubsub.WithOccurredAt(msg.DeletedAt))
+	}
+
+	event, err := pubsub.NewEnvelope(EventMessageDeleted, Producer, msg, opts...)
+	if err != nil {
+		return fmt.Errorf("build %s: %w", EventMessageDeleted, err)
+	}
+	if err := p.bus.Publish(ctx, event); err != nil {
+		return fmt.Errorf("publish %s: %w", EventMessageDeleted, err)
+	}
+	return nil
+}
+
 // PublishReadStateUpdated publica chat.read-state.updated. El estado ya tiene
 // que estar guardado: el evento solo les cuenta a las otras sesiones del
 // usuario lo que Mongo ya sabe. correlationID es el del PUT que lo originó.
