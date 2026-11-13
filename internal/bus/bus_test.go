@@ -278,6 +278,16 @@ func (i *instance) connectSubscribed(t *testing.T, serverID string) *websocket.C
 	return client
 }
 
+// connectSubscribedToNotices abre un cliente suscripto solo a los avisos de
+// serverID, como un miembro sin VIEW_CHANNEL (ADR-0019).
+func (i *instance) connectSubscribedToNotices(t *testing.T, serverID string) *websocket.Conn {
+	t.Helper()
+
+	client := i.dial(t, nil)
+	i.hub.SubscribeNotices(serverID, <-i.conns)
+	return client
+}
+
 // connectAs abre un cliente como userID, sin suscribirlo a nada, y espera a
 // que el hub lo tenga registrado.
 func (i *instance) connectAs(t *testing.T, userID string) *websocket.Conn {

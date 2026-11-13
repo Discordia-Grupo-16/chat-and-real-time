@@ -16,6 +16,9 @@ const (
 	// FrameTypeMessageUpdated es el discriminador de MessageUpdatedFrame.
 	FrameTypeMessageUpdated = "message.updated"
 
+	// FrameTypeMessageDeleted es el discriminador de MessageDeletedFrame.
+	FrameTypeMessageDeleted = "message.deleted"
+
 	// FrameTypeError es el discriminador de ErrorFrame.
 	FrameTypeError = "error"
 
@@ -55,6 +58,9 @@ const (
 	// ResourceOwnershipTransfers son las transferencias de propiedad
 	// pendientes que tiene el usuario como destinatario.
 	ResourceOwnershipTransfers = "ownershipTransfers"
+
+	// ResourceRoles es la lista de roles de un servidor (SCRUM-64).
+	ResourceRoles = "roles"
 )
 
 // Códigos de ErrorFrame.error.code, del contrato en openapi.yaml.
@@ -120,6 +126,19 @@ type MessageUpdatedFrame struct {
 	EditedAt  time.Time `json:"editedAt"`
 }
 
+// MessageDeletedFrame es el frame que se empuja a cada cliente suscripto al
+// servidor cuando se borra un mensaje (SCRUM-45). No lleva contenido: el
+// mensaje borrado no vuelve a salir de chat. Su forma es la de
+// `components/schemas/MessageDeletedFrame` en openapi.yaml: el payload de
+// chat.message.deleted más el discriminador `type`.
+type MessageDeletedFrame struct {
+	Type      string    `json:"type"`
+	MessageID string    `json:"messageId"`
+	ChannelID string    `json:"channelId"`
+	ServerID  string    `json:"serverId"`
+	DeletedAt time.Time `json:"deletedAt"`
+}
+
 // InvalidateFrame avisa que algo que el cliente tiene cargado quedó viejo. No
 // lleva el dato nuevo: el cliente lo vuelve a pedir por HTTP a quien es su
 // fuente (community, identity), así chat no copia datos de otros servicios y
@@ -176,4 +195,31 @@ type ErrorDetail struct {
 // MESSAGE_TOO_LONG, con el límite real configurado en el servidor.
 type ErrorDetails struct {
 	MaxLength int `json:"maxLength,omitempty"`
+}
+
+// FrameTypeVoiceParticipantsUpdated es el discriminador de
+// VoiceParticipantsUpdatedFrame (SCRUM-54).
+const FrameTypeVoiceParticipantsUpdated = "voice-participants.updated"
+
+// VoiceParticipant es un usuario conectado a la sala de voz de un canal. Su
+// forma es la de `components/schemas/VoiceParticipant` en openapi.yaml. No
+// lleva mute ni "está hablando": son estados de la llamada y se ven estando
+// adentro.
+type VoiceParticipant struct {
+	UserID   string    `json:"userId"`
+	JoinedAt time.Time `json:"joinedAt"`
+}
+
+// VoiceParticipantsUpdatedFrame se empuja a las conexiones suscriptas a un
+// servidor cuando una instancia recibe chat.voice.participants-changed del
+// bus. Lleva la lista completa y no un delta; Participants vacío significa
+// que el canal quedó vacío. El cliente lo aplica solo si SyncedAt es mayor
+// que el que ya tiene para ese canal. Forma:
+// `components/schemas/VoiceParticipantsUpdatedFrame` en openapi.yaml.
+type VoiceParticipantsUpdatedFrame struct {
+	Type         string             `json:"type"`
+	ServerID     string             `json:"serverId"`
+	ChannelID    string             `json:"channelId"`
+	Participants []VoiceParticipant `json:"participants"`
+	SyncedAt     time.Time          `json:"syncedAt"`
 }
