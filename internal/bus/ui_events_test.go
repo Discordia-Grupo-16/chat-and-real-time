@@ -215,9 +215,10 @@ func TestUIEvents_ServerReactivated_NoticesMembersWithSameEmptyServerIDFrame(t *
 	assert.Equal(t, []notice{
 		userNotice(userID, "", "server", "servers"),
 		userNotice(uiMemberID, "", "server", "servers"),
-    }, rec.snapshot())
+	}, rec.snapshot())
 	assert.Empty(t, memBus.DeadLettered())
 }
+
 // A todos los suscriptos al servidor: tienen que ver la corona en el nuevo
 // owner. Los permisos de los dos llegan aparte, con permissions-changed.
 func TestUIEvents_OwnershipTransferred_NoticesTheServerToRefetchIt(t *testing.T) {
@@ -300,8 +301,6 @@ func TestUIEvents_InvalidPayload_IsDroppedWithoutRetriesAndSendsNothing(t *testi
 		"server.reactivated sin serverId":         uiEvent(t, bus.EventServerReactivated, map[string]string{}),
 		"server.reactivated con serverId no uuid": uiEvent(t, bus.EventServerReactivated, map[string]string{"serverId": "no-es-uuid"}),
 		"perfil sin userId":                       uiEvent(t, bus.EventProfileUpdated, map[string]string{}),
-		"servidor sin ownerId": uiEvent(t, bus.EventServerCreated, map[string]string{"serverId": serverID}),
-		"perfil sin userId":    uiEvent(t, bus.EventProfileUpdated, map[string]string{}),
 		"transferencia aceptada sin serverId": uiEvent(t, bus.EventOwnershipTransferred,
 			map[string]string{"previousOwnerId": uiOwnerID, "newOwnerId": uiMemberID}),
 		"transferencia cambiada sin serverId": uiEvent(t, bus.EventOwnershipTransferChanged,
