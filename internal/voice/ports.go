@@ -32,6 +32,32 @@ type RoomAdmin interface {
 	Evict(ctx context.Context, e Eviction) error
 	// DeleteRoom corta a todos los participantes. "No encontrado" devuelve nil.
 	DeleteRoom(ctx context.Context, roomName string) error
+	// ListParticipants devuelve quién está conectado a la sala, ordenado por
+	// JoinedAt. Deja afuera a los DISCONNECTED, y una sala que ya no existe es
+	// una lista vacía, no un error (SCRUM-54, W9).
+	ListParticipants(ctx context.Context, roomName string) ([]domain.VoiceParticipant, error)
+}
+
+// RosterStore guarda la última foto de cada sala de voz, para que cualquier
+// instancia pueda decir quién está conectado sin preguntarle a LiveKit
+// (SCRUM-54, W6). *repository.VoiceRoomStore la implementa.
+type RosterStore interface {
+	// Save guarda room solo si su SyncedAt es más nuevo que el guardado.
+	// applied es false si ya había una foto más nueva, que no es un error. Una
+	// sala vacía se guarda vacía, no se borra (W8).
+	Save(ctx context.Context, room domain.VoiceRoom) (applied bool, err error)
+	// ByServer devuelve las salas de serverID con al menos un participante.
+	ByServer(ctx context.Context, serverID string) ([]domain.VoiceRoom, error)
+	// DeleteByChannel borra la foto de un canal borrado.
+	DeleteByChannel(ctx context.Context, channelID string) error
+}
+
+// ParticipantsPublisher publica el cambio de quién está en una sala al bus
+// (chat.voice.participants-changed). *bus.Publisher lo implementa. Recibe el
+// dominio y no el struct del evento porque bus importa voice, y al revés sería
+// un ciclo.
+type ParticipantsPublisher interface {
+	PublishVoiceParticipantsChanged(ctx context.Context, room domain.VoiceRoom, correlationID string) error
 }
 
 // SessionSwapper registra la sala nueva de un usuario.

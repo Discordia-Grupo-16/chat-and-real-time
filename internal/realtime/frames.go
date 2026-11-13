@@ -177,3 +177,30 @@ type ErrorDetail struct {
 type ErrorDetails struct {
 	MaxLength int `json:"maxLength,omitempty"`
 }
+
+// FrameTypeVoiceParticipantsUpdated es el discriminador de
+// VoiceParticipantsUpdatedFrame (SCRUM-54).
+const FrameTypeVoiceParticipantsUpdated = "voice-participants.updated"
+
+// VoiceParticipant es un usuario conectado a la sala de voz de un canal. Su
+// forma es la de `components/schemas/VoiceParticipant` en openapi.yaml. No
+// lleva mute ni "está hablando": son estados de la llamada y se ven estando
+// adentro.
+type VoiceParticipant struct {
+	UserID   string    `json:"userId"`
+	JoinedAt time.Time `json:"joinedAt"`
+}
+
+// VoiceParticipantsUpdatedFrame se empuja a las conexiones suscriptas a un
+// servidor cuando una instancia recibe chat.voice.participants-changed del
+// bus. Lleva la lista completa y no un delta; Participants vacío significa
+// que el canal quedó vacío. El cliente lo aplica solo si SyncedAt es mayor
+// que el que ya tiene para ese canal. Forma:
+// `components/schemas/VoiceParticipantsUpdatedFrame` en openapi.yaml.
+type VoiceParticipantsUpdatedFrame struct {
+	Type         string             `json:"type"`
+	ServerID     string             `json:"serverId"`
+	ChannelID    string             `json:"channelId"`
+	Participants []VoiceParticipant `json:"participants"`
+	SyncedAt     time.Time          `json:"syncedAt"`
+}

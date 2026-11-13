@@ -38,6 +38,8 @@ type Projection interface {
 //     configurada no se registra, así la cola no se declara ni junta eventos.
 //   - identity.user.suspended, cola por instancia: cierra con 4403 las
 //     conexiones de hub del usuario suspendido.
+//   - chat.voice.participants-changed, cola por instancia: fan-out a las
+//     conexiones de hub del frame voice-participants.updated.
 //   - Los eventos de community e identity que cambian lo que el front tiene
 //     cargado, cola por instancia: los traduce a avisos de invalidación
 //     (ADR-0017).
@@ -88,6 +90,11 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 		return nil, err
 	}
 	if err := SubscribeUIEvents(ctx, client, hub, proj, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+
+	if err := SubscribeVoiceParticipantsChanged(ctx, client, hub, logger); err != nil {
 		_ = client.Close()
 		return nil, err
 	}

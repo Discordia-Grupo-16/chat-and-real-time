@@ -45,7 +45,10 @@ type issueFixture struct {
 	sessions   *fakeSessions
 	signer     *fakeSigner
 	rooms      *fakeRooms
+	roster     *fakeRoster
+	publisher  *fakeParticipantsPublisher
 	logs       *bytes.Buffer
+	now        func() time.Time // reloj del servicio; nil usa signedAt
 }
 
 func newIssueFixture() *issueFixture {
@@ -60,22 +63,31 @@ func newIssueFixture() *issueFixture {
 				serverID + "/" + userID: {Active: true, Permissions: voicePermissions},
 			},
 		},
-		sessions: newFakeSessions(),
-		signer:   &fakeSigner{},
-		rooms:    &fakeRooms{},
-		logs:     &bytes.Buffer{},
+		sessions:  newFakeSessions(),
+		signer:    &fakeSigner{},
+		rooms:     &fakeRooms{},
+		roster:    &fakeRoster{},
+		publisher: &fakeParticipantsPublisher{},
+		logs:      &bytes.Buffer{},
 	}
 }
 
 func (f *issueFixture) service(withLiveKit bool) *Service {
+	now := f.now
+	if now == nil {
+		now = func() time.Time { return signedAt }
+	}
 	opts := []Option{
-		WithClock(func() time.Time { return signedAt }),
+		WithClock(now),
 		WithLogger(slog.New(slog.NewJSONHandler(f.logs, nil))),
+		WithRoster(f.roster),
 	}
 	if withLiveKit {
 		opts = append(opts, WithLiveKit(f.signer, f.rooms, apiTimeout))
 	}
-	return New(f.projection, f.sessions, opts...)
+	service := New(f.projection, f.sessions, opts...)
+	service.SetPublisher(f.publisher)
+	return service
 }
 
 // logRecords devuelve las líneas de log, decodificadas.
@@ -473,20 +485,28 @@ func TestService_OnChannelDeleted(t *testing.T) {
 	tests := []struct {
 		name        string
 		deleteErr   error
+		rosterErr   error
 		expectedErr error
 	}{
-		{name: "borra la sala y las sesiones"},
+		{name: "borra la sala, el roster y las sesiones"},
 		{name: "livekit falla y se devuelve el error para reintentar", deleteErr: errLiveKitDown, expectedErr: errLiveKitDown},
+		{name: "el roster falla y se devuelve el error para reintentar", rosterErr: errStoreDown, expectedErr: errStoreDown},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			f := newCutFixture(signedAt.Add(-time.Hour))
 			f.rooms.deleteErr = tt.deleteErr
+			f.roster.deleteErr = tt.rosterErr
 
 			err := f.service(true).OnChannelDeleted(context.Background(), voiceChannelID)
 
 			assert.Equal(t, []string{voiceChannelID}, f.rooms.deleted)
+			if tt.deleteErr != nil {
+				assert.Empty(t, f.roster.deleted, "si livekit falla, el roster queda para el reintento")
+			} else {
+				assert.Equal(t, []string{voiceChannelID}, f.roster.deleted)
+			}
 			if tt.expectedErr != nil {
 				require.ErrorIs(t, err, tt.expectedErr)
 				assert.Empty(t, f.sessions.channels)

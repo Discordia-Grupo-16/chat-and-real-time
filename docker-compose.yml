@@ -39,6 +39,17 @@ services:
     # esta máquina en la red, porque los navegadores descartan 127.0.0.1 para
     # WebRTC.
     command: ["--dev", "--bind", "0.0.0.0", "--node-ip", "${LIVEKIT_NODE_IP:?falta LIVEKIT_NODE_IP en el .env de chat-and-real-time (ver su .env.example)}"]
+    # Webhook hacia chat (SCRUM-54): LiveKit avisa cuando alguien entra o sale de
+    # una sala. LIVEKIT_CONFIG es el config en YAML dentro de una variable, así
+    # la URL sale del .env sin montar un archivo, y --dev sigue poniendo las
+    # claves devkey/secret. El default sirve para este compose solo; con el
+    # stack completo hay que apuntarlo al gateway (ver .env.example).
+    environment:
+      LIVEKIT_CONFIG: |
+        webhook:
+          api_key: devkey
+          urls:
+            - ${LIVEKIT_WEBHOOK_URL:-http://chat-service:8080/webhooks/livekit}
     ports:
       - "7880:7880"     # señalización y API de salas
       - "7881:7881"     # WebRTC sobre TCP
