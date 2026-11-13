@@ -175,6 +175,31 @@ func TestUIEvents_ServerCreated_NoticesTheOwnersOtherSessions(t *testing.T) {
 	assert.Equal(t, []notice{userNotice(uiOwnerID, "", "servers")}, rec.snapshot())
 }
 
+// A todos los suscriptos al servidor: tienen que ver la corona en el nuevo
+// owner. Los permisos de los dos llegan aparte, con permissions-changed.
+func TestUIEvents_OwnershipTransferred_NoticesTheServerToRefetchIt(t *testing.T) {
+	t.Parallel()
+	rec, memBus := publishUI(t, &serversStub{}, uiEvent(t, bus.EventOwnershipTransferred,
+		map[string]string{"serverId": serverID, "previousOwnerId": uiOwnerID, "newOwnerId": uiMemberID}))
+
+	assert.Equal(t, []notice{serverNotice(serverID, "server")}, rec.snapshot())
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+// A los dos involucrados por su usuario: el destinatario relee sus pendientes
+// y el owner, la última transferencia de ese servidor.
+func TestUIEvents_OwnershipTransferChanged_NoticesTheRecipientAndTheOwner(t *testing.T) {
+	t.Parallel()
+	rec, memBus := publishUI(t, &serversStub{}, uiEvent(t, bus.EventOwnershipTransferChanged,
+		map[string]string{"serverId": serverID, "fromUserId": uiOwnerID, "toUserId": uiMemberID}))
+
+	assert.Equal(t, []notice{
+		userNotice(uiMemberID, serverID, "ownershipTransfers"),
+		userNotice(uiOwnerID, serverID, "ownershipTransfers"),
+	}, rec.snapshot())
+	assert.Empty(t, memBus.DeadLettered())
+}
+
 func TestUIEvents_ProfileUpdated_NoticesTheUserAndEachOfTheirServers(t *testing.T) {
 	const otherServer = "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a"
 	servers := &serversStub{servers: []string{serverID, otherServer}}
@@ -226,6 +251,14 @@ func TestUIEvents_InvalidPayload_IsDroppedWithoutRetriesAndSendsNothing(t *testi
 		}),
 		"servidor sin ownerId": uiEvent(t, bus.EventServerCreated, map[string]string{"serverId": serverID}),
 		"perfil sin userId":    uiEvent(t, bus.EventProfileUpdated, map[string]string{}),
+		"transferencia aceptada sin serverId": uiEvent(t, bus.EventOwnershipTransferred,
+			map[string]string{"previousOwnerId": uiOwnerID, "newOwnerId": uiMemberID}),
+		"transferencia cambiada sin serverId": uiEvent(t, bus.EventOwnershipTransferChanged,
+			map[string]string{"fromUserId": uiOwnerID, "toUserId": uiMemberID}),
+		"transferencia cambiada con un toUserId inválido": uiEvent(t, bus.EventOwnershipTransferChanged,
+			map[string]string{"serverId": serverID, "fromUserId": uiOwnerID, "toUserId": "no-es-uuid"}),
+		"transferencia cambiada con un fromUserId inválido": uiEvent(t, bus.EventOwnershipTransferChanged,
+			map[string]string{"serverId": serverID, "fromUserId": "no-es-uuid", "toUserId": uiMemberID}),
 	}
 	for name, event := range cases {
 		t.Run(name, func(t *testing.T) {
