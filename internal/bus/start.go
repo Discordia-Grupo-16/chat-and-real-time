@@ -79,6 +79,10 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 		_ = client.Close()
 		return nil, err
 	}
+	if err := SubscribeMessageReactions(ctx, client, hub, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
 	if err := SubscribeCommunityProjection(ctx, client, CommunityProjectionQueue(cfg.ServiceName), proj, logger); err != nil {
 		_ = client.Close()
 		return nil, err
