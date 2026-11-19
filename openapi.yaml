@@ -278,6 +278,136 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /channels/{channelId}/messages/{messageId}/reactions/{emoji}:
+    put:
+      summary: Reaccionar a un mensaje
+      description: >
+        SCRUM-49, CA1 y CA3. Agrega la reacción del usuario con ese emoji. Pide
+        miembro activo con `VIEW_CHANNEL` y `ADD_REACTIONS`, y que el servidor
+        no esté suspendido. El toggle del CA2 lo resuelve el cliente (`PUT` o
+        `DELETE`); los dos son idempotentes. Orden: identidad e ids (401/400),
+        canal (404), permisos y suspensión (403), emoji (400), y en la misma
+        escritura mensaje (404) y tope de 20 emojis distintos (409). Si ya
+        había reaccionado con ese emoji, responde 200 sin subir
+        `reactionsVersion` y sin publicar. Si cambió, publica
+        `chat.message.reactions-updated` (frame `message.reactions`).
+      parameters:
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/ChannelId"
+        - name: messageId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/Emoji"
+      responses:
+        "200":
+          description: Las reacciones del mensaje después del pedido.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/MessageReactions"
+        "400":
+          description: UUID mal formado, o el emoji no es un único emoji Unicode.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Falta el header X-User-Id o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: No es miembro activo, le falta `VIEW_CHANNEL` o `ADD_REACTIONS`, o el servidor está suspendido.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: El canal no existe, o el mensaje no existe en ese canal o está borrado.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: El mensaje ya tiene 20 emojis distintos y este es nuevo.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error interno del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: Quitar la reacción propia
+      description: >
+        SCRUM-49, CA2. Quita la reacción del usuario con ese emoji; nunca la de
+        otro. Pide miembro activo con `VIEW_CHANNEL`, pero no `ADD_REACTIONS`
+        ni mira la suspensión: como borrar un mensaje propio, retirar lo que
+        uno puso se puede siempre. Si no la tenía, responde 200 sin publicar.
+        Si era la última con ese emoji, el emoji sale de la lista.
+      parameters:
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/ChannelId"
+        - name: messageId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/Emoji"
+      responses:
+        "200":
+          description: Las reacciones del mensaje después del pedido.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/MessageReactions"
+        "400":
+          description: UUID mal formado, o el emoji no es un único emoji Unicode.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Falta el header X-User-Id o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: No es miembro activo, o le falta `VIEW_CHANNEL`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: El canal no existe, o el mensaje no existe en ese canal o está borrado.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error interno del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /ws:
     get:
       summary: Upgrade a WebSocket para el protocolo de tiempo real de chat
@@ -687,11 +817,22 @@ components:
         type: string
         format: uuid
       description: Debe referenciar un Server existente en `community`.
+    Emoji:
+      in: path
+      name: emoji
+      required: true
+      schema:
+        type: string
+        maxLength: 32
+      description: >
+        Un único emoji Unicode (con tono de piel, secuencia ZWJ, bandera o
+        keycap), de hasta 32 bytes en UTF-8, con percent-encoding en el path:
+        `👍` viaja como `%F0%9F%91%8D`.
 
   schemas:
     Message:
       type: object
-      required: [messageId, channelId, serverId, authorId, content, createdAt, editedAt, clientMessageId]
+      required: [messageId, channelId, serverId, authorId, content, createdAt, editedAt, clientMessageId, reactions, reactionsVersion]
       properties:
         messageId:
           type: string
@@ -720,6 +861,53 @@ components:
         clientMessageId:
           type: string
           format: uuid
+        reactions:
+          type: array
+          maxItems: 20
+          description: >
+            Reacciones (SCRUM-49), una por emoji, en el orden en que cada emoji
+            se agregó por primera vez. `[]` si no tiene.
+          items:
+            $ref: "#/components/schemas/Reaction"
+        reactionsVersion:
+          type: integer
+          minimum: 0
+          description: >
+            Sube en 1 con cada cambio de `reactions`; 0 si nunca tuvo. El
+            cliente aplica un `message.reactions` solo si trae una versión
+            mayor que la que ya tiene.
+
+    Reaction:
+      type: object
+      required: [emoji, userIds]
+      properties:
+        emoji:
+          type: string
+          maxLength: 32
+        userIds:
+          type: array
+          minItems: 1
+          description: Quiénes reaccionaron, en orden y sin repetidos.
+          items:
+            type: string
+            format: uuid
+
+    MessageReactions:
+      type: object
+      description: Respuesta del PUT y del DELETE de una reacción.
+      required: [messageId, reactions, reactionsVersion]
+      properties:
+        messageId:
+          type: string
+          format: uuid
+        reactions:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/Reaction"
+        reactionsVersion:
+          type: integer
+          minimum: 0
 
     HealthStatus:
       type: object
@@ -1134,6 +1322,38 @@ components:
         deletedAt:
           type: string
           format: date-time
+
+    MessageReactionsFrame:
+      type: object
+      description: >
+        Servidor → todas las conexiones de los miembros del servidor del canal,
+        incluido quien reaccionó (SCRUM-49). Lleva la lista completa de
+        reacciones, no un delta. El payload coincide con `data` del evento
+        `chat.message.reactions-updated`. El cliente lo aplica solo si
+        `reactionsVersion` es mayor que la que tiene; si no tiene el mensaje
+        cargado, lo ignora.
+      required: [type, messageId, channelId, serverId, reactions, reactionsVersion]
+      properties:
+        type:
+          type: string
+          enum: [message.reactions]
+        messageId:
+          type: string
+          format: uuid
+        channelId:
+          type: string
+          format: uuid
+        serverId:
+          type: string
+          format: uuid
+        reactions:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/Reaction"
+        reactionsVersion:
+          type: integer
+          minimum: 1
 
     ReadStateUpdatedFrame:
       type: object

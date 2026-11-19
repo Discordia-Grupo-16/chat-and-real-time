@@ -39,6 +39,7 @@ emisora en su rol de suscriptora.
 | `MessageCreatedFrame` | servidor → todas las conexiones de los miembros del servidor del canal, incluido el emisor (ver "Quién recibe qué") | Cuando la instancia recibe `chat.message.sent` del bus (para el emisor, es el mismo camino que para cualquier otro cliente — sin eco local). |
 | `InvalidateFrame` | servidor → los suscriptos a un servidor, o todas las conexiones de un usuario (ver "Avisos de UI") | Cuando cambió algo de `community` o `identity` que el cliente tiene cargado. No lleva el dato: el cliente lo vuelve a pedir por HTTP. |
 | `ReadStateUpdatedFrame` | servidor → todas las conexiones del usuario (ver "Estado de lectura") | Cuando el usuario marcó algo como leído desde cualquiera de sus sesiones. Lleva el dato. |
+| `MessageReactionsFrame` | servidor → todas las conexiones de los miembros del servidor del canal, incluido quien reaccionó (ver "Reacciones") | Cuando cambian las reacciones de un mensaje. Lleva la lista completa. |
 | `ErrorFrame` | servidor → emisor | Si `MessageSendFrame` no pasa validación. Siempre síncrono, nunca pasa por el bus. |
 
 **Por qué existen dos confirmaciones distintas para el emisor** (`ack` y
@@ -247,6 +248,46 @@ marca algo como leído (SCRUM-76).
 - **No se repone.** Si el publish falla, el `PUT` responde igual, porque el
   estado ya está guardado. Una sesión que no recibió el frame se pone al día al
   volver a pedir los no leídos cuando reconecta.
+
+## Reacciones
+
+Reaccionar y quitar la reacción propia van por HTTP (`PUT` y `DELETE` de
+`/channels/{channelId}/messages/{messageId}/reactions/{emoji}`, ver
+`openapi.yaml`). Este frame les muestra el cambio en vivo a los demás (CA1 de
+SCRUM-49):
+
+```json
+{
+  "type": "message.reactions",
+  "messageId": "e5f6…",
+  "channelId": "c3d4…",
+  "serverId": "0f4e…",
+  "reactions": [{ "emoji": "👍", "userIds": ["a1b2…", "b2c3…"] }],
+  "reactionsVersion": 7
+}
+```
+
+- **Lleva el dato, y completo.** El mensaje es de `chat`, así que no es un
+  `invalidate` (ADR-0017). Trae todas las reacciones del mensaje después del
+  cambio, no el cambio: el cliente reemplaza las que tiene, sin calcular nada.
+- **Pasa por el bus, con cola por instancia.** La instancia que atendió el
+  pedido publica `chat.message.reactions-updated` y cada una hace
+  `Broadcast(serverId)`, como con `message.updated`. También le llega a quien
+  reaccionó, que además ya tiene el estado en la respuesta del `PUT` o el
+  `DELETE`.
+- **Lo ordena `reactionsVersion`, no la fecha.** Sube en 1 con cada cambio, en
+  la misma escritura de Mongo. El cliente aplica el frame solo si trae una
+  versión mayor que la que tiene para ese mensaje, así un frame repetido o que
+  llega cruzado con otro no deja una lista vieja. Dos reacciones en el mismo
+  milisegundo empatarían por fecha.
+- **Solo si cambió algo.** Reaccionar con un emoji que el usuario ya puso, o
+  quitar uno que no tenía, responde 200 y no publica.
+- **El toggle es del cliente.** Manda `PUT` si el usuario no reaccionó con ese
+  emoji y `DELETE` si ya lo hizo (CA2). El servidor no adivina la intención, y
+  un doble click no duplica nada.
+- **No se repone.** Si el publish falla, el pedido responde igual. Quien no
+  recibió el frame ve las reacciones al volver a pedir el historial, que trae
+  `reactions` y `reactionsVersion` en cada mensaje.
 
 ## Ciclo de vida de un `MessageSendFrame`
 
