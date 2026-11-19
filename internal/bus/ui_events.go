@@ -39,6 +39,10 @@ const (
 	// EventRoleDeleted lo publica community al eliminar un rol. Lleva
 	// { serverId, roleId }.
 	EventRoleDeleted = "community.role.deleted"
+
+	// EventRolesReordered lo publica community al reordenar la jerarquía de
+	// roles de un servidor. Lleva { serverId }.
+	EventRolesReordered = "community.server.roles-reordered"
 )
 
 // NoticeBroadcaster entrega un aviso a los suscriptos a los avisos de un
