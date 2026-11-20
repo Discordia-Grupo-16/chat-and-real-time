@@ -84,12 +84,17 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 		return
 	}
 
+	attachments := make([]domain.Attachment, len(frame.Attachments))
+	for i, a := range frame.Attachments {
+		attachments[i] = domain.Attachment{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
+	}
 	msg := domain.NewMessage(domain.Message{
 		ChannelID:       frame.ChannelID,
 		ServerID:        channel.ServerID,
 		AuthorID:        userID,
 		Content:         frame.Content,
 		ClientMessageID: frame.ClientMessageID,
+		Attachments:     attachments,
 	}, time.Now())
 
 	// Se persiste ANTES de publicar: si Mongo falla, el mensaje se rechaza
@@ -186,6 +191,10 @@ func (h *MessageSendHandler) markAuthorRead(ctx context.Context, log *slog.Logge
 }
 
 func messageSentEvent(m domain.Message) bus.MessageSent {
+	attachments := make([]bus.Attachment, len(m.Attachments))
+	for i, a := range m.Attachments {
+		attachments[i] = bus.Attachment{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
+	}
 	return bus.MessageSent{
 		MessageID:       m.ID,
 		ChannelID:       m.ChannelID,
@@ -194,5 +203,6 @@ func messageSentEvent(m domain.Message) bus.MessageSent {
 		Content:         m.Content,
 		CreatedAt:       m.CreatedAt,
 		ClientMessageID: m.ClientMessageID,
+		Attachments:     attachments,
 	}
 }
