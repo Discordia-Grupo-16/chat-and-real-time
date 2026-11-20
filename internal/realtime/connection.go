@@ -235,8 +235,13 @@ func (c *Conn) handleFrame(payload []byte) {
 	// contenido, así que nace acá.
 	correlationID := uuid.NewString()
 
-	if code, details, ok := validateContent(frame.Content, c.maxMessageLength); !ok {
+	if code, details, ok := validateContent(frame.Content, c.maxMessageLength, len(frame.Attachments) > 0); !ok {
 		c.sendError(code, correlationID, details)
+		return
+	}
+
+	if code, ok := validateAttachments(frame.Attachments); !ok {
+		c.sendError(code, correlationID, nil)
 		return
 	}
 
