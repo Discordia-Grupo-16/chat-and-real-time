@@ -34,9 +34,9 @@ emisora en su rol de suscriptora.
 
 | Frame | Dirección | Cuándo |
 | --- | --- | --- |
-| `MessageSendFrame` | cliente → servidor | El usuario manda un mensaje. |
+| `MessageSendFrame` | cliente → servidor | El usuario manda un mensaje. Incluye `attachments?: AttachmentFrame[]` con los archivos adjuntos (SCRUM-48): cada objeto lleva `url` (devuelta por `POST /api/v1/files/upload`), `filename` y `contentType`. |
 | `MessageAckFrame` | servidor → emisor | Justo después de persistir en Mongo, antes del round-trip por el bus. Confirma `clientMessageId` → `messageId`. |
-| `MessageCreatedFrame` | servidor → todas las conexiones de los miembros del servidor del canal, incluido el emisor (ver "Quién recibe qué") | Cuando la instancia recibe `chat.message.sent` del bus (para el emisor, es el mismo camino que para cualquier otro cliente — sin eco local). |
+| `MessageCreatedFrame` | servidor → todas las conexiones de los miembros del servidor del canal, incluido el emisor (ver "Quién recibe qué") | Cuando la instancia recibe `chat.message.sent` del bus (para el emisor, es el mismo camino que para cualquier otro cliente — sin eco local). Incluye `attachments?: AttachmentFrame[]` si el mensaje tenía adjuntos. |
 | `InvalidateFrame` | servidor → los suscriptos a un servidor, o todas las conexiones de un usuario (ver "Avisos de UI") | Cuando cambió algo de `community` o `identity` que el cliente tiene cargado. No lleva el dato: el cliente lo vuelve a pedir por HTTP. |
 | `ReadStateUpdatedFrame` | servidor → todas las conexiones del usuario (ver "Estado de lectura") | Cuando el usuario marcó algo como leído desde cualquiera de sus sesiones. Lleva el dato. |
 | `ErrorFrame` | servidor → emisor | Si `MessageSendFrame` no pasa validación. Siempre síncrono, nunca pasa por el bus. |
@@ -257,6 +257,10 @@ marca algo como leído (SCRUM-76).
    - `content` no vacío (CA2) → si no, `EMPTY_MESSAGE`.
    - `content` no excede `MAX_MESSAGE_LENGTH` (CA4) → si no,
      `MESSAGE_TOO_LONG` con `details.maxLength`.
+   - Cada adjunto en `attachments` tiene `contentType` en la lista permitida
+     (`image/jpeg`, `image/png`, `image/gif`, `image/webp`, `application/pdf`,
+     `text/plain`) → si no, `UNSUPPORTED_ATTACHMENT_FORMAT` (CA2 de SCRUM-48).
+     El tamaño se rechaza antes de llegar acá: lo valida `POST /api/v1/files/upload`.
    - `channelId` existe y no está borrado en la proyección local →
      si no, `CHANNEL_NOT_FOUND`.
    - El emisor es miembro activo del servidor dueño del canal (proyección
@@ -306,6 +310,7 @@ que se lee de Mongo, son iguales.
 | `FORBIDDEN` | El emisor no es miembro activo del servidor dueño del canal, o no tiene `SEND_MESSAGES` ahí (CA3, ADR-0011). | No reintentable hasta que cambie la membresía o el permiso. |
 | `EMPTY_MESSAGE` | `content` vacío o solo espacios (CA2). | Reintentable con contenido no vacío. |
 | `MESSAGE_TOO_LONG` | `content` excede `MAX_MESSAGE_LENGTH` (CA4). | Reintentable recortando a `details.maxLength`. |
+| `UNSUPPORTED_ATTACHMENT_FORMAT` | Algún adjunto tiene `contentType` fuera de la lista permitida (CA2 de SCRUM-48). | Reintentable subiendo el archivo con un formato soportado. |
 | `INTERNAL_ERROR` | Falla leyendo la proyección o persistiendo en Mongo. | Reintentable (mismo `clientMessageId`, ver idempotencia). |
 
 ## Voz
