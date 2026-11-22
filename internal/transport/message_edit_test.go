@@ -38,7 +38,7 @@ type memEditStore struct {
 	calls   int
 }
 
-func (s *memEditStore) Edit(_ context.Context, channelID, messageID, authorID, content string, now time.Time) (domain.Message, bool, error) {
+func (s *memEditStore) Edit(_ context.Context, channelID, messageID, authorID, content string, _ domain.Mentions, now time.Time) (domain.Message, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++

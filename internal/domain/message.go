@@ -66,5 +66,13 @@ type Message struct {
 func NewMessage(m Message, now time.Time) Message {
 	m.ID = uuid.NewString()
 	m.CreatedAt = now.UTC().Truncate(time.Millisecond)
+	// Las listas de menciones nunca son nil: el JSON las pide como [] y lo que
+	// se lee de Mongo vuelve igual que lo que se creó.
+	if m.Mentions.UserIDs == nil {
+		m.Mentions.UserIDs = []string{}
+	}
+	if m.Mentions.RoleIDs == nil {
+		m.Mentions.RoleIDs = []string{}
+	}
 	return m
 }

@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"regexp"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -159,4 +160,13 @@ func MentionedUserIDs(m Mentions, roleMembers []string, authorID string) []strin
 		}
 	}
 	return out
+}
+
+// MentionContext es lo que hace falta saber de un miembro, en un servidor, para
+// contar cuántos mensajes lo mencionan (SCRUM-47): los roles que tiene hoy y
+// desde cuándo es miembro. JoinedAt es nil en las membresías proyectadas antes
+// de SCRUM-47, que no lo guardaron.
+type MentionContext struct {
+	RoleIDs  []string
+	JoinedAt *time.Time
 }

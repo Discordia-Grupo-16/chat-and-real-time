@@ -20,7 +20,7 @@ import (
 // MessageEditStore es lo que el PATCH necesita de la persistencia.
 // *repository.MessageStore lo implementa.
 type MessageEditStore interface {
-	Edit(ctx context.Context, channelID, messageID, authorID, content string, now time.Time) (msg domain.Message, changed bool, err error)
+	Edit(ctx context.Context, channelID, messageID, authorID, content string, mentions domain.Mentions, now time.Time) (msg domain.Message, changed bool, err error)
 }
 
 // MessageEditPublisher es lo que el PATCH necesita del bus para avisarles a
@@ -98,7 +98,7 @@ func EditMessage(auth Authorization, store MessageEditStore, publisher MessageEd
 			return
 		}
 
-		msg, changed, err := store.Edit(r.Context(), channelID, messageID, userID, body.Content, time.Now())
+		msg, changed, err := store.Edit(r.Context(), channelID, messageID, userID, body.Content, domain.NoMentions(), time.Now())
 		switch {
 		case err == nil:
 		case errors.Is(err, domain.ErrMessageNotFound):
