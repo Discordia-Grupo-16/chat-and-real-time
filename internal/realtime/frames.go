@@ -76,7 +76,19 @@ const (
 	ErrorCodeEmptyMessage    = "EMPTY_MESSAGE"
 	ErrorCodeMessageTooLong  = "MESSAGE_TOO_LONG"
 	ErrorCodeInternal        = "INTERNAL_ERROR"
+	// ErrorCodeTooManyMentions es un mensaje con más de 20 usuarios o 5 roles
+	// distintos mencionados (SCRUM-47).
+	ErrorCodeTooManyMentions = "TOO_MANY_MENTIONS"
 )
+
+// Mentions son las menciones ya resueltas de un mensaje (SCRUM-47), en la forma
+// de `components/schemas/Mentions` del contrato. Las dos listas viajan siempre,
+// vacías si no hay: nunca null.
+type Mentions struct {
+	UserIDs  []string `json:"userIds"`
+	RoleIDs  []string `json:"roleIds"`
+	Everyone bool     `json:"everyone"`
+}
 
 // MessageSendFrame es lo único que manda un cliente: el pedido de enviar un
 // mensaje a un canal. Su forma es la de
@@ -97,6 +109,9 @@ type MessageAckFrame struct {
 	ClientMessageID string    `json:"clientMessageId"`
 	MessageID       string    `json:"messageId"`
 	CreatedAt       time.Time `json:"createdAt"`
+	// Mentions son las menciones que quedaron guardadas (SCRUM-47). El emisor
+	// ve así qué marcas se resolvieron y cuáles quedaron como texto.
+	Mentions Mentions `json:"mentions"`
 }
 
 // MessageCreatedFrame es el frame que se empuja a cada cliente suscripto a

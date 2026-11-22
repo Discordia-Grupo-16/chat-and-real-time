@@ -25,6 +25,9 @@ type MessageUpdated struct {
 	AuthorID  string    `json:"authorId"`
 	Content   string    `json:"content"`
 	EditedAt  time.Time `json:"editedAt"`
+	// Mentions son las menciones recalculadas con el contenido nuevo
+	// (SCRUM-47). Editar no avisa: no hay MentionedUserIDs.
+	Mentions realtime.Mentions `json:"mentions"`
 }
 
 // SubscribeMessageUpdated registra el consumer de chat.message.updated de esta
