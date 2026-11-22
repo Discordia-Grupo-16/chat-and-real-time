@@ -601,8 +601,12 @@ paths:
         `unread` es `true` si el último mensaje del canal es de otro usuario y
         es posterior al último leído, o si el canal nunca se marcó. Un canal
         cuyo último mensaje es del propio usuario nunca es no leído.
-        `mentionCount` vale siempre `0` hasta que exista la optativa
-        "Menciones" (CA3).
+
+        Menciones (SCRUM-47, y CA3 de SCRUM-75): cada canal trae `mentionCount`,
+        cuántos mensajes sin leer mencionan al usuario, y `notificationLevel`,
+        el nivel de aviso que rige en el canal. Un canal leído trae `0`. Un
+        canal silenciado seguirá trayendo `unread` y `mentionCount` reales:
+        silenciar no marca nada como leído.
       operationId: getUnread
       parameters:
         - $ref: '#/components/parameters/XUserId'
@@ -1510,7 +1514,7 @@ components:
 
     ChannelUnread:
       type: object
-      required: [channelId, serverId, lastMessageId, lastMessageAt, lastReadMessageId, lastReadAt, unread, mentionCount]
+      required: [channelId, serverId, lastMessageId, lastMessageAt, lastReadMessageId, lastReadAt, unread, mentionCount, notificationLevel]
       properties:
         channelId:
           type: string
@@ -1547,7 +1551,26 @@ components:
         mentionCount:
           type: integer
           minimum: 0
-          description: Siempre `0` hasta que exista la optativa "Menciones" (CA3 de SCRUM-75).
+          maximum: 100
+          description: >
+            Cuántos mensajes posteriores al último leído mencionan al usuario
+            (SCRUM-47, y CA3 de SCRUM-75): directamente, por un rol que tiene
+            hoy o con `@everyone`. Cuenta mensajes y no marcas: uno que
+            menciona al usuario dos veces suma uno. No cuenta los propios ni
+            los borrados. Se calcula al leer, con los roles que el usuario tiene
+            en ese momento: si ganó o perdió un rol después de un mensaje, puede
+            diferir de los `mention` que recibió en vivo, y se corrige en el
+            siguiente `GET`. Cuenta desde lo último leído y, además, desde que
+            el usuario entró al servidor, así un `@everyone` viejo no le llega
+            al que acaba de entrar. Se cuenta hasta 100, y el cliente muestra
+            "99+".
+        notificationLevel:
+          type: string
+          enum: [all, mentions, none]
+          description: >
+            El nivel de aviso que rige en el canal. Hasta que exista SCRUM-78
+            vale siempre `mentions`, el valor por defecto: el campo está desde
+            SCRUM-47 para que el cliente no cambie cuando llegue.
 
     ErrorResponse:
       type: object

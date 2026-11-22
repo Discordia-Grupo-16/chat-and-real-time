@@ -34,6 +34,9 @@ import (
 //   - CA3: con el permiso, @everyone avisa a todos.
 //   - El historial trae las menciones, y editar las recalcula sin avisar.
 //
+// También mira el `mentionCount` de `GET /users/me/unread`, que se calcula al
+// leer sobre lo guardado.
+//
 // El CA2 (rol) no está acá: necesita el `roleIds` de community, que llega con
 // su propio PR.
 func TestIntegration_MentionReachesTheMentionedUserOnTheOtherInstance(t *testing.T) {
@@ -117,6 +120,8 @@ func TestIntegration_MentionReachesTheMentionedUserOnTheOtherInstance(t *testing
 	// quien fue nombrado.
 	assert.NotContains(t, typesOf(framesUntilCreated(t, bystanderSession, first)), realtime.FrameTypeMention)
 	expectNoMentionAfter(t, authorSession, bystanderSession, send, "fin CA1")
+	assert.Equal(t, 1, unreadMentions(t, instanceB, channelID, mentioned), "the mentioned user has one unread mention")
+	assert.Zero(t, unreadMentions(t, instanceB, channelID, bystander), "and the other member none")
 
 	// --- CA4: @everyone sin el permiso queda como texto ---
 	denied := send("@everyone sin permiso")
@@ -134,6 +139,9 @@ func TestIntegration_MentionReachesTheMentionedUserOnTheOtherInstance(t *testing
 	assert.Equal(t, granted, readUntil(t, bystanderSession, realtime.FrameTypeMention)["messageId"], "the one who was not named is told by @everyone")
 	_ = framesUntilCreated(t, mentionedSession, granted)
 	assert.Equal(t, granted, readUntil(t, mentionedSession, realtime.FrameTypeMention)["messageId"])
+	assert.Equal(t, 2, unreadMentions(t, instanceB, channelID, mentioned), "the direct mention and the @everyone: the one without permission does not count")
+	assert.Equal(t, 1, unreadMentions(t, instanceB, channelID, bystander), "only the @everyone")
+	assert.Zero(t, unreadMentions(t, instanceA, channelID, author), "the author's own messages never count")
 
 	// --- Historial: las menciones quedan guardadas ---
 	history := getHistory(t, instanceB, channelID, mentioned)
@@ -150,7 +158,13 @@ func TestIntegration_MentionReachesTheMentionedUserOnTheOtherInstance(t *testing
 	assert.Equal(t, http.StatusOK, status)
 	updated := readUntil(t, bystanderSession, realtime.FrameTypeMessageUpdated)
 	assert.Equal(t, map[string]any{"userIds": []any{bystander}, "roleIds": []any{}, "everyone": false}, updated["mentions"])
-	expectNoMentionAfter(t, authorSession, bystanderSession, send, "fin edición")
+	last := expectNoMentionAfter(t, authorSession, bystanderSession, send, "fin edición")
+	assert.Equal(t, 1, unreadMentions(t, instanceB, channelID, mentioned), "the edit took the mention away from the mentioned user")
+	assert.Equal(t, 2, unreadMentions(t, instanceB, channelID, bystander), "and gave it to the other one, who was not notified live")
+
+	// Marcar el canal como leído deja el contador en cero.
+	require.Equal(t, http.StatusOK, markRead(t, instanceB, channelID, mentioned, last))
+	assert.Zero(t, unreadMentions(t, instanceB, channelID, mentioned))
 }
 
 // joinMember suma a userID al servidor con esos permisos y espera a que la
@@ -232,12 +246,56 @@ func lastOf(frames []map[string]any) map[string]any { return frames[len(frames)-
 // expectNoMentionAfter manda un mensaje de cierre y verifica que, hasta que le
 // llega a observer, no pasó ningún `mention`. Como el aviso sale pegado a su
 // mensaje y el cierre va después, un mention perdido tendría que aparecer antes.
-func expectNoMentionAfter(t *testing.T, _ *websocket.Conn, observer *websocket.Conn, send func(string) string, content string) {
+func expectNoMentionAfter(t *testing.T, _ *websocket.Conn, observer *websocket.Conn, send func(string) string, content string) string {
 	t.Helper()
 	id := send(content)
 	for _, f := range framesUntilCreated(t, observer, id) {
 		assert.NotEqual(t, realtime.FrameTypeMention, f["type"], "nobody should have been notified")
 	}
+	return id
+}
+
+// unreadMentions es el mentionCount que `GET /users/me/unread` le da a userID
+// para channelID.
+func unreadMentions(t *testing.T, instance *serviceInstance, channelID, userID string) int {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, instance.httpURL+"/users/me/unread", nil)
+	require.NoError(t, err)
+	req.Header.Set("X-User-Id", userID)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var body struct {
+		Data []struct {
+			ChannelID         string `json:"channelId"`
+			MentionCount      int    `json:"mentionCount"`
+			NotificationLevel string `json:"notificationLevel"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	for _, item := range body.Data {
+		if item.ChannelID == channelID {
+			assert.Equal(t, "mentions", item.NotificationLevel)
+			return item.MentionCount
+		}
+	}
+	t.Fatalf("channel %s is not in the unread list of %s", channelID, userID)
+	return 0
+}
+
+func markRead(t *testing.T, instance *serviceInstance, channelID, userID, messageID string) int {
+	t.Helper()
+	payload, err := json.Marshal(map[string]string{"messageId": messageID})
+	require.NoError(t, err)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPut,
+		instance.httpURL+"/channels/"+channelID+"/read", bytes.NewReader(payload))
+	require.NoError(t, err)
+	req.Header.Set("X-User-Id", userID)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	return resp.StatusCode
 }
 
 func getHistory(t *testing.T, instance *serviceInstance, channelID, userID string) []map[string]any {
