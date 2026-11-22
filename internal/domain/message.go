@@ -51,6 +51,9 @@ type Message struct {
 	// escritura. Es lo que ordena los avisos de reacciones: dos cambios en el
 	// mismo milisegundo empatarían por fecha.
 	ReactionsVersion int64
+	// Mentions son las menciones ya resueltas del mensaje (SCRUM-47). Un
+	// mensaje anterior a SCRUM-47 no las tiene: ver NoMentions.
+	Mentions Mentions
 }
 
 // NewMessage completa sobre m los campos que asigna el servidor —ID (UUID
