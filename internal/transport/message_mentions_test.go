@@ -292,7 +292,8 @@ func editWith(t *testing.T, auth *memAuth, resolver transport.MentionResolver, c
 	}
 	body, err := json.Marshal(map[string]string{"content": content})
 	require.NoError(t, err)
-	resp := patchMessage(t, auth, store, pub, testUserID, testChannelID, editMessageID, string(body), opts...)
+	// patchMessage cierra el body en t.Cleanup, y quien llama a editWith lo lee.
+	resp := patchMessage(t, auth, store, pub, testUserID, testChannelID, editMessageID, string(body), opts...) //nolint:bodyclose
 	return editResult{resp: resp, store: store, pub: pub}
 }
 
@@ -323,6 +324,7 @@ func TestEditMessage_RemovingTheMark_EmptiesTheMentions(t *testing.T) {
 
 	resp := patchMessage(t, authorWith(canMention), store, pub, testUserID, testChannelID, editMessageID, string(body),
 		transport.WithEditMentions(serverWithMembers()))
+	defer func() { _ = resp.Body.Close() }()
 
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Empty(t, store.msg.Mentions.UserIDs, "the mention is gone with the mark, so it stops counting")
