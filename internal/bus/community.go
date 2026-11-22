@@ -91,11 +91,20 @@ type PermissionsChanged struct {
 
 // MemberPermissions es una entrada de PermissionsChanged, con el permiso de
 // servidor ya resuelto por community: el OR de los roles del miembro, con el
-// owner y ADMINISTRATOR expandidos. chat no rehace ese cálculo ni conoce los
-// roles (ADR-0011).
+// owner y ADMINISTRATOR expandidos. chat no rehace ese cálculo ni sabe qué
+// permite cada rol (ADR-0011).
 type MemberPermissions struct {
 	UserID      string `json:"userId"`
 	Permissions int64  `json:"permissions"`
+	// RoleIDs son los ids de todos los roles que el miembro tiene, el por
+	// defecto incluido (SCRUM-47). chat los usa solo para resolver una mención
+	// a un rol (<@&roleId>) y nunca para decidir un permiso: eso sale de
+	// Permissions.
+	//
+	// Es un puntero para distinguir los dos casos que importan: nil es un
+	// evento publicado antes de SCRUM-47, sin el campo, y no toca los roles ya
+	// guardados; una lista vacía es un miembro sin roles, y sí los reemplaza.
+	RoleIDs *[]string `json:"roleIds,omitempty"`
 	// ChannelOverrides llevaría el permiso efectivo en los canales donde
 	// difiere del de servidor (ADR-0012). Todavía no se usa: SCRUM-66 quedó
 	// para el CP3 y community no lo manda. Se declara para que el payload
@@ -112,7 +121,9 @@ type AuthorizationProjection interface {
 	ApplyChannelCreated(ctx context.Context, ch domain.Channel, occurredAt time.Time) (applied bool, err error)
 	ApplyChannelDeleted(ctx context.Context, channelID string, occurredAt time.Time) (applied bool, err error)
 	ApplyMembership(ctx context.Context, m domain.Membership, occurredAt time.Time) (applied bool, err error)
-	ApplyMemberPermissions(ctx context.Context, serverID, userID string, permissions int64, occurredAt time.Time) (applied bool, err error)
+	// ApplyMemberAccess guarda los permisos del miembro y, si roleIDs no es
+	// nil, sus roles, en la misma escritura y con la misma marca de agua.
+	ApplyMemberAccess(ctx context.Context, serverID, userID string, permissions int64, roleIDs *[]string, occurredAt time.Time) (applied bool, err error)
 	ApplyServerDeleted(ctx context.Context, serverID string, occurredAt time.Time) (applied bool, err error)
 	ApplyServerSuspended(ctx context.Context, serverID string, occurredAt time.Time) (applied bool, err error)
 	ApplyServerReactivated(ctx context.Context, serverID string, occurredAt time.Time) (applied bool, err error)
@@ -247,7 +258,11 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 			if err != nil {
 				return anyApplied, err
 			}
-			applied, err := proj.ApplyMemberPermissions(ctx, serverID, userID, member.Permissions, event.OccurredAt)
+			roleIDs, err := canonicalRoleIDs(event, member.RoleIDs)
+			if err != nil {
+				return anyApplied, err
+			}
+			applied, err := proj.ApplyMemberAccess(ctx, serverID, userID, member.Permissions, roleIDs, event.OccurredAt)
 			if err != nil {
 				return anyApplied, err
 			}
@@ -314,4 +329,23 @@ func canonicalID(event pubsub.Envelope, field, value string) (string, error) {
 		return "", pubsub.Permanent(fmt.Errorf("event %s (%s): %s %q is not a uuid", event.EventID, event.EventType, field, value))
 	}
 	return id.String(), nil
+}
+
+// canonicalRoleIDs valida los roleIds de una entrada y los devuelve en su forma
+// canónica, o nil si el evento no traía el campo (uno publicado antes de
+// SCRUM-47). Un id que no es un UUID es un evento mal formado: no se arregla
+// reintentando.
+func canonicalRoleIDs(event pubsub.Envelope, roleIDs *[]string) (*[]string, error) {
+	if roleIDs == nil {
+		return nil, nil
+	}
+	out := make([]string, 0, len(*roleIDs))
+	for _, raw := range *roleIDs {
+		id, err := canonicalID(event, "members[].roleIds[]", raw)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return &out, nil
 }

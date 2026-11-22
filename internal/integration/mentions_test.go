@@ -42,39 +42,7 @@ import (
 func TestIntegration_MentionReachesTheMentionedUserOnTheOtherInstance(t *testing.T) {
 	testcontainers.SkipIfProviderIsNotHealthy(t)
 
-	ctx := context.Background()
-	suffix := uuid.NewString()[:8]
-
-	mongoContainer, err := tcmongodb.Run(ctx, "mongo:7")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = mongoContainer.Terminate(ctx) })
-
-	rabbitContainer, err := tcrabbitmq.Run(ctx, "rabbitmq:4-management")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = rabbitContainer.Terminate(ctx) })
-
-	mongoURI, err := mongoContainer.ConnectionString(ctx)
-	require.NoError(t, err)
-	amqpURL, err := rabbitContainer.AmqpURL(ctx)
-	require.NoError(t, err)
-
-	t.Setenv("SERVICE_NAME", "chat")
-	t.Setenv("RABBITMQ_URL", amqpURL)
-	t.Setenv("RABBITMQ_EXCHANGE", "discordia.events.chat-itest-"+suffix)
-	t.Setenv("RABBITMQ_DEAD_LETTER_EXCHANGE", "discordia.events.chat-itest-"+suffix+".dlx")
-
-	cfg := config.Config{
-		MongoURI:                    mongoURI,
-		MongoDB:                     "discordia_chat_itest_" + suffix,
-		MongoMaxPoolSize:            20,
-		MongoConnectTimeout:         10 * time.Second,
-		MongoServerSelectionTimeout: 10 * time.Second,
-		MongoOperationTimeout:       10 * time.Second,
-		MaxMessageLength:            2000,
-	}
-
-	instanceA := newServiceInstance(ctx, t, cfg)
-	instanceB := newServiceInstance(ctx, t, cfg)
+	ctx, instanceA, instanceB := twoInstances(t)
 
 	serverID, channelID := uuid.NewString(), uuid.NewString()
 	author, mentioned, bystander := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -165,6 +133,65 @@ func TestIntegration_MentionReachesTheMentionedUserOnTheOtherInstance(t *testing
 	// Marcar el canal como leído deja el contador en cero.
 	require.Equal(t, http.StatusOK, markRead(t, instanceB, channelID, mentioned, last))
 	assert.Zero(t, unreadMentions(t, instanceB, channelID, mentioned))
+}
+
+// twoInstances levanta un Mongo y un RabbitMQ reales y dos instancias de chat
+// contra ellos, con las menciones cableadas igual que en main.go.
+func twoInstances(t *testing.T) (context.Context, *serviceInstance, *serviceInstance) {
+	t.Helper()
+	testcontainers.SkipIfProviderIsNotHealthy(t)
+
+	ctx := context.Background()
+	suffix := uuid.NewString()[:8]
+
+	mongoContainer, err := tcmongodb.Run(ctx, "mongo:7")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mongoContainer.Terminate(ctx) })
+
+	rabbitContainer, err := tcrabbitmq.Run(ctx, "rabbitmq:4-management")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rabbitContainer.Terminate(ctx) })
+
+	mongoURI, err := mongoContainer.ConnectionString(ctx)
+	require.NoError(t, err)
+	amqpURL, err := rabbitContainer.AmqpURL(ctx)
+	require.NoError(t, err)
+
+	t.Setenv("SERVICE_NAME", "chat")
+	t.Setenv("RABBITMQ_URL", amqpURL)
+	t.Setenv("RABBITMQ_EXCHANGE", "discordia.events.chat-itest-"+suffix)
+	t.Setenv("RABBITMQ_DEAD_LETTER_EXCHANGE", "discordia.events.chat-itest-"+suffix+".dlx")
+
+	cfg := config.Config{
+		MongoURI:                    mongoURI,
+		MongoDB:                     "discordia_chat_itest_" + suffix,
+		MongoMaxPoolSize:            20,
+		MongoConnectTimeout:         10 * time.Second,
+		MongoServerSelectionTimeout: 10 * time.Second,
+		MongoOperationTimeout:       10 * time.Second,
+		MaxMessageLength:            2000,
+	}
+	return ctx, newServiceInstance(ctx, t, cfg), newServiceInstance(ctx, t, cfg)
+}
+
+// setRoles publica un permissions-changed de userID con sus roles, como lo
+// manda community, y espera a que la proyección los tenga.
+func setRoles(ctx context.Context, t *testing.T, instance *serviceInstance, serverID, userID string, permissions int64, roles []string) {
+	t.Helper()
+	event, err := pubsub.NewEnvelope(bus.EventPermissionsChanged, "community", bus.PermissionsChanged{
+		ServerID: serverID,
+		Members:  []bus.MemberPermissions{{UserID: userID, Permissions: permissions, RoleIDs: &roles}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, instance.busClient.Publish(ctx, event))
+	require.Eventually(t, func() bool {
+		contexts, err := instance.projection.MentionContext(ctx, userID)
+		if err != nil {
+			return false
+		}
+		got, ok := contexts[serverID]
+		return ok && len(got.RoleIDs) == len(roles)
+	}, 5*time.Second, 50*time.Millisecond, "the projection did not apply the roles in time")
 }
 
 // joinMember suma a userID al servidor con esos permisos y espera a que la
@@ -327,4 +354,67 @@ func patchMessage(ctx context.Context, t *testing.T, instance *serviceInstance, 
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	return resp.StatusCode
+}
+
+// TestIntegration_RoleMentionReachesItsMembersOnTheOtherInstance prueba el CA2
+// de SCRUM-47 de punta a punta: community publica los roles de cada miembro
+// (`roleIds`), el autor menciona un rol en A y quienes lo tienen, mirando
+// desde B, reciben el aviso. Quien no lo tiene, no. Y perder el rol corta el
+// aviso y el contador.
+func TestIntegration_RoleMentionReachesItsMembersOnTheOtherInstance(t *testing.T) {
+	ctx, instanceA, instanceB := twoInstances(t)
+
+	serverID, channelID, mods := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	author, holder, plain := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	member := domain.PermissionViewChannel | domain.PermissionSendMessages
+	seedCommunityState(ctx, t, instanceA.busClient, instanceA.projection, serverID, channelID, author, holder)
+	joinMember(ctx, t, instanceA, serverID, plain, member)
+	setRoles(ctx, t, instanceA, serverID, holder, member, []string{mods})
+	setRoles(ctx, t, instanceA, serverID, plain, member, []string{})
+
+	authorSession := instanceA.connectAs(t, author)
+	holderSession := instanceB.connectAs(t, holder)
+	plainSession := instanceB.connectAs(t, plain)
+	require.Eventually(t, func() bool {
+		return instanceA.hub.HasUser(author) && instanceB.hub.HasUser(holder) && instanceB.hub.HasUser(plain)
+	}, 5*time.Second, 20*time.Millisecond)
+
+	send := func(content string) string {
+		t.Helper()
+		require.NoError(t, authorSession.WriteJSON(map[string]any{
+			"type": realtime.FrameTypeMessageSend, "channelId": channelID,
+			"content": content, "clientMessageId": uuid.NewString(),
+		}))
+		id, _ := readUntil(t, authorSession, realtime.FrameTypeMessageAck)["messageId"].(string)
+		require.NotEmpty(t, id)
+		return id
+	}
+	roleMark := "<@&" + mods + ">"
+
+	// Sin MENTION_EVERYONE el rol queda como texto: nadie recibe nada.
+	text := send("reunión " + roleMark)
+	created := lastOf(framesUntilCreated(t, plainSession, text))
+	assert.Equal(t, []any{}, created["mentions"].(map[string]any)["roleIds"], "the role stays as text without the permission (CA4)")
+	assert.Equal(t, 0, unreadMentions(t, instanceB, channelID, holder))
+	expectNoMentionAfter(t, authorSession, plainSession, send, "fin sin permiso")
+
+	// Con el permiso, el aviso llega a quien tiene el rol (CA2).
+	grantMentionEveryone(ctx, t, instanceA, serverID, author)
+	first := send("equipo " + roleMark)
+	_ = framesUntilCreated(t, plainSession, first)
+	createdForHolder := lastOf(framesUntilCreated(t, holderSession, first))
+	assert.Equal(t, []any{mods}, createdForHolder["mentions"].(map[string]any)["roleIds"])
+	mention := readUntil(t, holderSession, realtime.FrameTypeMention)
+	assert.Equal(t, first, mention["messageId"], "everyone with the role is notified, and after the message")
+	assert.Equal(t, 1, unreadMentions(t, instanceB, channelID, holder), "the mention without permission does not count, this one does")
+	assert.Zero(t, unreadMentions(t, instanceB, channelID, plain), "whoever lacks the role is not mentioned")
+	expectNoMentionAfter(t, authorSession, plainSession, send, "fin con permiso")
+
+	// Perder el rol corta el aviso y el contador, que se calcula al leer.
+	setRoles(ctx, t, instanceA, serverID, holder, member, []string{})
+	_ = send("otra vez " + roleMark)
+	// Lee todo lo que le llegó a quien perdió el rol hasta el mensaje de cierre y
+	// verifica que ninguno fue un `mention`.
+	expectNoMentionAfter(t, authorSession, holderSession, send, "fin sin rol")
+	assert.Zero(t, unreadMentions(t, instanceB, channelID, holder), "and the earlier mention stops counting: the roles are the ones held on read")
 }
