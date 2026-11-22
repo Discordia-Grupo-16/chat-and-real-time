@@ -223,7 +223,8 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 	t.Cleanup(func() { _ = busClient.Close() })
 
 	publisher := bus.NewPublisher(busClient)
-	sendHandler := transport.NewMessageSendHandler(projection, messages, publisher, discardLogger)
+	sendHandler := transport.NewMessageSendHandler(projection, messages, publisher, discardLogger,
+		transport.WithMentions(projection))
 	readStates := transport.NewReadStates(projection, messages, repository.NewReadStateStore(db), publisher, discardLogger)
 
 	mux := http.NewServeMux()
@@ -235,7 +236,8 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 	mux.HandleFunc("PUT /channels/{channelId}/read", readStates.MarkRead)
 	mux.HandleFunc("GET /users/me/unread", readStates.Unread)
 	mux.HandleFunc("PATCH /channels/{channelId}/messages/{messageId}",
-		transport.EditMessage(projection, messages, publisher, cfg.MaxMessageLength, discardLogger))
+		transport.EditMessage(projection, messages, publisher, cfg.MaxMessageLength, discardLogger,
+			transport.WithEditMentions(projection)))
 	mux.HandleFunc("DELETE /channels/{channelId}/messages/{messageId}",
 		transport.DeleteMessage(projection, messages, publisher, discardLogger))
 	mux.HandleFunc("PUT /channels/{channelId}/messages/{messageId}/reactions/{emoji}",

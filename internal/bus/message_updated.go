@@ -74,6 +74,7 @@ func messageUpdatedHandler(out Broadcaster, logger *slog.Logger) pubsub.Handler 
 			AuthorID:  msg.AuthorID,
 			Content:   msg.Content,
 			EditedAt:  msg.EditedAt,
+			Mentions:  normalizedMentions(msg.Mentions),
 		})
 		if err != nil {
 			return pubsub.Permanent(fmt.Errorf("encode message.updated frame: %w", err))

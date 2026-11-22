@@ -40,6 +40,7 @@ emisora en su rol de suscriptora.
 | `InvalidateFrame` | servidor → los suscriptos a un servidor, o todas las conexiones de un usuario (ver "Avisos de UI") | Cuando cambió algo de `community` o `identity` que el cliente tiene cargado. No lleva el dato: el cliente lo vuelve a pedir por HTTP. |
 | `ReadStateUpdatedFrame` | servidor → todas las conexiones del usuario (ver "Estado de lectura") | Cuando el usuario marcó algo como leído desde cualquiera de sus sesiones. Lleva el dato. |
 | `MessageReactionsFrame` | servidor → todas las conexiones de los miembros del servidor del canal, incluido quien reaccionó (ver "Reacciones") | Cuando cambian las reacciones de un mensaje. Lleva la lista completa. |
+| `MentionFrame` | servidor → cada usuario mencionado, o los miembros del servidor con `@everyone` (ver "Menciones") | Cuando se guarda un mensaje que menciona al usuario. Sale después del `message.created`. No lleva contenido. |
 | `ErrorFrame` | servidor → emisor | Si `MessageSendFrame` no pasa validación. Siempre síncrono, nunca pasa por el bus. |
 
 **Por qué existen dos confirmaciones distintas para el emisor** (`ack` y
@@ -289,6 +290,56 @@ SCRUM-49):
   recibió el frame ve las reacciones al volver a pedir el historial, que trae
   `reactions` y `reactionsVersion` en cada mensaje.
 
+## Menciones
+
+El cliente escribe las marcas dentro del `content` y `chat` las resuelve al
+guardar el mensaje (SCRUM-47):
+
+- `<@userId>`: un usuario. Cuenta si es miembro activo con `VIEW_CHANNEL`.
+- `<@&roleId>`: un rol. Cuenta solo si el autor tiene `MENTION_EVERYONE`.
+- `@everyone`: todo el canal. Cuenta solo si el autor tiene `MENTION_EVERYONE` y
+  no lo sigue una letra, un número o `_`.
+
+El resultado va en `mentions` (`{ userIds, roleIds, everyone }`), en el `message.ack`
+del emisor, en el `message.created` y en el historial. Las listas son `[]` y
+nunca `null`.
+
+```json
+{
+  "type": "mention",
+  "messageId": "e5f6…",
+  "channelId": "c3d4…",
+  "serverId": "0f4e…",
+  "authorId": "a1b2…",
+  "createdAt": "2026-11-22T15:04:05.123Z"
+}
+```
+
+- **Sin permiso no es un error (CA4).** `@everyone` y las menciones a roles de
+  quien no tiene `MENTION_EVERYONE` quedan como texto: el mensaje se envía, el
+  `content` queda como se escribió y no aparecen en `mentions`. Mencionar a
+  alguien que no ve el canal tampoco es un error.
+- **Topes.** Más de 20 usuarios o 5 roles distintos rechazan el envío con
+  `TOO_MANY_MENTIONS`. Se cuenta sobre el texto, antes de resolver nada: el
+  mismo mensaje da siempre el mismo resultado. Repetir una marca no suma.
+- **Quién resuelve.** La instancia que guarda el mensaje, una sola vez: resolver
+  un rol es una consulta a la proyección. Publica `chat.message.sent` con
+  `mentions` y `mentionedUserIds` (los usuarios a avisar, sin el autor), y cada
+  instancia solo los reparte.
+- **Quién recibe el `mention`.** Con mención directa o por un rol, cada usuario
+  de `mentionedUserIds` por `SendToUser`. Con `@everyone`, `Broadcast` del
+  servidor, para que el evento no crezca con el tamaño del servidor; el cliente
+  descarta el suyo si es el autor.
+- **Va después del `message.created`.** Los dos salen del mismo consumer, en ese
+  orden: cuando le llega el aviso, el cliente ya tiene el mensaje.
+- **Editar recalcula, pero no avisa.** `message.updated` trae `mentions` nuevos
+  para que los clientes vuelvan a resaltar, y no hay `mention`. Los permisos son
+  los que el autor tiene al editar.
+- **Idempotencia.** El cliente cuenta `messageId` distintos, así que un `mention`
+  repetido no suma dos veces.
+- **No se repone.** Una sesión desconectada no recibe el `mention`. Al reconectar,
+  `GET /users/me/unread` trae el `mentionCount` de cada canal.
+
 ## Ciclo de vida de un `MessageSendFrame`
 
 1. Llega por el socket del emisor.
@@ -347,6 +398,7 @@ que se lee de Mongo, son iguales.
 | `FORBIDDEN` | El emisor no es miembro activo del servidor dueño del canal, o no tiene `SEND_MESSAGES` ahí (CA3, ADR-0011). | No reintentable hasta que cambie la membresía o el permiso. |
 | `EMPTY_MESSAGE` | `content` vacío o solo espacios (CA2). | Reintentable con contenido no vacío. |
 | `MESSAGE_TOO_LONG` | `content` excede `MAX_MESSAGE_LENGTH` (CA4). | Reintentable recortando a `details.maxLength`. |
+| `TOO_MANY_MENTIONS` | El `content` menciona a más de 20 usuarios o 5 roles distintos (SCRUM-47). No se guarda nada. | Reintentable con menos menciones. |
 | `INTERNAL_ERROR` | Falla leyendo la proyección o persistiendo en Mongo. | Reintentable (mismo `clientMessageId`, ver idempotencia). |
 
 ## Voz

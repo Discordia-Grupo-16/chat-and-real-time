@@ -1,0 +1,272 @@
+package integration
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+	tcmongodb "github.com/testcontainers/testcontainers-go/modules/mongodb"
+	tcrabbitmq "github.com/testcontainers/testcontainers-go/modules/rabbitmq"
+
+	"github.com/Discordia-Grupo-16/pubsub"
+
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/config"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
+)
+
+// TestIntegration_MentionReachesTheMentionedUserOnTheOtherInstance prueba
+// SCRUM-47 de punta a punta con dos instancias reales. El autor escribe en A;
+// el mencionado y alguien que no lo es miran desde B.
+//
+//   - CA1: el mencionado recibe el frame `mention`, después del mensaje, y el
+//     otro no.
+//   - CA4: sin MENTION_EVERYONE, @everyone queda como texto y no avisa a nadie.
+//   - CA3: con el permiso, @everyone avisa a todos.
+//   - El historial trae las menciones, y editar las recalcula sin avisar.
+//
+// El CA2 (rol) no está acá: necesita el `roleIds` de community, que llega con
+// su propio PR.
+func TestIntegration_MentionReachesTheMentionedUserOnTheOtherInstance(t *testing.T) {
+	testcontainers.SkipIfProviderIsNotHealthy(t)
+
+	ctx := context.Background()
+	suffix := uuid.NewString()[:8]
+
+	mongoContainer, err := tcmongodb.Run(ctx, "mongo:7")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mongoContainer.Terminate(ctx) })
+
+	rabbitContainer, err := tcrabbitmq.Run(ctx, "rabbitmq:4-management")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rabbitContainer.Terminate(ctx) })
+
+	mongoURI, err := mongoContainer.ConnectionString(ctx)
+	require.NoError(t, err)
+	amqpURL, err := rabbitContainer.AmqpURL(ctx)
+	require.NoError(t, err)
+
+	t.Setenv("SERVICE_NAME", "chat")
+	t.Setenv("RABBITMQ_URL", amqpURL)
+	t.Setenv("RABBITMQ_EXCHANGE", "discordia.events.chat-itest-"+suffix)
+	t.Setenv("RABBITMQ_DEAD_LETTER_EXCHANGE", "discordia.events.chat-itest-"+suffix+".dlx")
+
+	cfg := config.Config{
+		MongoURI:                    mongoURI,
+		MongoDB:                     "discordia_chat_itest_" + suffix,
+		MongoMaxPoolSize:            20,
+		MongoConnectTimeout:         10 * time.Second,
+		MongoServerSelectionTimeout: 10 * time.Second,
+		MongoOperationTimeout:       10 * time.Second,
+		MaxMessageLength:            2000,
+	}
+
+	instanceA := newServiceInstance(ctx, t, cfg)
+	instanceB := newServiceInstance(ctx, t, cfg)
+
+	serverID, channelID := uuid.NewString(), uuid.NewString()
+	author, mentioned, bystander := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	// Los tres entran con VIEW_CHANNEL y SEND_MESSAGES, sin MENTION_EVERYONE.
+	seedCommunityState(ctx, t, instanceA.busClient, instanceA.projection, serverID, channelID, author, mentioned)
+	joinMember(ctx, t, instanceA, serverID, bystander, domain.PermissionViewChannel|domain.PermissionSendMessages)
+
+	authorSession := instanceA.connectAs(t, author)
+	mentionedSession := instanceB.connectAs(t, mentioned)
+	bystanderSession := instanceB.connectAs(t, bystander)
+	require.Eventually(t, func() bool {
+		return instanceA.hub.HasUser(author) && instanceB.hub.HasUser(mentioned) && instanceB.hub.HasUser(bystander)
+	}, 5*time.Second, 20*time.Millisecond)
+
+	send := func(content string) string {
+		t.Helper()
+		require.NoError(t, authorSession.WriteJSON(map[string]any{
+			"type": realtime.FrameTypeMessageSend, "channelId": channelID,
+			"content": content, "clientMessageId": uuid.NewString(),
+		}))
+		ack := readUntil(t, authorSession, realtime.FrameTypeMessageAck)
+		id, _ := ack["messageId"].(string)
+		require.NotEmpty(t, id)
+		return id
+	}
+
+	// --- CA1: la mención a un usuario ---
+	first := send("hola <@" + mentioned + "> mirá esto")
+
+	seen := framesUntilCreated(t, mentionedSession, first)
+	assert.Equal(t, []string{realtime.FrameTypeMessageCreated}, typesOf(seen), "the mention comes after the message")
+	mention := readUntil(t, mentionedSession, realtime.FrameTypeMention)
+	assert.Equal(t, first, mention["messageId"])
+	assert.Equal(t, author, mention["authorId"])
+	assert.Equal(t, channelID, mention["channelId"])
+	assert.Equal(t, serverID, mention["serverId"])
+
+	created := lastOf(seen)
+	assert.Equal(t, map[string]any{"userIds": []any{mentioned}, "roleIds": []any{}, "everyone": false}, created["mentions"],
+		"the message carries what was resolved, so every client highlights it")
+
+	// El otro miembro recibe el mensaje, pero ningún mention: el aviso es de
+	// quien fue nombrado.
+	assert.NotContains(t, typesOf(framesUntilCreated(t, bystanderSession, first)), realtime.FrameTypeMention)
+	expectNoMentionAfter(t, authorSession, bystanderSession, send, "fin CA1")
+
+	// --- CA4: @everyone sin el permiso queda como texto ---
+	denied := send("@everyone sin permiso")
+	deniedCreated := lastOf(framesUntilCreated(t, bystanderSession, denied))
+	assert.Equal(t, "@everyone sin permiso", deniedCreated["content"], "the text stays as the author wrote it")
+	assert.Equal(t, false, deniedCreated["mentions"].(map[string]any)["everyone"])
+	_ = framesUntilCreated(t, mentionedSession, denied)
+	expectNoMentionAfter(t, authorSession, bystanderSession, send, "fin CA4")
+
+	// --- CA3: con MENTION_EVERYONE avisa a todos ---
+	grantMentionEveryone(ctx, t, instanceA, serverID, author)
+	granted := send("@everyone ahora sí")
+	grantedCreated := lastOf(framesUntilCreated(t, bystanderSession, granted))
+	assert.Equal(t, true, grantedCreated["mentions"].(map[string]any)["everyone"])
+	assert.Equal(t, granted, readUntil(t, bystanderSession, realtime.FrameTypeMention)["messageId"], "the one who was not named is told by @everyone")
+	_ = framesUntilCreated(t, mentionedSession, granted)
+	assert.Equal(t, granted, readUntil(t, mentionedSession, realtime.FrameTypeMention)["messageId"])
+
+	// --- Historial: las menciones quedan guardadas ---
+	history := getHistory(t, instanceB, channelID, mentioned)
+	byID := map[string]map[string]any{}
+	for _, m := range history {
+		byID[m["messageId"].(string)] = m["mentions"].(map[string]any)
+	}
+	assert.Equal(t, []any{mentioned}, byID[first]["userIds"])
+	assert.Equal(t, true, byID[granted]["everyone"])
+	assert.Equal(t, false, byID[denied]["everyone"])
+
+	// --- Editar recalcula, pero no avisa ---
+	status := patchMessage(ctx, t, instanceB, channelID, first, author, "ahora solo <@"+bystander+">")
+	assert.Equal(t, http.StatusOK, status)
+	updated := readUntil(t, bystanderSession, realtime.FrameTypeMessageUpdated)
+	assert.Equal(t, map[string]any{"userIds": []any{bystander}, "roleIds": []any{}, "everyone": false}, updated["mentions"])
+	expectNoMentionAfter(t, authorSession, bystanderSession, send, "fin edición")
+}
+
+// joinMember suma a userID al servidor con esos permisos y espera a que la
+// proyección lo vea.
+func joinMember(ctx context.Context, t *testing.T, instance *serviceInstance, serverID, userID string, permissions int64) {
+	t.Helper()
+	publish := func(eventType string, data any) {
+		event, err := pubsub.NewEnvelope(eventType, "community", data)
+		require.NoError(t, err)
+		require.NoError(t, instance.busClient.Publish(ctx, event))
+	}
+	publish(bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID, UserID: userID})
+	publish(bus.EventPermissionsChanged, bus.PermissionsChanged{
+		ServerID: serverID,
+		Members:  []bus.MemberPermissions{{UserID: userID, Permissions: permissions}},
+	})
+	require.Eventually(t, func() bool {
+		ok, err := instance.projection.CanViewServer(ctx, serverID, userID)
+		return err == nil && ok
+	}, 5*time.Second, 50*time.Millisecond, "the projection did not see the new member in time")
+}
+
+func grantMentionEveryone(ctx context.Context, t *testing.T, instance *serviceInstance, serverID, userID string) {
+	t.Helper()
+	event, err := pubsub.NewEnvelope(bus.EventPermissionsChanged, "community", bus.PermissionsChanged{
+		ServerID: serverID,
+		Members: []bus.MemberPermissions{{
+			UserID:      userID,
+			Permissions: domain.PermissionViewChannel | domain.PermissionSendMessages | domain.PermissionMentionEveryone,
+		}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, instance.busClient.Publish(ctx, event))
+	require.Eventually(t, func() bool {
+		perms, err := instance.projection.MemberPermissions(ctx, serverID, userID)
+		return err == nil && domain.HasPermission(perms, domain.PermissionMentionEveryone)
+	}, 5*time.Second, 50*time.Millisecond, "the projection did not apply the new permissions in time")
+}
+
+// readUntil lee frames hasta el primero de ese tipo y lo devuelve, salteando
+// los demás (los avisos `invalidate` de dar permisos, por ejemplo).
+func readUntil(t *testing.T, conn *websocket.Conn, frameType string) map[string]any {
+	t.Helper()
+	for {
+		frame := readFrame(t, conn)
+		if frame["type"] == frameType {
+			return frame
+		}
+	}
+}
+
+// framesUntilCreated lee frames hasta el message.created de messageID y
+// devuelve los que vio antes y él, sin los `invalidate`, que no son del caso.
+func framesUntilCreated(t *testing.T, conn *websocket.Conn, messageID string) []map[string]any {
+	t.Helper()
+	var seen []map[string]any
+	for {
+		frame := readFrame(t, conn)
+		if frame["type"] == realtime.FrameTypeInvalidate {
+			continue
+		}
+		seen = append(seen, frame)
+		if frame["type"] == realtime.FrameTypeMessageCreated && frame["messageId"] == messageID {
+			return seen
+		}
+	}
+}
+
+func typesOf(frames []map[string]any) []string {
+	types := make([]string, len(frames))
+	for i, f := range frames {
+		types[i], _ = f["type"].(string)
+	}
+	return types
+}
+
+func lastOf(frames []map[string]any) map[string]any { return frames[len(frames)-1] }
+
+// expectNoMentionAfter manda un mensaje de cierre y verifica que, hasta que le
+// llega a observer, no pasó ningún `mention`. Como el aviso sale pegado a su
+// mensaje y el cierre va después, un mention perdido tendría que aparecer antes.
+func expectNoMentionAfter(t *testing.T, _ *websocket.Conn, observer *websocket.Conn, send func(string) string, content string) {
+	t.Helper()
+	id := send(content)
+	for _, f := range framesUntilCreated(t, observer, id) {
+		assert.NotEqual(t, realtime.FrameTypeMention, f["type"], "nobody should have been notified")
+	}
+}
+
+func getHistory(t *testing.T, instance *serviceInstance, channelID, userID string) []map[string]any {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet,
+		instance.httpURL+"/api/v1/channels/"+channelID+"/messages", nil)
+	require.NoError(t, err)
+	req.Header.Set("X-User-Id", userID)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var body struct {
+		Data []map[string]any `json:"data"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	return body.Data
+}
+
+func patchMessage(ctx context.Context, t *testing.T, instance *serviceInstance, channelID, messageID, userID, content string) int {
+	t.Helper()
+	payload, err := json.Marshal(map[string]string{"content": content})
+	require.NoError(t, err)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch,
+		instance.httpURL+"/channels/"+channelID+"/messages/"+messageID, bytes.NewReader(payload))
+	require.NoError(t, err)
+	req.Header.Set("X-User-Id", userID)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}

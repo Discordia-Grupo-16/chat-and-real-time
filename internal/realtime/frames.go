@@ -13,6 +13,9 @@ const (
 	// FrameTypeMessageCreated es el discriminador de MessageCreatedFrame.
 	FrameTypeMessageCreated = "message.created"
 
+	// FrameTypeMention es el discriminador de MentionFrame (SCRUM-47).
+	FrameTypeMention = "mention"
+
 	// FrameTypeMessageUpdated es el discriminador de MessageUpdatedFrame.
 	FrameTypeMessageUpdated = "message.updated"
 
@@ -127,6 +130,24 @@ type MessageCreatedFrame struct {
 	Content         string    `json:"content"`
 	CreatedAt       time.Time `json:"createdAt"`
 	ClientMessageID string    `json:"clientMessageId"`
+	// Mentions son las menciones que quedaron guardadas (SCRUM-47). El cliente
+	// resalta con ellas el mensaje; el aviso es el MentionFrame, aparte.
+	Mentions Mentions `json:"mentions"`
+}
+
+// MentionFrame es la "notificación destacada" en vivo de una mención
+// (SCRUM-47). Se empuja a cada usuario mencionado, o por servidor si el mensaje
+// usa @everyone, cuando una instancia recibe chat.message.sent del bus. No lo
+// genera una edición. No lleva el contenido: el cliente ya tiene el mensaje por
+// el message.created, que sale antes. Su forma es la de
+// `components/schemas/MentionFrame` de openapi.yaml.
+type MentionFrame struct {
+	Type      string    `json:"type"`
+	MessageID string    `json:"messageId"`
+	ChannelID string    `json:"channelId"`
+	ServerID  string    `json:"serverId"`
+	AuthorID  string    `json:"authorId"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 // MessageUpdatedFrame es el frame que se empuja a cada cliente suscripto al
@@ -142,6 +163,9 @@ type MessageUpdatedFrame struct {
 	AuthorID  string    `json:"authorId"`
 	Content   string    `json:"content"`
 	EditedAt  time.Time `json:"editedAt"`
+	// Mentions son las menciones recalculadas con el contenido nuevo
+	// (SCRUM-47). Editar no avisa: no hay MentionFrame.
+	Mentions Mentions `json:"mentions"`
 }
 
 // MessageDeletedFrame es el frame que se empuja a cada cliente suscripto al
