@@ -170,12 +170,14 @@ func newNotifFixture(t *testing.T) *notifFixture {
 }
 
 // do manda el pedido como testUserID, con un correlationId conocido.
-func (f *notifFixture) do(t *testing.T, method, path, body string) (*http.Response, string) {
+func (f *notifFixture) do(t *testing.T, method, path, body string) (httpReply, string) {
 	t.Helper()
 	return f.doAs(t, testUserID, method, path, body)
 }
 
-func (f *notifFixture) doAs(t *testing.T, user, method, path, body string) (*http.Response, string) {
+// doAs ya leyó y cerró el body, así que devuelve un httpReply y nadie tiene que
+// cerrarlo.
+func (f *notifFixture) doAs(t *testing.T, user, method, path, body string) (httpReply, string) {
 	t.Helper()
 	req, err := http.NewRequest(method, f.srv.URL+path, strings.NewReader(body))
 	require.NoError(t, err)
@@ -185,10 +187,10 @@ func (f *notifFixture) doAs(t *testing.T, user, method, path, body string) (*htt
 	req.Header.Set("X-Correlation-Id", "corr-notif-1")
 	res, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = res.Body.Close() })
+	defer res.Body.Close()
 	raw, err := io.ReadAll(res.Body)
 	require.NoError(t, err)
-	return res, string(raw)
+	return httpReply{StatusCode: res.StatusCode, Header: res.Header}, string(raw)
 }
 
 func decodeEntry(t *testing.T, raw string) realtime.NotificationSettingEntry {
