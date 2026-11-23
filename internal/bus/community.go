@@ -127,6 +127,17 @@ type AuthorizationProjection interface {
 	ApplyServerDeleted(ctx context.Context, serverID string, occurredAt time.Time) (applied bool, err error)
 	ApplyServerSuspended(ctx context.Context, serverID string, occurredAt time.Time) (applied bool, err error)
 	ApplyServerReactivated(ctx context.Context, serverID string, occurredAt time.Time) (applied bool, err error)
+
+	// Los ajustes de notificación son de chat (SCRUM-78), pero se borran según
+	// lo que cuentan estos eventos. Se declaran acá y no en otra interfaz para
+	// que un implementador que se olvide de ellos no compile.
+	//
+	// ForgetMemberNotificationSettings borra los ajustes de userID en serverID,
+	// el del servidor y los de sus canales, solo si la membresía guardada no
+	// está activa. Los otros dos borran sin mirar nada: lo borrado no vuelve.
+	ForgetMemberNotificationSettings(ctx context.Context, serverID, userID string) error
+	ForgetServerNotificationSettings(ctx context.Context, serverID string) error
+	ForgetChannelNotificationSettings(ctx context.Context, channelID string) error
 }
 
 // SubscribeCommunityProjection registra el consumer de la proyección de
@@ -199,7 +210,14 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 		if err != nil {
 			return false, err
 		}
-		return proj.ApplyChannelDeleted(ctx, channelID, event.OccurredAt)
+		applied, err := proj.ApplyChannelDeleted(ctx, channelID, event.OccurredAt)
+		if err != nil {
+			return false, err
+		}
+		// Aunque el evento sea viejo o repetido (applied=false): borrar de nuevo
+		// no cambia nada, y atarlo a applied perdería el borrado si falló la
+		// primera vez y pubsub reintenta (ya no aplica nada en el reintento).
+		return applied, proj.ForgetChannelNotificationSettings(ctx, channelID)
 
 	case EventMemberJoined, EventMemberLeft:
 		var data MemberChanged
@@ -225,6 +243,17 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 		}, event.OccurredAt)
 		if err != nil {
 			return false, err
+		}
+
+		// Al dejar el servidor, sea por irse, por una expulsión o por un baneo,
+		// se borran los ajustes de notificación: si vuelve, arranca de cero.
+		// Mira la membresía guardada y no el evento, así un left viejo que llega
+		// después de un joined nuevo no borra lo que el usuario guardó al volver,
+		// y un fallo se reintenta aunque ApplyMembership ya no aplique nada.
+		if event.EventType == EventMemberLeft {
+			if err := proj.ForgetMemberNotificationSettings(ctx, serverID, userID); err != nil {
+				return applied, err
+			}
 		}
 
 		// Relevo a todas las instancias, para que la que tiene al usuario
@@ -287,7 +316,13 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 		if err != nil {
 			return false, err
 		}
-		return proj.ApplyServerDeleted(ctx, serverID, event.OccurredAt)
+		applied, err := proj.ApplyServerDeleted(ctx, serverID, event.OccurredAt)
+		if err != nil {
+			return false, err
+		}
+		// Sin mirar applied, por lo mismo que en channel.deleted. Un servidor
+		// suspendido, en cambio, no borra nada: se puede reactivar.
+		return applied, proj.ForgetServerNotificationSettings(ctx, serverID)
 
 	case EventServerSuspended:
 		var data ServerSuspended
