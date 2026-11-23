@@ -47,12 +47,13 @@ func main() {
 
 	db := client.Database(cfg.MongoDB)
 	if err := repository.EnsureIndexes(ctx, db, repository.IndexSpecs{
-		repository.MessagesCollection:      repository.MessagesIndexes(),
-		repository.MembershipsCollection:   repository.MembershipsIndexes(),
-		repository.ChannelsCollection:      repository.ChannelsIndexes(),
-		repository.ReadStatesCollection:    repository.ReadStatesIndexes(),
-		repository.VoiceSessionsCollection: repository.VoiceSessionsIndexes(),
-		repository.VoiceRoomsCollection:    repository.VoiceRoomsIndexes(),
+		repository.MessagesCollection:             repository.MessagesIndexes(),
+		repository.MembershipsCollection:          repository.MembershipsIndexes(),
+		repository.ChannelsCollection:             repository.ChannelsIndexes(),
+		repository.ReadStatesCollection:           repository.ReadStatesIndexes(),
+		repository.NotificationSettingsCollection: repository.NotificationSettingsIndexes(),
+		repository.VoiceSessionsCollection:        repository.VoiceSessionsIndexes(),
+		repository.VoiceRoomsCollection:           repository.VoiceRoomsIndexes(),
 	}); err != nil {
 		logger.Error("mongo ensure indexes failed", "error", err)
 		os.Exit(1)
