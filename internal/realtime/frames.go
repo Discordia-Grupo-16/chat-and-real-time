@@ -33,6 +33,10 @@ const (
 
 	// FrameTypeReadStateUpdated es el discriminador de ReadStateUpdatedFrame.
 	FrameTypeReadStateUpdated = "read-state.updated"
+
+	// FrameTypeNotificationSettingsUpdated es el discriminador de
+	// NotificationSettingsUpdatedFrame.
+	FrameTypeNotificationSettingsUpdated = "notification-settings.updated"
 )
 
 // Recursos de InvalidateFrame.Resources (ADR-0017): lo que el cliente tiene
@@ -255,6 +259,20 @@ type NotificationSettingEntry struct {
 	Level     *string   `json:"level"`
 	Muted     bool      `json:"muted"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// NotificationSettingsUpdatedFrame le cuenta a las sesiones de un usuario que
+// cambió uno de sus ajustes de notificación desde otra (SCRUM-78). Como
+// ReadStateUpdatedFrame lleva el dato y no es un invalidate: los ajustes son de
+// chat y no hay otra fuente a la que volver a pedirlos (ADR-0017). Forma:
+// `components/schemas/NotificationSettingsUpdatedFrame` en openapi.yaml.
+//
+// UserID no viaja: el hub lo usa para elegir a quién se lo manda, y el cliente
+// ya sabe quién es.
+type NotificationSettingsUpdatedFrame struct {
+	Type    string                   `json:"type"`
+	UserID  string                   `json:"-"`
+	Setting NotificationSettingEntry `json:"setting"`
 }
 
 // ErrorFrame es el rechazo de un MessageSendFrame, siempre al mismo socket
