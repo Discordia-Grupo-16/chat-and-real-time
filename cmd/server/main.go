@@ -126,8 +126,9 @@ func main() {
 		transport.WithReadStates(readStateStore),
 		transport.WithMentions(projection),
 	)
-	readStates := transport.NewReadStates(projection, messageStore, readStateStore, publisher, logger)
 	notificationStore := repository.NewNotificationSettingStore(db)
+	readStates := transport.NewReadStates(projection, messageStore, readStateStore, publisher, logger,
+		transport.WithNotificationSettings(notificationStore))
 	notificationSettings := transport.NewNotificationSettings(projection, notificationStore, publisher, logger)
 
 	mux := http.NewServeMux()
