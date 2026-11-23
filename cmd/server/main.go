@@ -127,6 +127,8 @@ func main() {
 		transport.WithMentions(projection),
 	)
 	readStates := transport.NewReadStates(projection, messageStore, readStateStore, publisher, logger)
+	notificationStore := repository.NewNotificationSettingStore(db)
+	notificationSettings := transport.NewNotificationSettings(projection, notificationStore, publisher, logger)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)
@@ -164,6 +166,11 @@ func main() {
 	mux.HandleFunc("GET /users/me/unread", readStates.Unread)
 	mux.HandleFunc("PUT /channels/{channelId}/read", readStates.MarkRead)
 	mux.HandleFunc("PUT /users/me/read-all", readStates.MarkAllRead)
+	mux.HandleFunc("GET /users/me/notification-settings", notificationSettings.List)
+	mux.HandleFunc("PUT /users/me/notification-settings/servers/{serverId}", notificationSettings.PutServer)
+	mux.HandleFunc("DELETE /users/me/notification-settings/servers/{serverId}", notificationSettings.DeleteServer)
+	mux.HandleFunc("PUT /users/me/notification-settings/channels/{channelId}", notificationSettings.PutChannel)
+	mux.HandleFunc("DELETE /users/me/notification-settings/channels/{channelId}", notificationSettings.DeleteChannel)
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,

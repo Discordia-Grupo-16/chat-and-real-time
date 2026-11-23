@@ -240,6 +240,23 @@ type ReadStateUpdatedFrame struct {
 	States []ReadStateEntry `json:"states"`
 }
 
+// NotificationSettingEntry es un ajuste de notificación de un usuario (SCRUM-77
+// y SCRUM-78): lo que devuelven el GET y los PUT, y lo que lleva el relevo a
+// las otras sesiones. Forma: `components/schemas/NotificationSetting` en
+// openapi.yaml.
+//
+// Level es nil cuando hereda, y sale como null: el cliente distingue "hereda"
+// de "no hay ajuste". Un DELETE llega como un ajuste con level null y muted
+// false, que equivale al valor por defecto.
+type NotificationSettingEntry struct {
+	ScopeType string    `json:"scopeType"`
+	ScopeID   string    `json:"scopeId"`
+	ServerID  string    `json:"serverId"`
+	Level     *string   `json:"level"`
+	Muted     bool      `json:"muted"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
 // ErrorFrame es el rechazo de un MessageSendFrame, siempre al mismo socket
 // que lo mandó y siempre síncrono (nunca pasa por el bus). Forma:
 // `components/schemas/ErrorFrame` en openapi.yaml.
