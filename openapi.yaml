@@ -432,14 +432,17 @@ paths:
         Una vez abierto el socket, los frames que viajan por él son
         `MessageSendFrame` (cliente → servidor) y
         `MessageAckFrame` / `MessageCreatedFrame` / `MessageUpdatedFrame` /
-        `MessageDeletedFrame` / `MentionFrame` / `InvalidateFrame` / `ReadStateUpdatedFrame` / `ErrorFrame` (servidor → cliente). Un cliente ignora los frames de
+        `MessageDeletedFrame` / `MentionFrame` / `InvalidateFrame` / `ReadStateUpdatedFrame` / `NotificationSettingsUpdatedFrame` / `ErrorFrame` (servidor → cliente). Un cliente ignora los frames de
         un `type` que no conoce, así que sumar frames no rompe a los viejos. Ver
         [`arquitectura/protocolo-tiempo-real.md`](arquitectura/protocolo-tiempo-real.md)
         para la máquina de estados completa.
 
         Frames que `chat` envía por esta conexión además de los mensajes:
         `VoiceParticipantsUpdatedFrame` (`voice-participants.updated`,
-        SCRUM-54), cuando cambia quién está conectado a un canal de voz.
+        SCRUM-54), cuando cambia quién está conectado a un canal de voz; y
+        `NotificationSettingsUpdatedFrame` (`notification-settings.updated`,
+        SCRUM-78), a las sesiones del propio usuario cuando cambia una de sus
+        preferencias de notificación.
 
         Menciones (SCRUM-47): el cliente escribe las marcas dentro del
         `content` (`<@userId>`, `<@&roleId>` y `@everyone`, ver `Mentions`) y
@@ -604,9 +607,12 @@ paths:
 
         Menciones (SCRUM-47, y CA3 de SCRUM-75): cada canal trae `mentionCount`,
         cuántos mensajes sin leer mencionan al usuario, y `notificationLevel`,
-        el nivel de aviso que rige en el canal. Un canal leído trae `0`. Un
-        canal silenciado seguirá trayendo `unread` y `mentionCount` reales:
-        silenciar no marca nada como leído.
+        el nivel de aviso que rige en el canal, ya resuelto entre el canal, el
+        servidor y el silencio (SCRUM-77 y SCRUM-78, ver `NotificationSetting`).
+        Lo que se destaca lo decide el cliente con esos dos campos y `unread`
+        (ver `NotificationLevel`). Un canal leído trae `0`. Un canal silenciado
+        sigue trayendo `unread` y `mentionCount` reales: silenciar no marca
+        nada como leído (CA1 de SCRUM-77).
       operationId: getUnread
       parameters:
         - $ref: '#/components/parameters/XUserId'
@@ -794,6 +800,238 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
+  /users/me/notification-settings:
+    get:
+      summary: Preferencias de notificación del usuario
+      description: >
+        SCRUM-78 y SCRUM-77. Devuelve solo los ajustes que el usuario guardó,
+        de servidores donde sigue siendo miembro activo. Un canal o un
+        servidor que no aparece usa el valor por defecto: nivel heredado y
+        sin silenciar.
+      operationId: listNotificationSettings
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+      responses:
+        '200':
+          description: Los ajustes guardados, en cualquier orden.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/NotificationSetting'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /users/me/notification-settings/servers/{serverId}:
+    put:
+      summary: Guardar la preferencia de un servidor
+      description: >
+        SCRUM-78 (CA1) y SCRUM-77 (CA2 y CA3). Reemplaza el ajuste del
+        usuario para el servidor: el body lleva los dos campos siempre.
+        Silenciar es `muted: true` y reactivar es `muted: false`, sin tocar
+        `level`. Es idempotente: guardar lo mismo responde `200` y no
+        publica nada. Si cambió, `chat` publica
+        `chat.notification-settings.updated` para las otras sesiones del
+        usuario.
+      operationId: putServerNotificationSetting
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ServerId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationSettingRequest'
+      responses:
+        '200':
+          description: El ajuste guardado.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/NotificationSetting'
+        '400':
+          description: >
+            `serverId` no es un UUID, el body no es JSON, falta un campo o
+            `level` no es uno de los valores permitidos.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: El usuario no es miembro activo del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      summary: Volver al valor por defecto en un servidor
+      description: >
+        Borra el ajuste del servidor: vuelve al nivel por defecto y sin
+        silenciar. No toca los ajustes de los canales del servidor. Es
+        idempotente: si no había ajuste, responde `204` y no publica nada.
+      operationId: deleteServerNotificationSetting
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ServerId'
+      responses:
+        '204':
+          description: El servidor usa el valor por defecto.
+        '400':
+          description: '`serverId` no es un UUID.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: El usuario no es miembro activo del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /users/me/notification-settings/channels/{channelId}:
+    put:
+      summary: Guardar la preferencia de un canal
+      description: >
+        SCRUM-78 (CA1 y CA2) y SCRUM-77 (CA1 y CA3). Igual que el del
+        servidor, para un canal de texto donde el usuario tiene
+        `VIEW_CHANNEL`. El ajuste del canal gana sobre el del servidor,
+        salvo el silencio del servidor, que apaga todos sus canales (ver
+        `NotificationSetting`).
+      operationId: putChannelNotificationSetting
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ChannelId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationSettingRequest'
+      responses:
+        '200':
+          description: El ajuste guardado.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/NotificationSetting'
+        '400':
+          description: >
+            `channelId` no es un UUID, el canal no es de texto, el body no es
+            JSON, falta un campo o `level` no es uno de los valores
+            permitidos.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >
+            El usuario no es miembro activo del servidor del canal, o le falta
+            `VIEW_CHANNEL`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: El canal no existe o fue borrado.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      summary: Volver a heredar del servidor en un canal
+      description: >
+        Borra el ajuste del canal: vuelve a regir el del servidor. Es
+        idempotente: si no había ajuste, responde `204` y no publica nada.
+        No pide `VIEW_CHANNEL`, para que quien perdió el acceso pueda limpiar
+        lo que guardó.
+      operationId: deleteChannelNotificationSetting
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ChannelId'
+      responses:
+        '204':
+          description: El canal hereda la preferencia del servidor.
+        '400':
+          description: '`channelId` no es un UUID.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
 
 components:
   securitySchemes:
@@ -1565,12 +1803,106 @@ components:
             al que acaba de entrar. Se cuenta hasta 100, y el cliente muestra
             "99+".
         notificationLevel:
-          type: string
-          enum: [all, mentions, none]
+          allOf:
+            - $ref: '#/components/schemas/NotificationLevel'
           description: >
-            El nivel de aviso que rige en el canal. Hasta que exista SCRUM-78
-            vale siempre `mentions`, el valor por defecto: el campo está desde
-            SCRUM-47 para que el cliente no cambie cuando llegue.
+            El nivel que rige en el canal, ya resuelto entre el canal, el
+            servidor y el silencio (ver `NotificationSetting`). Si el usuario
+            no guardó ningún ajuste vale `mentions`, el valor por defecto. El
+            campo está desde SCRUM-47 para que el cliente no cambie cuando
+            llegaron las preferencias (SCRUM-78), igual que `mentionCount`
+            desde SCRUM-75.
+
+    NotificationLevel:
+      type: string
+      enum: [all, mentions, none]
+      description: |
+        Qué genera una notificación destacada en un canal (SCRUM-78):
+        `all`, cualquier mensaje nuevo de otro usuario; `mentions`, solo las
+        menciones al usuario; `none`, nada. El valor por defecto es
+        `mentions`. Con ningún nivel un mensaje deja de contar como no leído.
+
+        La regla de qué se destaca vive en una sola función de
+        `@discordia/core`, que usan web y mobile:
+
+        - `none`: nada se destaca y no hay aviso en la app.
+        - `mentions`: se destaca si `mentionCount > 0`, y avisa con cada
+          frame `mention`.
+        - `all`: se destaca si `unread` o `mentionCount > 0`, y avisa con
+          cada `message.created` de otro usuario y con cada `mention`.
+
+    NotificationSetting:
+      type: object
+      description: |
+        Ajuste de notificación del usuario para un servidor o un canal
+        (SCRUM-77 y SCRUM-78). `chat` resuelve el nivel de un canal así, y lo
+        devuelve ya resuelto en `ChannelUnread.notificationLevel`:
+
+        1. Si el servidor o el canal están silenciados (`muted`), `none`.
+        2. Si no, el `level` del canal; si es `null`, el del servidor; si
+           también es `null`, `mentions`.
+
+        El silencio va aparte del nivel porque los dos CA lo piden: silenciar
+        el servidor apaga **todos** sus canales, aunque alguno tenga un nivel
+        propio (CA2 de SCRUM-77), mientras que entre niveles gana el del
+        canal (CA2 de SCRUM-78). Y reactivar devuelve el nivel que el usuario
+        había elegido, en vez de borrarlo (CA3 de SCRUM-77).
+      required: [scopeType, scopeId, serverId, level, muted, updatedAt]
+      properties:
+        scopeType:
+          type: string
+          enum: [server, channel]
+        scopeId:
+          type: string
+          format: uuid
+          description: El `serverId` o el `channelId`, según `scopeType`.
+        serverId:
+          type: string
+          format: uuid
+          description: El servidor del ajuste. Si `scopeType` es `server`, es igual a `scopeId`.
+        level:
+          allOf:
+            - $ref: '#/components/schemas/NotificationLevel'
+          nullable: true
+          description: '`null` hereda: el canal, del servidor; el servidor, el valor por defecto.'
+        muted:
+          type: boolean
+        updatedAt:
+          type: string
+          format: date-time
+          description: >
+            Cuándo se guardó. Ordena los cambios: el cliente aplica un
+            `notification-settings.updated` solo si su `updatedAt` es más
+            nuevo que el que ya tiene para ese alcance.
+
+    NotificationSettingRequest:
+      type: object
+      description: Body del `PUT` de un ajuste. Lleva los dos campos siempre.
+      required: [level, muted]
+      properties:
+        level:
+          allOf:
+            - $ref: '#/components/schemas/NotificationLevel'
+          nullable: true
+        muted:
+          type: boolean
+
+    NotificationSettingsUpdatedFrame:
+      type: object
+      description: >
+        Frame (SCRUM-78) que `chat` envía a todas las sesiones del usuario
+        cuando cambia uno de sus ajustes, como `read-state.updated`. Nace de
+        `chat.notification-settings.updated`. Un `DELETE` llega como un
+        ajuste con `level: null` y `muted: false`, que equivale al valor por
+        defecto. El cliente actualiza su lista de ajustes y vuelve a pedir
+        `GET /users/me/unread`, que trae el `notificationLevel` resuelto.
+      required: [type, setting]
+      properties:
+        type:
+          type: string
+          enum: [notification-settings.updated]
+        setting:
+          $ref: '#/components/schemas/NotificationSetting'
 
     ErrorResponse:
       type: object
