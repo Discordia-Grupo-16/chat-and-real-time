@@ -32,7 +32,9 @@ type Projection interface {
 //   - chat.message.updated, cola por instancia: lo mismo para las ediciones.
 //   - chat.message.deleted, cola por instancia: lo mismo para los borrados.
 //   - Los eventos de community, cola compartida: alimentan proj y relevan
-//     cada cambio de membresía como chat.membership.changed.
+//     cada cambio de membresía como chat.membership.changed. member.muted y
+//     member.unmuted (SCRUM-71) solo actualizan mutedUntil en proj: no cambian
+//     las suscripciones, así que no publican el relevo.
 //   - chat.membership.changed, cola por instancia: actualiza las
 //     suscripciones de hub.
 //   - chat.voice-access, cola compartida: corta las llamadas de voz de quien

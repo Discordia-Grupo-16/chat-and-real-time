@@ -132,15 +132,18 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 	log.Info("message sent", "messageId", stored.ID)
 }
 
-// authorize aplica CA3 con access.AuthorizeChannel: ser miembro activo del
-// servidor dueño del canal y tener SEND_MESSAGES ahí (ADR-0011). Devuelve el
-// código de ErrorFrame a contestar, o vacío si el usuario puede escribir.
+// authorize aplica CA3 con access.AuthorizeMember: ser miembro activo del
+// servidor dueño del canal y tener SEND_MESSAGES ahí (ADR-0011), y no estar
+// silenciado (SCRUM-71). Devuelve el código de ErrorFrame a contestar, o vacío
+// si el usuario puede escribir. El orden es CHANNEL_NOT_FOUND, FORBIDDEN
+// (membresía, permiso o suspensión) y MUTED: quien no puede escribir de todos
+// modos no se entera de que además está silenciado.
 //
 // El permiso se chequea acá y no solo en la interfaz: esconder la caja de
 // mensaje evita el error, no la acción. Sin este chequeo una trama armada a
 // mano escribe igual.
 func (h *MessageSendHandler) authorize(ctx context.Context, log *slog.Logger, channelID, userID string) (domain.Channel, string) {
-	channel, err := access.AuthorizeChannel(ctx, h.auth, channelID, userID, domain.PermissionSendMessages)
+	channel, member, err := access.AuthorizeMember(ctx, h.auth, channelID, userID, domain.PermissionSendMessages)
 	switch {
 	case errors.Is(err, domain.ErrChannelNotFound):
 		return domain.Channel{}, realtime.ErrorCodeChannelNotFound
@@ -158,6 +161,9 @@ func (h *MessageSendHandler) authorize(ctx context.Context, log *slog.Logger, ch
 	}
 	if suspended {
 		return domain.Channel{}, realtime.ErrorCodeForbidden
+	}
+	if member.IsMuted(time.Now()) {
+		return domain.Channel{}, realtime.ErrorCodeMuted
 	}
 	return channel, ""
 }

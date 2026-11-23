@@ -37,6 +37,7 @@ type projectionRecorder struct {
 	deleted            []string
 	memberships        []domain.Membership
 	permissions        []memberPermissions
+	mutes              []memberMute
 	deletedServers     []string
 	suspendedServers   []string
 	reactivatedServers []string
@@ -141,6 +142,26 @@ func (p *projectionRecorder) ApplyMemberPermissions(
 	return !p.stale, nil
 }
 
+// memberMute es un ApplyMemberMute registrado. mutedUntil nil es un unmuted.
+type memberMute struct {
+	serverID   string
+	userID     string
+	mutedUntil *time.Time
+}
+
+func (p *projectionRecorder) ApplyMemberMute(
+	_ context.Context, serverID, userID string, mutedUntil *time.Time, at time.Time,
+) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fail() {
+		return false, errMongoDown
+	}
+	p.mutes = append(p.mutes, memberMute{serverID, userID, mutedUntil})
+	p.occurred = append(p.occurred, at)
+	return !p.stale, nil
+}
+
 func (p *projectionRecorder) IsActiveMember(_ context.Context, serverID, userID string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -192,7 +213,7 @@ func (p *projectionRecorder) lastPermissions(serverID, userID string) int64 {
 func (p *projectionRecorder) calls() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return len(p.channels) + len(p.deleted) + len(p.memberships) + len(p.permissions) + len(p.deletedServers) + len(p.suspendedServers) + len(p.reactivatedServers)
+	return len(p.channels) + len(p.deleted) + len(p.memberships) + len(p.permissions) + len(p.mutes) + len(p.deletedServers) + len(p.suspendedServers) + len(p.reactivatedServers)
 }
 
 func communityEvent(t *testing.T, eventType string, data any) pubsub.Envelope {
@@ -277,6 +298,11 @@ func TestCommunityProjection_InvalidPayload_GoesToDeadLetterWithoutRetries(t *te
 		"server.suspended con serverId no uuid":   communityEvent(t, bus.EventServerSuspended, map[string]string{"serverId": "no-es-uuid"}),
 		"server.reactivated sin serverId":         communityEvent(t, bus.EventServerReactivated, bus.ServerReactivated{}),
 		"server.reactivated con serverId no uuid": communityEvent(t, bus.EventServerReactivated, map[string]string{"serverId": "no-es-uuid"}),
+		"muted sin mutedUntil":                    communityEvent(t, bus.EventMemberMuted, map[string]string{"serverId": serverID, "userId": userID}),
+		"muted con userId que no es uuid":         communityEvent(t, bus.EventMemberMuted, bus.MemberMuted{ServerID: serverID, UserID: "no-es-uuid", MutedUntil: occurredAt}),
+		"muted con serverId que no es uuid":       communityEvent(t, bus.EventMemberMuted, bus.MemberMuted{ServerID: "no-es-uuid", UserID: userID, MutedUntil: occurredAt}),
+		"unmuted con userId que no es uuid":       communityEvent(t, bus.EventMemberUnmuted, bus.MemberUnmuted{ServerID: serverID, UserID: "no-es-uuid"}),
+		"muted con mutedUntil que no es fecha":    communityEvent(t, bus.EventMemberMuted, map[string]string{"serverId": serverID, "userId": userID, "mutedUntil": "mañana"}),
 		"permisos con un userId que no es uuid": communityEvent(t, bus.EventPermissionsChanged, bus.PermissionsChanged{
 			ServerID: serverID,
 			Members:  []bus.MemberPermissions{{UserID: "no-soy-un-uuid", Permissions: 1}},
@@ -442,5 +468,67 @@ func TestCommunityProjection_ServerDeleted_TransientError_IsRetried(t *testing.T
 	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventServerDeleted, bus.ServerDeleted{ServerID: serverID})))
 
 	assert.Len(t, proj.deletedServers, 1)
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+func TestCommunityProjection_MemberMuted_AppliesMutedUntilInUTC(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := subscribedProjection(t, memBus)
+	// Una hora con offset: la proyección guarda siempre el mismo instante en UTC.
+	until := time.Date(2026, 11, 22, 10, 0, 0, 0, time.FixedZone("ART", -3*60*60))
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberMuted, bus.MemberMuted{
+		ServerID: serverID, UserID: userID, MutedUntil: until,
+	})))
+
+	require.Len(t, proj.mutes, 1)
+	got := proj.mutes[0]
+	assert.Equal(t, serverID, got.serverID)
+	assert.Equal(t, userID, got.userID)
+	require.NotNil(t, got.mutedUntil)
+	assert.True(t, until.Equal(*got.mutedUntil))
+	assert.Equal(t, time.UTC, got.mutedUntil.Location())
+	assert.True(t, occurredAt.Equal(proj.occurred[0]), "lo que ordena la proyección es el occurredAt del evento")
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+func TestCommunityProjection_MemberUnmuted_AppliesNilMutedUntil(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := subscribedProjection(t, memBus)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberUnmuted, bus.MemberUnmuted{
+		ServerID: strings.ToUpper(serverID), UserID: strings.ToUpper(userID),
+	})))
+
+	assert.Equal(t, []memberMute{{serverID: serverID, userID: userID, mutedUntil: nil}}, proj.mutes,
+		"ids canónicos y mutedUntil nil")
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+func TestCommunityProjection_MemberMuteEvents_DoNotPublishTheMembershipRelay(t *testing.T) {
+	memBus := pubsubtest.New()
+	subscribedProjection(t, memBus)
+	until := occurredAt.Add(time.Hour)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberMuted, bus.MemberMuted{
+		ServerID: serverID, UserID: userID, MutedUntil: until,
+	})))
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberUnmuted, bus.MemberUnmuted{
+		ServerID: serverID, UserID: userID,
+	})))
+
+	assert.Empty(t, memBus.PublishedOf(bus.EventMembershipChanged), "las suscripciones no cambian con un silencio")
+}
+
+func TestCommunityProjection_MemberMuted_StaleEventIsNotAnError(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := subscribedProjection(t, memBus)
+	proj.stale = true
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberMuted, bus.MemberMuted{
+		ServerID: serverID, UserID: userID, MutedUntil: occurredAt.Add(time.Hour),
+	})))
+
+	assert.Len(t, proj.mutes, 1)
 	assert.Empty(t, memBus.DeadLettered())
 }

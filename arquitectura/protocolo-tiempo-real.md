@@ -200,6 +200,11 @@ cliente vuelve a pedirlo por HTTP.
   conoce, igual que ignora un `type` de frame que no conoce. Hoy: `servers`,
   `server`, `channels`, `permissions`, `members`, `bans`, `roles`, `profile` y
   `ownershipTransfers`. `servers` y `profile` van sin `serverId`.
+- **Silencio de moderación (SCRUM-71).** `community.member.muted` y
+  `community.member.unmuted` producen dos avisos: `members` a todo el servidor
+  (los moderadores ven quién está silenciado) y `permissions` al afectado, que
+  relee `GET /servers/{serverId}` y recibe `my_muted_until`. El vencimiento
+  natural no publica nada ni produce aviso.
 - **`userId` es opcional** y solo está cuando un perfil es la causa: sirve
   para que el cliente descarte el perfil guardado de esa persona.
 - **Idempotente por construcción.** Un aviso repetido o fuera de orden solo
@@ -265,6 +270,12 @@ marca algo como leído (SCRUM-76).
      publicó `community` (ADR-0011) → si no, `FORBIDDEN`. Se chequea acá y
      no solo en la interfaz: esconder la caja de mensaje evita el error, no
      la acción.
+   - El servidor no está suspendido → si no, `FORBIDDEN`.
+   - El emisor no está silenciado por un moderador (SCRUM-71): `now <
+     mutedUntil` en la proyección → si no, `MUTED`. Va al final, así que a
+     quien además no puede escribir se le contesta `FORBIDDEN`. No hay job
+     que levante el silencio: al vencer, la misma comparación da otro
+     resultado.
 3. Si todo pasa: persiste en Mongo (índice único
    `{channelId, clientMessageId}` — un reenvío con el mismo
    `clientMessageId` no duplica, ver idempotencia más abajo).
@@ -304,6 +315,7 @@ que se lee de Mongo, son iguales.
 | --- | --- | --- |
 | `CHANNEL_NOT_FOUND` | El canal no existe o está borrado en la proyección local. | No reintentable con el mismo `channelId`. |
 | `FORBIDDEN` | El emisor no es miembro activo del servidor dueño del canal, o no tiene `SEND_MESSAGES` ahí (CA3, ADR-0011). | No reintentable hasta que cambie la membresía o el permiso. |
+| `MUTED` | El emisor tiene `SEND_MESSAGES` pero un moderador lo silenció y todavía no venció (SCRUM-71). El permiso no cambió, por eso no es `FORBIDDEN`. | No reintentable hasta que venza el silencio o lo levanten. |
 | `EMPTY_MESSAGE` | `content` vacío o solo espacios (CA2). | Reintentable con contenido no vacío. |
 | `MESSAGE_TOO_LONG` | `content` excede `MAX_MESSAGE_LENGTH` (CA4). | Reintentable recortando a `details.maxLength`. |
 | `INTERNAL_ERROR` | Falla leyendo la proyección o persistiendo en Mongo. | Reintentable (mismo `clientMessageId`, ver idempotencia). |

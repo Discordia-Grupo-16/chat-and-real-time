@@ -204,7 +204,10 @@ paths:
         "403":
           description: >
             No es miembro activo del servidor, le falta `VIEW_CHANNEL` o
-            `SEND_MESSAGES`, o el mensaje es de otro autor.
+            `SEND_MESSAGES`, el mensaje es de otro autor, o el autor está
+            silenciado por un moderador (SCRUM-71): en ese caso el `detail`
+            dice que está silenciado y que no puede editar hasta que termine
+            el silencio.
           content:
             application/problem+json:
               schema:
@@ -923,6 +926,7 @@ components:
                 [
                   CHANNEL_NOT_FOUND,
                   FORBIDDEN,
+                  MUTED,
                   EMPTY_MESSAGE,
                   MESSAGE_TOO_LONG,
                   INTERNAL_ERROR,

@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -67,6 +68,30 @@ func TestHasPermission(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, domain.HasPermission(tc.permissions, tc.required))
+		})
+	}
+}
+
+func TestMemberAccess_IsMuted(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	future, past := now.Add(time.Hour), now.Add(-time.Hour)
+	exact := now
+
+	tests := []struct {
+		name       string
+		mutedUntil *time.Time
+		want       bool
+	}{
+		{"sin silencio", nil, false},
+		{"silencio en el futuro", &future, true},
+		{"silencio vencido", &past, false},
+		{"en el instante exacto del vencimiento ya no está silenciado", &exact, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			member := domain.MemberAccess{Active: true, MutedUntil: tt.mutedUntil}
+
+			assert.Equal(t, tt.want, member.IsMuted(now))
 		})
 	}
 }
