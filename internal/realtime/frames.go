@@ -69,8 +69,8 @@ const (
 // SCRUM-137; INTERNAL_ERROR, una falla leyendo o escribiendo en Mongo.
 const (
 	ErrorCodeChannelNotFound             = "CHANNEL_NOT_FOUND"
-	ErrorCodeForbidden                    = "FORBIDDEN"
-	ErrorCodeEmptyMessage                 = "EMPTY_MESSAGE"
+	ErrorCodeForbidden                   = "FORBIDDEN"
+	ErrorCodeEmptyMessage                = "EMPTY_MESSAGE"
 	ErrorCodeMessageTooLong              = "MESSAGE_TOO_LONG"
 	ErrorCodeInternal                    = "INTERNAL_ERROR"
 	ErrorCodeUnsupportedAttachmentFormat = "UNSUPPORTED_ATTACHMENT_FORMAT"

@@ -418,9 +418,12 @@ func toMessage(d messageDoc) domain.Message {
 		utc := d.EditedAt.UTC()
 		editedAt = &utc
 	}
-	attachments := make([]domain.Attachment, len(d.Attachments))
-	for i, a := range d.Attachments {
-		attachments[i] = domain.Attachment{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
+	var attachments []domain.Attachment
+	if len(d.Attachments) > 0 {
+		attachments = make([]domain.Attachment, len(d.Attachments))
+		for i, a := range d.Attachments {
+			attachments[i] = domain.Attachment{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
+		}
 	}
 	return domain.Message{
 		EditedAt:        editedAt,
