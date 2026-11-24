@@ -18,10 +18,10 @@ import (
 
 // memSearchStore implements transport.MessageSearchStore in memory.
 type memSearchStore struct {
-	results  []domain.Message
-	hasMore  bool
-	err      error
-	missing  bool // simulates ErrBeforeAnchorNotFound
+	results []domain.Message
+	hasMore bool
+	err     error
+	missing bool // simulates ErrBeforeAnchorNotFound
 
 	calledChannelIDs []string
 	calledQuery      string
@@ -98,8 +98,10 @@ func TestSearchMessages_HappyPath_ReturnsResults(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	var body struct {
-		Data    []struct{ Content string `json:"content"` } `json:"data"`
-		HasMore bool                                        `json:"hasMore"`
+		Data []struct {
+			Content string `json:"content"`
+		} `json:"data"`
+		HasMore bool `json:"hasMore"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 	require.Len(t, body.Data, 1)
@@ -224,7 +226,9 @@ func TestSearchMessages_HasMore_ReturnsTrue(t *testing.T) {
 	defer resp.Body.Close()
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
-	var body struct{ HasMore bool `json:"hasMore"` }
+	var body struct {
+		HasMore bool `json:"hasMore"`
+	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 	assert.True(t, body.HasMore)
 	assert.Equal(t, 2, store.calledLimit)
