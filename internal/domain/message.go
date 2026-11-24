@@ -34,12 +34,13 @@ func CanDelete(msg Message, userID string, member MemberAccess) bool {
 // exista la proyección de SCRUM-137). Es lo que se persiste en la colección
 // messages y lo que viaja en chat.message.sent.
 type Message struct {
-	ID        string
-	ChannelID string
-	ServerID  string
-	AuthorID  string
-	Content   string
-	CreatedAt time.Time
+	ID         string
+	ChannelID  string
+	ServerID   string
+	AuthorID   string
+	AuthorName string
+	Content    string
+	CreatedAt  time.Time
 	// EditedAt es la última edición, en UTC y truncada a milisegundos como
 	// CreatedAt, o nil si nunca se editó. No hay historial: solo la última.
 	EditedAt        *time.Time
