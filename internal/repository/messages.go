@@ -33,6 +33,7 @@ type messageDoc struct {
 	ChannelID       string    `bson:"channelId"`
 	ServerID        string    `bson:"serverId"`
 	AuthorID        string    `bson:"authorId"`
+	AuthorName      string    `bson:"authorName,omitempty"`
 	Content         string    `bson:"content"`
 	CreatedAt       time.Time `bson:"createdAt"`
 	ClientMessageID string    `bson:"clientMessageId"`
@@ -56,6 +57,7 @@ func (s *MessageStore) Create(ctx context.Context, msg domain.Message) (stored d
 		ChannelID:       msg.ChannelID,
 		ServerID:        msg.ServerID,
 		AuthorID:        msg.AuthorID,
+		AuthorName:      msg.AuthorName,
 		Content:         msg.Content,
 		CreatedAt:       msg.CreatedAt,
 		ClientMessageID: msg.ClientMessageID,
@@ -399,6 +401,79 @@ func lastMessagesPipeline(channelIDs []string) mongo.Pipeline {
 	}
 }
 
+// Search returns up to limit+1 messages from channelIDs matching the given
+// filters, sorted newest-first. query is matched case-insensitively against
+// content; author is matched case-insensitively against authorName; beforeID
+// is a pagination cursor. Returns hasMore=true when there are older results
+// beyond the page.
+func (s *MessageStore) Search(ctx context.Context, channelIDs []string, query, author string, beforeID *string, limit int) ([]domain.Message, bool, error) {
+	if len(channelIDs) == 0 {
+		return nil, false, nil
+	}
+
+	filter := bson.D{
+		{Key: "channelId", Value: bson.D{{Key: "$in", Value: channelIDs}}},
+		notDeleted,
+	}
+	if query != "" {
+		filter = append(filter, bson.E{Key: "content", Value: bson.D{
+			{Key: "$regex", Value: query},
+			{Key: "$options", Value: "i"},
+		}})
+	}
+	if author != "" {
+		filter = append(filter, bson.E{Key: "authorName", Value: bson.D{
+			{Key: "$regex", Value: author},
+			{Key: "$options", Value: "i"},
+		}})
+	}
+	if beforeID != nil {
+		var anchor messageDoc
+		if err := s.coll.FindOne(ctx, bson.D{
+			{Key: "_id", Value: *beforeID},
+			{Key: "channelId", Value: bson.D{{Key: "$in", Value: channelIDs}}},
+		}).Decode(&anchor); err != nil {
+			if errors.Is(err, mongo.ErrNoDocuments) {
+				return nil, false, domain.ErrBeforeAnchorNotFound
+			}
+			return nil, false, fmt.Errorf("find search anchor: %w", err)
+		}
+		filter = append(filter, bson.E{Key: "$or", Value: bson.A{
+			bson.D{{Key: "createdAt", Value: bson.D{{Key: "$lt", Value: anchor.CreatedAt}}}},
+			bson.D{
+				{Key: "createdAt", Value: anchor.CreatedAt},
+				{Key: "_id", Value: bson.D{{Key: "$lt", Value: anchor.ID}}},
+			},
+		}})
+	}
+
+	opts := options.Find().
+		SetSort(bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}).
+		SetLimit(int64(limit + 1))
+
+	cur, err := s.coll.Find(ctx, filter, opts)
+	if err != nil {
+		return nil, false, fmt.Errorf("search messages: %w", err)
+	}
+	defer cur.Close(ctx)
+
+	var docs []messageDoc
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, false, fmt.Errorf("decode search results: %w", err)
+	}
+
+	hasMore := len(docs) > limit
+	if hasMore {
+		docs = docs[:limit]
+	}
+
+	msgs := make([]domain.Message, len(docs))
+	for i, d := range docs {
+		msgs[i] = toMessage(d)
+	}
+	return msgs, hasMore, nil
+}
+
 func toMessage(d messageDoc) domain.Message {
 	var editedAt *time.Time
 	if d.EditedAt != nil {
@@ -411,6 +486,7 @@ func toMessage(d messageDoc) domain.Message {
 		ChannelID:       d.ChannelID,
 		ServerID:        d.ServerID,
 		AuthorID:        d.AuthorID,
+		AuthorName:      d.AuthorName,
 		Content:         d.Content,
 		CreatedAt:       d.CreatedAt.UTC(),
 		ClientMessageID: d.ClientMessageID,
