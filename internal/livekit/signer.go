@@ -5,6 +5,7 @@ package livekit
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/livekit/protocol/auth"
@@ -13,8 +14,10 @@ import (
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/voice"
 )
 
-// microphoneSource es la única fuente que el token deja publicar.
-const microphoneSource = "microphone"
+// publishableSources es la lista de fuentes que un miembro puede publicar.
+// Es la única: la usan el token (Sign) y el permiso que se devuelve en caliente
+// (SetPublishPermission), así agregar una fuente acá la agrega en los dos.
+var publishableSources = []string{"microphone"}
 
 // Signer firma tokens de LiveKit que solo permiten unirse a una sala y
 // publicar el micrófono.
@@ -55,11 +58,18 @@ func NewSigner(apiKey, apiSecret, publicURL string, ttl time.Duration, opts ...S
 	return s
 }
 
-// Sign firma un token para que userID se una a roomName. El token solo deja
-// escuchar y publicar el micrófono: ni datos, ni otras fuentes, ni cambiar la
-// propia metadata.
-func (s *Signer) Sign(userID, roomName string) (domain.VoiceToken, error) {
-	canPublish, canSubscribe, canPublishData := true, true, false
+// Sign firma un token para que userID se una a roomName. Con canPublish el
+// token deja escuchar y publicar las fuentes de publishableSources: ni datos,
+// ni otras fuentes, ni cambiar la propia metadata. Sin canPublish (un miembro
+// silenciado, SCRUM-71) deja escuchar y nada más: CanPublish va en false y
+// CanPublishSources vacío, porque en LiveKit la lista reemplaza a CanPublish
+// cuando está presente.
+func (s *Signer) Sign(userID, roomName string, canPublish bool) (domain.VoiceToken, error) {
+	canSubscribe, canPublishData := true, false
+	var sources []string
+	if canPublish {
+		sources = slices.Clone(publishableSources)
+	}
 	jwt, err := auth.NewAccessToken(s.apiKey, s.apiSecret).
 		SetIdentity(userID).
 		SetValidFor(s.ttl).
@@ -69,7 +79,7 @@ func (s *Signer) Sign(userID, roomName string) (domain.VoiceToken, error) {
 			CanPublish:        &canPublish,
 			CanSubscribe:      &canSubscribe,
 			CanPublishData:    &canPublishData,
-			CanPublishSources: []string{microphoneSource},
+			CanPublishSources: sources,
 		}).
 		ToJWT()
 	if err != nil {

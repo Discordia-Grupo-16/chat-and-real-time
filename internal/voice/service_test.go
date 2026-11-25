@@ -110,6 +110,13 @@ func (f *issueFixture) withMember(active bool, permissions int64) {
 	f.projection.members[serverID+"/"+userID] = domain.MemberAccess{Active: active, Permissions: permissions}
 }
 
+// withMute silencia al usuario hasta until (SCRUM-71).
+func (f *issueFixture) withMute(until time.Time) {
+	f.projection.members[serverID+"/"+userID] = domain.MemberAccess{
+		Active: true, Permissions: voicePermissions, MutedUntil: &until,
+	}
+}
+
 // withPreviousSession registra una sala anterior del usuario.
 func (f *issueFixture) withPreviousSession(channelID string) {
 	f.sessions.byUser[userID] = domain.VoiceSession{
@@ -267,8 +274,34 @@ func TestService_IssueToken(t *testing.T) {
 					ServerID:  serverID,
 					JoinedAt:  signedAt,
 				}}, f.sessions.swapped)
-				assert.Equal(t, []signCall{{userID: userID, roomName: voiceChannelID}}, f.signer.calls)
+				assert.Equal(t, []signCall{{userID: userID, roomName: voiceChannelID, canPublish: true}}, f.signer.calls)
 				assert.Empty(t, f.rooms.evicts)
+			},
+		},
+		{
+			name:      "silenciado: entra pero el token no deja publicar (SCRUM-71)",
+			prepare:   func(f *issueFixture) { f.withMute(signedAt.Add(time.Hour)) },
+			channelID: voiceChannelID,
+			verify: func(t *testing.T, f *issueFixture, token domain.VoiceToken) {
+				assert.Equal(t, voiceChannelID, token.RoomName)
+				assert.Equal(t, []signCall{{userID: userID, roomName: voiceChannelID, canPublish: false}}, f.signer.calls)
+				assert.Len(t, f.sessions.swapped, 1, "un silenciado entra a la llamada")
+			},
+		},
+		{
+			name:      "silencio vencido: el token deja publicar",
+			prepare:   func(f *issueFixture) { f.withMute(signedAt.Add(-time.Second)) },
+			channelID: voiceChannelID,
+			verify: func(t *testing.T, f *issueFixture, _ domain.VoiceToken) {
+				assert.Equal(t, []signCall{{userID: userID, roomName: voiceChannelID, canPublish: true}}, f.signer.calls)
+			},
+		},
+		{
+			name:      "silencio que vence en este instante: el token deja publicar",
+			prepare:   func(f *issueFixture) { f.withMute(signedAt) },
+			channelID: voiceChannelID,
+			verify: func(t *testing.T, f *issueFixture, _ domain.VoiceToken) {
+				assert.Equal(t, []signCall{{userID: userID, roomName: voiceChannelID, canPublish: true}}, f.signer.calls)
 			},
 		},
 		{

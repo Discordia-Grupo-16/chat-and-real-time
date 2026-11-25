@@ -337,6 +337,14 @@ paths:
         canal (ADR-0005). Sin body. Si el usuario tenía otra sala firmada,
         `chat` lo saca de ella con el motivo `other_device`
         (ver VoiceDisconnectReason).
+
+
+        Un miembro silenciado por un moderador (SCRUM-71) también recibe el
+        token y entra a la llamada, pero el token no le deja publicar
+        (`canPublish` en `false` y sin fuentes publicables): escucha y nada
+        más. El token refleja el silencio de ese momento; cuando el silencio
+        cambia, `chat` actualiza el permiso en LiveKit (ver
+        `refreshVoicePermissions` y VoiceMutedUntil).
       operationId: createVoiceToken
       parameters:
         - $ref: '#/components/parameters/XUserId'
@@ -386,6 +394,78 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /channels/{channelId}/voice-permissions:
+    put:
+      summary: Volver a evaluar si el usuario puede publicar en la sala de voz
+      description: >
+        SCRUM-71. El cliente lo llama cuando cree que su silencio de
+        moderación venció. `chat` no le cree: valida lo mismo que
+        `voice-tokens` (canal, miembro con `VIEW_CHANNEL` y `CONNECT`,
+        servidor no suspendido, canal de voz), lee el silencio de su
+        proyección, y le aplica el resultado al participante en LiveKit
+        (permiso de publicar y atributo `mutedUntil`). Si el usuario no está
+        en la sala, no hay nada que cambiar y responde igual. Sin body.
+
+
+        `remainingSeconds` lo calcula el servidor (techo de lo que falta, `0`
+        si puede publicar): el cliente arma su temporizador con ese número y
+        no con su reloj. Llamarlo de más no cambia nada, y llamarlo antes de
+        tiempo responde `canPublish: false` con `remainingSeconds > 0`.
+      operationId: refreshVoicePermissions
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ChannelId'
+      responses:
+        '200':
+          description: Permiso reevaluado y aplicado.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/VoicePublishState'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >
+            El usuario no es miembro activo del servidor del canal, o le falta
+            `VIEW_CHANNEL` o `CONNECT` en el servidor, o el servidor está
+            suspendido.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: El canal no existe o fue borrado.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: El canal existe pero no es de voz.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: La voz no está configurada en este entorno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno, por ejemplo LiveKit no disponible.
           content:
             application/problem+json:
               schema:
@@ -1054,6 +1134,39 @@ components:
         - suspended
         - permissions_revoked
         - channel_deleted
+
+    VoiceMutedUntil:
+      type: string
+      format: date-time
+      description: >
+        SCRUM-71. Atributo `mutedUntil` del participante de LiveKit, no viaja
+        por HTTP. `chat` lo escribe, junto con el permiso de publicar, al
+        quitarlo (fecha ISO-8601 en UTC con `Z`) y lo borra (cadena vacía) al
+        devolverlo. Volver a silenciar a alguien ya silenciado cambia el
+        atributo aunque el permiso siga en `false`, así que el cliente lo
+        escucha (`ParticipantAttributesChanged`) además del cambio de permisos
+        (`ParticipantPermissionsChanged`).
+
+    VoicePublishState:
+      type: object
+      description: >
+        Si el usuario puede publicar audio en la sala ahora, según su
+        silencio de moderación (SCRUM-71).
+      required: [canPublish, mutedUntil, remainingSeconds]
+      properties:
+        canPublish:
+          type: boolean
+        mutedUntil:
+          type: string
+          format: date-time
+          nullable: true
+          description: Hasta cuándo sigue silenciado, en UTC con `Z`; `null` si puede publicar.
+        remainingSeconds:
+          type: integer
+          minimum: 0
+          description: >
+            Techo de los segundos que faltan para poder publicar, calculado
+            por el servidor. `0` si puede publicar.
 
     LiveKitWebhookEvent:
       type: object

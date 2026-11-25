@@ -38,8 +38,11 @@ type Projection interface {
 //   - chat.membership.changed, cola por instancia: actualiza las
 //     suscripciones de hub.
 //   - chat.voice-access, cola compartida: corta las llamadas de voz de quien
-//     pierde el acceso. Solo si voiceCutter no es nil; sin la voz
-//     configurada no se registra, así la cola no se declara ni junta eventos.
+//     pierde el acceso y, con member.muted y member.unmuted (SCRUM-71), vuelve
+//     a evaluar su permiso de publicar: aplica el evento a proj antes de leerla,
+//     porque las dos colas lo reciben sin orden entre ellas. Solo si voiceCutter
+//     no es nil; sin la voz configurada no se registra, así la cola no se
+//     declara ni junta eventos.
 //   - identity.user.suspended, cola por instancia: cierra con 4403 las
 //     conexiones de hub del usuario suspendido.
 //   - chat.voice.participants-changed, cola por instancia: fan-out a las
@@ -90,7 +93,7 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 		return nil, err
 	}
 	if voiceCutter != nil {
-		if err := SubscribeVoiceAccess(ctx, client, VoiceAccessQueue(cfg.ServiceName), voiceCutter, logger); err != nil {
+		if err := SubscribeVoiceAccess(ctx, client, VoiceAccessQueue(cfg.ServiceName), voiceCutter, proj, logger); err != nil {
 			_ = client.Close()
 			return nil, err
 		}

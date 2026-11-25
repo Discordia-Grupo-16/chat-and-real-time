@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/access"
@@ -123,6 +124,13 @@ type MemberPermissions struct {
 	Permissions int64 // bitmask de servidor ya resuelto por community (ADR-0011)
 }
 
+// MuteChanged es un community.member.muted o .unmuted ya parseado (SCRUM-71).
+// No dice cuál de los dos era: OnMuteChanged relee el estado de la proyección.
+type MuteChanged struct {
+	ServerID string
+	UserID   string
+}
+
 // joinPermissions son los permisos de servidor que pide estar en un canal de
 // voz.
 const joinPermissions = domain.PermissionViewChannel | domain.PermissionConnect
@@ -138,6 +146,10 @@ const revocationLeeway = time.Second
 // registra con correlationID y entrega el token igual, para no bloquear la
 // unión.
 //
+// Un miembro silenciado (SCRUM-71) entra a la llamada: el token le deja
+// escuchar pero no publicar. Es el estado de ese momento; si el silencio cambia
+// después, lo cambia OnMuteChanged o RefreshPublishPermission.
+//
 // Devuelve domain.ErrVoiceUnavailable, domain.ErrChannelNotFound,
 // access.ErrForbidden, domain.ErrNotVoiceChannel o un error de
 // infraestructura.
@@ -146,19 +158,9 @@ func (s *Service) IssueToken(ctx context.Context, userID, channelID, correlation
 		return domain.VoiceToken{}, domain.ErrVoiceUnavailable
 	}
 
-	channel, err := access.AuthorizeChannel(ctx, s.auth, channelID, userID, joinPermissions)
+	channel, member, err := s.authorizeVoiceChannel(ctx, userID, channelID)
 	if err != nil {
 		return domain.VoiceToken{}, err
-	}
-	suspended, err := s.auth.IsServerSuspended(ctx, channel.ServerID)
-	if err != nil {
-		return domain.VoiceToken{}, fmt.Errorf("check server suspension: %w", err)
-	}
-	if suspended {
-		return domain.VoiceToken{}, access.ErrForbidden
-	}
-	if channel.Type != domain.ChannelTypeVoice {
-		return domain.VoiceToken{}, domain.ErrNotVoiceChannel
 	}
 
 	now := s.now().UTC()
@@ -175,11 +177,92 @@ func (s *Service) IssueToken(ctx context.Context, userID, channelID, correlation
 		s.evictFromPreviousRoom(ctx, *previous, now, correlationID)
 	}
 
-	token, err := s.signer.Sign(userID, channel.ID)
+	token, err := s.signer.Sign(userID, channel.ID, !member.IsMuted(now))
 	if err != nil {
 		return domain.VoiceToken{}, fmt.Errorf("sign voice token: %w", err)
 	}
 	return token, nil
+}
+
+// RefreshPublishPermission vuelve a evaluar si userID puede publicar en la sala
+// de channelID y se lo aplica en LiveKit (SCRUM-71). No le cree nada al
+// cliente: lee su silencio de la proyección. Llamarlo de más no cambia nada.
+// Si el usuario no está en la sala, LiveKit responde "no encontrado" y es éxito.
+//
+// Hace las mismas validaciones y devuelve los mismos errores que IssueToken.
+func (s *Service) RefreshPublishPermission(ctx context.Context, userID, channelID, correlationID string) (domain.VoicePublishState, error) {
+	if !s.isVoiceEnabled() {
+		return domain.VoicePublishState{}, domain.ErrVoiceUnavailable
+	}
+
+	channel, member, err := s.authorizeVoiceChannel(ctx, userID, channelID)
+	if err != nil {
+		return domain.VoicePublishState{}, err
+	}
+
+	state := publishState(member, s.now().UTC())
+	if err := s.setPublishPermission(ctx, channel.ID, userID, state); err != nil {
+		return domain.VoicePublishState{}, err
+	}
+	s.logger.DebugContext(ctx, "voice publish permission refreshed",
+		"correlationId", correlationID,
+		"userId", userID,
+		"channelId", channel.ID,
+		"canPublish", state.CanPublish,
+	)
+	return state, nil
+}
+
+// authorizeVoiceChannel es lo que pide estar en un canal de voz: miembro con
+// joinPermissions, servidor no suspendido y canal de voz. Devuelve también la
+// membresía que leyó, para mirar el silencio sin leerla de nuevo.
+func (s *Service) authorizeVoiceChannel(ctx context.Context, userID, channelID string) (domain.Channel, domain.MemberAccess, error) {
+	channel, member, err := access.AuthorizeMember(ctx, s.auth, channelID, userID, joinPermissions)
+	if err != nil {
+		return domain.Channel{}, domain.MemberAccess{}, err
+	}
+	suspended, err := s.auth.IsServerSuspended(ctx, channel.ServerID)
+	if err != nil {
+		return domain.Channel{}, domain.MemberAccess{}, fmt.Errorf("check server suspension: %w", err)
+	}
+	if suspended {
+		return domain.Channel{}, domain.MemberAccess{}, access.ErrForbidden
+	}
+	if channel.Type != domain.ChannelTypeVoice {
+		return domain.Channel{}, domain.MemberAccess{}, domain.ErrNotVoiceChannel
+	}
+	return channel, member, nil
+}
+
+// publishState dice si member puede publicar en now. La comparación vive en
+// MemberAccess.IsMuted; RemainingSeconds es el techo de lo que falta, para que
+// el cliente no reintente un instante antes de tiempo.
+func publishState(member domain.MemberAccess, now time.Time) domain.VoicePublishState {
+	if !member.IsMuted(now) {
+		return domain.VoicePublishState{CanPublish: true}
+	}
+	until := member.MutedUntil.UTC()
+	return domain.VoicePublishState{
+		CanPublish:       false,
+		MutedUntil:       &until,
+		RemainingSeconds: int(math.Ceil(until.Sub(now).Seconds())),
+	}
+}
+
+// setPublishPermission aplica state en LiveKit sobre la sala roomName.
+func (s *Service) setPublishPermission(ctx context.Context, roomName, userID string, state domain.VoicePublishState) error {
+	ctx, cancel := context.WithTimeout(ctx, s.apiTimeout)
+	defer cancel()
+	err := s.rooms.SetPublishPermission(ctx, PublishPermission{
+		RoomName:   roomName,
+		Identity:   userID,
+		CanPublish: state.CanPublish,
+		MutedUntil: state.MutedUntil,
+	})
+	if err != nil {
+		return fmt.Errorf("set publish permission: %w", err)
+	}
+	return nil
 }
 
 // evictFromPreviousRoom saca al usuario de la sala anterior. Un fallo se
@@ -400,6 +483,32 @@ func (s *Service) OnPermissionsChanged(ctx context.Context, e PermissionsChanged
 		}
 	}
 	return nil
+}
+
+// OnMuteChanged vuelve a evaluar si el usuario puede publicar en la llamada en
+// la que está, si está en una de e.ServerID (SCRUM-71). No mira si el evento era
+// muted o unmuted: lee la proyección y aplica lo que dice (N7), así un evento
+// atrasado o repetido no deja a nadie mudo ni liberado de más. Sin sesión, o con
+// la sesión en otro servidor, no hace nada. Un error de LiveKit se devuelve,
+// para que el evento se reintente.
+func (s *Service) OnMuteChanged(ctx context.Context, e MuteChanged) error {
+	if !s.isVoiceEnabled() {
+		return nil
+	}
+
+	session, err := s.sessions.Get(ctx, e.UserID)
+	if err != nil {
+		return fmt.Errorf("get voice session: %w", err)
+	}
+	if session == nil || session.ServerID != e.ServerID {
+		return nil
+	}
+
+	member, err := s.auth.MemberAccess(ctx, e.ServerID, e.UserID)
+	if err != nil {
+		return fmt.Errorf("read membership projection: %w", err)
+	}
+	return s.setPublishPermission(ctx, session.ChannelID, e.UserID, publishState(member, s.now().UTC()))
 }
 
 // cutSession saca a userID de su sala con reason y borra su sesión. Solo
