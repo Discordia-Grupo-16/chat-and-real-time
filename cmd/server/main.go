@@ -15,6 +15,7 @@ import (
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/config"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/livekit"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/presence"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/repository"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/transport"
@@ -30,7 +31,7 @@ func main() {
 	cfg := config.Load()
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	logger.Info("starting discordia-chat", "env", cfg.Env, "port", cfg.Port)
+	logger.Info("starting discordia-chat", "env", cfg.Env, "port", cfg.Port, "instanceId", cfg.InstanceID)
 
 	ctx := context.Background()
 
@@ -53,6 +54,8 @@ func main() {
 		repository.ReadStatesCollection:    repository.ReadStatesIndexes(),
 		repository.VoiceSessionsCollection: repository.VoiceSessionsIndexes(),
 		repository.VoiceRoomsCollection:    repository.VoiceRoomsIndexes(),
+
+		repository.PresenceInstancesCollection: repository.PresenceInstancesIndexes(),
 	}); err != nil {
 		logger.Error("mongo ensure indexes failed", "error", err)
 		os.Exit(1)
@@ -62,7 +65,19 @@ func main() {
 	projection := repository.NewProjectionStore(db)
 
 	hub := realtime.NewHub()
+
+	// El latido de presencia (SCRUM-27). Se engancha al hub antes de que corra.
+	tracker := presence.NewTracker(cfg.InstanceID, hub, repository.NewPresenceStore(db), logger)
+	hub.OnConnectionsChanged(tracker.ConnectionsChanged)
 	go hub.Run(ctx)
+
+	trackerCtx, stopTracker := context.WithCancel(ctx)
+	defer stopTracker()
+	trackerDone := make(chan struct{})
+	go func() {
+		defer close(trackerDone)
+		tracker.Run(trackerCtx)
+	}()
 
 	// La voz es opcional por entorno: sin LiveKit configurado, chat arranca
 	// igual y el endpoint del token responde 503.
@@ -202,6 +217,14 @@ func main() {
 		// hijacked apenas se aceptó el upgrade, así que el hub las cierra
 		// por su cuenta (1001, going away) en vez de dejarlas colgadas.
 		hub.Shutdown(shutdownCtx)
+
+		// Con las conexiones ya cerradas, el tracker borra sus latidos antes de
+		// que se desconecte Mongo.
+		stopTracker()
+		select {
+		case <-trackerDone:
+		case <-shutdownCtx.Done():
+		}
 	}
 
 	logger.Info("discordia-chat stopped")

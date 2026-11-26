@@ -286,6 +286,15 @@ docker compose logs -f livekit chat-service
 5. Cerrá la pestaña de A: `participant_left` y un frame nuevo con la lista
    vacía. La sala queda guardada con `participants: []`, no se borra.
 
+## Estado de actividad
+
+SCRUM-27, en construcción: por ahora está el latido. Cada instancia genera un
+`instanceId` al arrancar (sale en el log de inicio) y mantiene en
+`presenceInstances` un documento por usuario conectado, con su cantidad de
+conexiones y `lastSeen`. Lo renueva cada 15 s y lo borra al cerrarse la última
+conexión del usuario en la instancia. El índice TTL de 10 minutos solo limpia lo
+que deja una instancia caída. No suma variables de entorno.
+
 ## Docker
 
 ```bash

@@ -38,12 +38,17 @@ import (
 //
 // Además de broadcast y suscripciones, el hub cierra las conexiones de un
 // usuario a pedido del bus (CloseUser), con el código de cierre que le pasen.
+//
+// Para la presencia (SCRUM-27) avisa cuándo cambian las conexiones de un
+// usuario (OnConnectionsChanged) y cuenta cuántas tiene cada uno
+// (ConnectionCounts, UserConnections).
 type Hub struct {
 	registerCh   chan *Conn
 	unregisterCh chan *Conn
 	subscribeCh  chan subscription
 	userSubCh    chan userSubscription
 	hasUserCh    chan hasUserQuery
+	countsCh     chan countsQuery
 	closeUserCh  chan closeUserRequest
 	broadcastCh  chan broadcastMsg
 	userCastCh   chan userCastMsg
@@ -51,6 +56,9 @@ type Hub struct {
 	shutdownCh   chan chan struct{}
 
 	wg sync.WaitGroup
+
+	// onChange se fija antes de Run y no cambia: se lee sin lock.
+	onChange func(userID string)
 
 	conns         map[*Conn]struct{}
 	servers       map[string]map[*Conn]struct{}
@@ -74,6 +82,11 @@ type userSubscription struct {
 type hasUserQuery struct {
 	userID string
 	resp   chan bool
+}
+
+type countsQuery struct {
+	userID string // vacío: todos los usuarios conectados
+	resp   chan map[string]int
 }
 
 type closeUserRequest struct {
@@ -109,6 +122,7 @@ func NewHub() *Hub {
 		subscribeCh:   make(chan subscription),
 		userSubCh:     make(chan userSubscription),
 		hasUserCh:     make(chan hasUserQuery),
+		countsCh:      make(chan countsQuery),
 		closeUserCh:   make(chan closeUserRequest),
 		broadcastCh:   make(chan broadcastMsg),
 		userCastCh:    make(chan userCastMsg),
@@ -156,6 +170,8 @@ func (h *Hub) Run(ctx context.Context) {
 			}
 		case q := <-h.hasUserCh:
 			q.resp <- len(h.users[q.userID]) > 0
+		case q := <-h.countsCh:
+			q.resp <- h.countConnections(q.userID)
 		case req := <-h.closeUserCh:
 			closed := 0
 			for c := range h.users[req.userID] {
@@ -215,6 +231,17 @@ func (h *Hub) Run(ctx context.Context) {
 			close(ack)
 		}
 	}
+}
+
+func (h *Hub) countConnections(userID string) map[string]int {
+	if userID != "" {
+		return map[string]int{userID: len(h.users[userID])}
+	}
+	counts := make(map[string]int, len(h.users))
+	for id, conns := range h.users {
+		counts[id] = len(conns)
+	}
+	return counts
 }
 
 func (h *Hub) subscribe(serverID string, c *Conn, notices bool) {
@@ -283,6 +310,7 @@ func removeFrom(index map[string]map[*Conn]struct{}, key string, c *Conn) {
 func (h *Hub) Register(c *Conn) {
 	h.wg.Add(1)
 	h.registerCh <- c
+	h.notifyChange(c.userID)
 }
 
 // Unregister saca a c del hub. La llama el read pump de la conexión una
@@ -291,6 +319,45 @@ func (h *Hub) Register(c *Conn) {
 func (h *Hub) Unregister(c *Conn) {
 	defer h.wg.Done()
 	h.unregisterCh <- c
+	h.notifyChange(c.userID)
+}
+
+// OnConnectionsChanged fija la función a la que se avisa cada vez que se
+// registra o se desregistra una conexión de un usuario. Hay que llamarla antes
+// de Run. fn corre en la goroutine de la conexión, no en la del hub, así que
+// puede consultarle al hub, pero no tiene que bloquear.
+//
+// Las conexiones que cierra el hub por su cuenta (cliente lento, CloseUser,
+// Shutdown) también avisan: su read pump termina y llama a Unregister.
+func (h *Hub) OnConnectionsChanged(fn func(userID string)) {
+	h.onChange = fn
+}
+
+func (h *Hub) notifyChange(userID string) {
+	if h.onChange != nil && userID != "" {
+		h.onChange(userID)
+	}
+}
+
+// ConnectionCounts devuelve cuántas conexiones abiertas tiene en esta
+// instancia cada usuario conectado.
+func (h *Hub) ConnectionCounts() map[string]int {
+	return h.queryCounts("")
+}
+
+// UserConnections devuelve cuántas conexiones abiertas tiene userID en esta
+// instancia.
+func (h *Hub) UserConnections(userID string) int {
+	if userID == "" {
+		return 0
+	}
+	return h.queryCounts(userID)[userID]
+}
+
+func (h *Hub) queryCounts(userID string) map[string]int {
+	resp := make(chan map[string]int, 1)
+	h.countsCh <- countsQuery{userID: userID, resp: resp}
+	return <-resp
 }
 
 // Subscribe agrega a c al conjunto de conexiones que reciben los Broadcast
