@@ -13,6 +13,7 @@ import (
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/problem"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 )
 
 const (
@@ -173,6 +174,9 @@ type messageResponse struct {
 	EditedAt        *time.Time           `json:"editedAt"`
 	ClientMessageID string               `json:"clientMessageId"`
 	Attachments     []attachmentResponse `json:"attachments,omitempty"`
+	// Reactions es [] y no null para un mensaje sin reacciones (SCRUM-49).
+	Reactions        []realtime.Reaction `json:"reactions"`
+	ReactionsVersion int64               `json:"reactionsVersion"`
 }
 
 type historyResponse struct {
@@ -194,15 +198,17 @@ func toMessageResponse(m domain.Message) messageResponse {
 		attachments[i] = attachmentResponse{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
 	}
 	return messageResponse{
-		MessageID:       m.ID,
-		ChannelID:       m.ChannelID,
-		ServerID:        m.ServerID,
-		AuthorID:        m.AuthorID,
-		Content:         m.Content,
-		CreatedAt:       m.CreatedAt,
-		EditedAt:        m.EditedAt,
-		ClientMessageID: m.ClientMessageID,
-		Attachments:     attachments,
+		MessageID:        m.ID,
+		ChannelID:        m.ChannelID,
+		ServerID:         m.ServerID,
+		AuthorID:         m.AuthorID,
+		Content:          m.Content,
+		CreatedAt:        m.CreatedAt,
+		EditedAt:         m.EditedAt,
+		ClientMessageID:  m.ClientMessageID,
+		Attachments:      attachments,
+		Reactions:        toReactionPayload(m.Reactions),
+		ReactionsVersion: m.ReactionsVersion,
 	}
 }
 

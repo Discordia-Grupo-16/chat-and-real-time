@@ -53,6 +53,13 @@ type Message struct {
 	EditedAt        *time.Time
 	ClientMessageID string
 	Attachments     []Attachment
+	// Reactions son las reacciones del mensaje (SCRUM-49), en el orden en que
+	// se agregó cada emoji por primera vez. Vacío si no tiene.
+	Reactions []Reaction
+	// ReactionsVersion sube en 1 con cada cambio de Reactions, en la misma
+	// escritura. Es lo que ordena los avisos de reacciones: dos cambios en el
+	// mismo milisegundo empatarían por fecha.
+	ReactionsVersion int64
 }
 
 // NewMessage completa sobre m los campos que asigna el servidor —ID (UUID

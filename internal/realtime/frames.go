@@ -19,6 +19,9 @@ const (
 	// FrameTypeMessageDeleted es el discriminador de MessageDeletedFrame.
 	FrameTypeMessageDeleted = "message.deleted"
 
+	// FrameTypeMessageReactions es el discriminador de MessageReactionsFrame.
+	FrameTypeMessageReactions = "message.reactions"
+
 	// FrameTypeError es el discriminador de ErrorFrame.
 	FrameTypeError = "error"
 
@@ -149,6 +152,29 @@ type MessageDeletedFrame struct {
 	ChannelID string    `json:"channelId"`
 	ServerID  string    `json:"serverId"`
 	DeletedAt time.Time `json:"deletedAt"`
+}
+
+// Reaction es un emoji y quiénes reaccionaron con él, en la forma de
+// `components/schemas/Reaction` de openapi.yaml. Es la misma en el frame, en el
+// evento y en las respuestas HTTP.
+type Reaction struct {
+	Emoji   string   `json:"emoji"`
+	UserIDs []string `json:"userIds"`
+}
+
+// MessageReactionsFrame es el frame que se empuja a cada cliente suscripto al
+// servidor cuando cambian las reacciones de un mensaje (SCRUM-49). Lleva la
+// lista completa y no un delta, y el cliente lo aplica solo si su
+// ReactionsVersion es mayor que la que ya tiene. Su forma es la de
+// `components/schemas/MessageReactionsFrame` en openapi.yaml: el payload de
+// chat.message.reactions-updated más el discriminador `type`.
+type MessageReactionsFrame struct {
+	Type             string     `json:"type"`
+	MessageID        string     `json:"messageId"`
+	ChannelID        string     `json:"channelId"`
+	ServerID         string     `json:"serverId"`
+	Reactions        []Reaction `json:"reactions"`
+	ReactionsVersion int64      `json:"reactionsVersion"`
 }
 
 // InvalidateFrame avisa que algo que el cliente tiene cargado quedó viejo. No

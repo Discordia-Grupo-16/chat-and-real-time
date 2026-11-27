@@ -51,6 +51,18 @@ type messageDoc struct {
 	// DeletedBy es quién lo borró: el autor o un moderador.
 	DeletedBy   string          `bson:"deletedBy,omitempty"`
 	Attachments []attachmentDoc `bson:"attachments,omitempty"`
+	// Reactions falta del documento hasta la primera reacción (SCRUM-49).
+	Reactions []reactionDoc `bson:"reactions,omitempty"`
+	// ReactionsVersion sube en 1 con cada cambio de Reactions. Falta (vale 0)
+	// mientras el mensaje nunca tuvo reacciones.
+	ReactionsVersion int64 `bson:"reactionsVersion,omitempty"`
+}
+
+// reactionDoc es una entrada de messageDoc.Reactions: un emoji y quiénes
+// reaccionaron con él, en orden.
+type reactionDoc struct {
+	Emoji   string   `bson:"emoji"`
+	UserIDs []string `bson:"userIds"`
 }
 
 // Create inserta msg y devuelve created=true. Si ya había un mensaje con el
@@ -426,14 +438,31 @@ func toMessage(d messageDoc) domain.Message {
 		}
 	}
 	return domain.Message{
-		EditedAt:        editedAt,
-		ID:              d.ID,
-		ChannelID:       d.ChannelID,
-		ServerID:        d.ServerID,
-		AuthorID:        d.AuthorID,
-		Content:         d.Content,
-		CreatedAt:       d.CreatedAt.UTC(),
-		ClientMessageID: d.ClientMessageID,
-		Attachments:     attachments,
+		EditedAt:         editedAt,
+		ID:               d.ID,
+		ChannelID:        d.ChannelID,
+		ServerID:         d.ServerID,
+		AuthorID:         d.AuthorID,
+		Content:          d.Content,
+		CreatedAt:        d.CreatedAt.UTC(),
+		ClientMessageID:  d.ClientMessageID,
+		Attachments:      attachments,
+		Reactions:        toReactions(d.Reactions),
+		ReactionsVersion: d.ReactionsVersion,
 	}
+}
+
+// toReactions saltea los emojis sin usuarios. RemoveReaction no los deja, pero
+// si un documento quedara así por otro camino, el emoji no tiene que aparecer
+// con cero reacciones. Sin reacciones devuelve nil, como un mensaje recién
+// creado: la lista vacía del JSON la pone la respuesta HTTP.
+func toReactions(docs []reactionDoc) []domain.Reaction {
+	var out []domain.Reaction
+	for _, r := range docs {
+		if len(r.UserIDs) == 0 {
+			continue
+		}
+		out = append(out, domain.Reaction{Emoji: r.Emoji, UserIDs: r.UserIDs})
+	}
+	return out
 }
