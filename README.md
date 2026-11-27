@@ -325,7 +325,7 @@ make compose-down   # baja los contenedores (no borra el volumen de Mongo)
 
 `livekit` es un LiveKit OSS en modo dev (claves públicas `devkey`/`secret`)
 que publica 7880/tcp (señalización y API de salas), 7881/tcp y 7882/udp
-(audio). Completá `LIVEKIT_NODE_IP` con la IP de esta máquina en la red y
+(audio y video). Completá `LIVEKIT_NODE_IP` con la IP de esta máquina en la red y
 usala también en `LIVEKIT_URL`. **No uses `127.0.0.1` ni `localhost`:** los
 navegadores descartan esa dirección para el audio, y la unión termina en "La
 voz no está disponible en este momento". Si la IP cambia (otra red, DHCP),
@@ -333,7 +333,7 @@ actualizá el `.env` y volvé a levantar.
 
 Con la IP de la red también se conecta un teléfono en el mismo Wi-Fi (dejá
 pasar 7880, 7881 y 7882/udp en el firewall); un navegador de otra máquina
-necesita HTTPS para usar el micrófono.
+necesita HTTPS para usar el micrófono y la cámara.
 
 **Webhook hacia `chat`.** El `livekit` local manda sus avisos de sala a la URL
 de `LIVEKIT_WEBHOOK_URL` (en el `.env`; ver `.env.example`). El compose se la
