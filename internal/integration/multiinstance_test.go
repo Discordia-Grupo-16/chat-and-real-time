@@ -269,6 +269,10 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config, op
 		transport.EditMessage(projection, messages, publisher, cfg.MaxMessageLength, discardLogger))
 	mux.HandleFunc("DELETE /channels/{channelId}/messages/{messageId}",
 		transport.DeleteMessage(projection, messages, publisher, discardLogger))
+	mux.HandleFunc("PUT /channels/{channelId}/messages/{messageId}/reactions/{emoji}",
+		transport.AddReaction(projection, messages, publisher, discardLogger))
+	mux.HandleFunc("DELETE /channels/{channelId}/messages/{messageId}/reactions/{emoji}",
+		transport.RemoveReaction(projection, messages, publisher, discardLogger))
 
 	mux.HandleFunc("GET /servers/{serverId}/presence", transport.ServerPresence(projection, presenceStore, discardLogger))
 	mux.HandleFunc("PUT /users/me/presence", transport.SetPresence(statuses, discardLogger))

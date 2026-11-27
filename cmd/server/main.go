@@ -156,6 +156,10 @@ func main() {
 		transport.EditMessage(projection, messageStore, publisher, cfg.MaxMessageLength, logger))
 	mux.HandleFunc("DELETE /channels/{channelId}/messages/{messageId}",
 		transport.DeleteMessage(projection, messageStore, publisher, logger))
+	mux.HandleFunc("PUT /channels/{channelId}/messages/{messageId}/reactions/{emoji}",
+		transport.AddReaction(projection, messageStore, publisher, logger))
+	mux.HandleFunc("DELETE /channels/{channelId}/messages/{messageId}/reactions/{emoji}",
+		transport.RemoveReaction(projection, messageStore, publisher, logger))
 	mux.HandleFunc("POST /channels/{channelId}/voice-tokens", transport.VoiceToken(voiceService, logger))
 	// Sin voz no hay nadie en ninguna sala: el snapshot responde 200 con data
 	// vacío en vez de 503. Se pasa un nil sin tipo, no un *VoiceRoomStore.

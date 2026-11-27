@@ -60,6 +60,15 @@ const (
 	// PermissionManageMessages permite borrar mensajes de otros (SCRUM-45). No
 	// está en el rol por defecto: es de moderación.
 	PermissionManageMessages int64 = 1 << 9
+	// PermissionAddReactions permite reaccionar a los mensajes (SCRUM-49).
+	// Está en el rol por defecto.
+	PermissionAddReactions int64 = 1 << 11
+	// PermissionMentionEveryone permite mencionar a todo el servidor y a un
+	// rol (SCRUM-47). Sin él, esas menciones quedan como texto.
+	PermissionMentionEveryone int64 = 1 << 12
+	// PermissionAttachFiles permite adjuntar archivos a un mensaje
+	// (SCRUM-48). Está en el rol por defecto.
+	PermissionAttachFiles int64 = 1 << 13
 )
 
 // HasPermission indica si el bitmask permissions concede required.

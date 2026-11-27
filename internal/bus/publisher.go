@@ -92,6 +92,29 @@ func (p *Publisher) PublishMessageDeleted(ctx context.Context, msg MessageDelete
 	return nil
 }
 
+// PublishMessageReactionsUpdated publica chat.message.reactions-updated. El
+// cambio ya tiene que estar guardado en Mongo. correlationID es el del PUT o el
+// DELETE que lo originó.
+//
+// occurredAt queda en el momento de publicar: el orden entre cambios lo da
+// reactionsVersion, no la fecha, porque dos reacciones en el mismo milisegundo
+// empatarían.
+func (p *Publisher) PublishMessageReactionsUpdated(ctx context.Context, update MessageReactionsUpdated, correlationID string) error {
+	var opts []pubsub.EnvelopeOption
+	if correlationID != "" {
+		opts = append(opts, pubsub.WithCorrelationID(correlationID))
+	}
+
+	event, err := pubsub.NewEnvelope(EventMessageReactionsUpdated, Producer, update, opts...)
+	if err != nil {
+		return fmt.Errorf("build %s: %w", EventMessageReactionsUpdated, err)
+	}
+	if err := p.bus.Publish(ctx, event); err != nil {
+		return fmt.Errorf("publish %s: %w", EventMessageReactionsUpdated, err)
+	}
+	return nil
+}
+
 // PublishReadStateUpdated publica chat.read-state.updated. El estado ya tiene
 // que estar guardado: el evento solo les cuenta a las otras sesiones del
 // usuario lo que Mongo ya sabe. correlationID es el del PUT que lo originó.
