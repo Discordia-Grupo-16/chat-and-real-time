@@ -300,6 +300,8 @@ paths:
         Frames que `chat` envía por esta conexión además de los mensajes:
         `VoiceParticipantsUpdatedFrame` (`voice-participants.updated`,
         SCRUM-54), cuando cambia quién está conectado a un canal de voz.
+        `PresenceFrame` (`presence`, SCRUM-27), cuando cambia el estado de
+        actividad de alguien con quien se comparte un servidor.
       responses:
         "101":
           description: >
@@ -1132,6 +1134,29 @@ components:
           type: string
           format: uuid
         deletedAt:
+          type: string
+          format: date-time
+
+    PresenceFrame:
+      type: object
+      description: >
+        Servidor → todo miembro activo que comparte un servidor con el usuario,
+        cuando cambia su estado derivado (SCRUM-27). Puede llegar repetido si
+        comparten varios. El cliente aplica un estado solo si su `updatedAt` es
+        más nuevo que el que ya tiene para ese usuario.
+      required: [type, userId, status, updatedAt]
+      properties:
+        type:
+          type: string
+          enum: [presence]
+        userId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          description: Un usuario invisible se informa como `offline`.
+          enum: [online, idle, dnd, offline]
+        updatedAt:
           type: string
           format: date-time
 

@@ -12,6 +12,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/presence"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/repository"
 )
 
@@ -68,10 +69,10 @@ func TestPresenceStore_ActiveInstancesIgnoresStaleHeartbeats(t *testing.T) {
 	require.NoError(t, store.Touch(ctx, "stale", map[string]int{"u1": 1}, now.Add(-time.Minute)))
 	require.NoError(t, store.Touch(ctx, "c", map[string]int{"u2": 1}, now))
 
-	got, err := store.ActiveInstances(ctx, "u1", now.Add(-45*time.Second))
+	got, err := store.ActiveInstances(ctx, []string{"u1", "u3"}, now.Add(-45*time.Second))
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"a", "b"}, got)
+	assert.Equal(t, map[string][]presence.Instance{"u1": {{ID: "a"}, {ID: "b"}}}, got)
 }
 
 func TestPresenceStore_RemoveOnlyDeletesThatInstance(t *testing.T) {
@@ -84,9 +85,9 @@ func TestPresenceStore_RemoveOnlyDeletesThatInstance(t *testing.T) {
 	require.NoError(t, store.Remove(ctx, "u1", "a"))
 	require.NoError(t, store.Remove(ctx, "u1", "a"), "borrar dos veces no es un error")
 
-	got, err := store.ActiveInstances(ctx, "u1", now.Add(-time.Minute))
+	got, err := store.ActiveInstances(ctx, []string{"u1"}, now.Add(-time.Minute))
 	require.NoError(t, err)
-	assert.Equal(t, []string{"b"}, got)
+	assert.Equal(t, []presence.Instance{{ID: "b"}}, got["u1"])
 }
 
 func TestPresenceInstancesIndexes_AreUniqueAndExpire(t *testing.T) {
@@ -115,6 +116,80 @@ func TestPresenceStore_ReportsTheErrorsOfACancelledContext(t *testing.T) {
 
 	assert.Error(t, store.Touch(ctx, "a", map[string]int{"u1": 1}, time.Now()))
 	assert.Error(t, store.Remove(ctx, "u1", "a"))
-	_, err := store.ActiveInstances(ctx, "u1", time.Now())
+	_, err := store.ActiveInstances(ctx, []string{"u1"}, time.Now())
 	assert.Error(t, err)
+	_, err = store.States(ctx, []string{"u1"})
+	assert.Error(t, err)
+	_, err = store.SetStatus(ctx, "u1", presence.StatusOnline, time.Now())
+	assert.Error(t, err)
+	assert.Error(t, store.Forget(ctx, "u1", time.Now()))
+	_, err = store.Visible(ctx)
+	assert.Error(t, err)
+}
+
+func TestPresenceStore_SetStatusChangesOnlyOnce(t *testing.T) {
+	store, _ := presenceForTest(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	changed, err := store.SetStatus(ctx, "u1", presence.StatusOffline, now)
+	require.NoError(t, err)
+	assert.False(t, changed, "sin documento ya está desconectado")
+
+	changed, err = store.SetStatus(ctx, "u1", presence.StatusOnline, now)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	changed, err = store.SetStatus(ctx, "u1", presence.StatusOnline, now.Add(time.Second))
+	require.NoError(t, err)
+	assert.False(t, changed)
+
+	states, err := store.States(ctx, []string{"u1", "u2"})
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	assert.Equal(t, presence.StatusOnline, states["u1"].Status)
+	assert.True(t, now.Equal(states["u1"].UpdatedAt))
+}
+
+func TestPresenceStore_ConcurrentSweepsHaveOneWinner(t *testing.T) {
+	store, _ := presenceForTest(t)
+	ctx := context.Background()
+	_, err := store.SetStatus(ctx, "u1", presence.StatusOnline, time.Now())
+	require.NoError(t, err)
+
+	results := make(chan bool, 8)
+	for range cap(results) {
+		go func() {
+			changed, err := store.SetStatus(ctx, "u1", presence.StatusOffline, time.Now())
+			assert.NoError(t, err)
+			results <- changed
+		}()
+	}
+	winners := 0
+	for range cap(results) {
+		if <-results {
+			winners++
+		}
+	}
+	assert.Equal(t, 1, winners)
+}
+
+func TestPresenceStore_ForgottenStatusIsStillVisible(t *testing.T) {
+	store, _ := presenceForTest(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	_, err := store.SetStatus(ctx, "u1", presence.StatusOnline, now)
+	require.NoError(t, err)
+
+	require.NoError(t, store.Forget(ctx, "u1", now.Add(time.Second)), "otro instante: no toca nada")
+	states, err := store.States(ctx, []string{"u1"})
+	require.NoError(t, err)
+	assert.Equal(t, presence.StatusOnline, states["u1"].Status)
+
+	require.NoError(t, store.Forget(ctx, "u1", now))
+	states, err = store.States(ctx, []string{"u1"})
+	require.NoError(t, err)
+	assert.Empty(t, states["u1"].Status)
+	visible, err := store.Visible(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"u1"}, visible)
 }

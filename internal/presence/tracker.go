@@ -4,6 +4,8 @@ package presence
 import (
 	"context"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 )
@@ -28,6 +30,16 @@ type Store interface {
 	Remove(ctx context.Context, userID, instanceID string) error
 }
 
+// SweepInterval es cada cuánto una instancia busca a los usuarios que
+// quedaron sin latido vigente.
+const SweepInterval = 30 * time.Second
+
+// Statuses recalcula el estado derivado. Lo implementa *Service.
+type Statuses interface {
+	Refresh(ctx context.Context, userIDs []string)
+	Sweep(ctx context.Context)
+}
+
 // Tracker lleva al Store el latido de los usuarios de esta instancia.
 //
 // Todas las escrituras salen de la goroutine de Run, y ante un cambio no usa
@@ -40,6 +52,9 @@ type Tracker struct {
 	store      Store
 	logger     *slog.Logger
 	interval   time.Duration
+
+	statuses      Statuses
+	sweepInterval time.Duration
 
 	mu      sync.Mutex
 	pending map[string]struct{}
@@ -54,6 +69,17 @@ func WithInterval(d time.Duration) Option {
 	return func(t *Tracker) { t.interval = d }
 }
 
+// WithStatuses hace que el tracker recalcule el estado derivado después de
+// cada escritura y barra a los desconectados.
+func WithStatuses(s Statuses) Option {
+	return func(t *Tracker) { t.statuses = s }
+}
+
+// WithSweepInterval cambia el período del barrido. Lo usan los tests.
+func WithSweepInterval(d time.Duration) Option {
+	return func(t *Tracker) { t.sweepInterval = d }
+}
+
 // NewTracker arma el tracker de la instancia instanceID. Hay que correr Run en
 // su propia goroutine.
 func NewTracker(instanceID string, registry Registry, store Store, logger *slog.Logger, opts ...Option) *Tracker {
@@ -65,6 +91,8 @@ func NewTracker(instanceID string, registry Registry, store Store, logger *slog.
 		interval:   HeartbeatInterval,
 		pending:    make(map[string]struct{}),
 		wake:       make(chan struct{}, 1),
+
+		sweepInterval: SweepInterval,
 	}
 	for _, opt := range opts {
 		opt(t)
@@ -92,58 +120,96 @@ func (t *Tracker) ConnectionsChanged(userID string) {
 func (t *Tracker) Run(ctx context.Context) {
 	ticker := time.NewTicker(t.interval)
 	defer ticker.Stop()
+	sweeper := time.NewTicker(t.sweepInterval)
+	defer sweeper.Stop()
 
 	// Las escrituras no se cortan con ctx: cada una tiene su propio timeout.
 	writeCtx := context.WithoutCancel(ctx)
 	for {
 		select {
 		case <-ctx.Done():
+			// Sin recalcular: al apagarse, el bus ya está cerrado. El barrido
+			// de otra instancia se ocupa de quien no se reconecte.
 			t.flush(writeCtx)
 			return
 		case <-t.wake:
-			t.flush(writeCtx)
+			t.refresh(writeCtx, t.flush(writeCtx))
 		case <-ticker.C:
-			t.touch(writeCtx, t.registry.ConnectionCounts())
+			connected := t.registry.ConnectionCounts()
+			if t.touch(writeCtx, connected) {
+				t.refresh(writeCtx, slices.Collect(maps.Keys(connected)))
+			}
+		case <-sweeper.C:
+			t.sweep(writeCtx)
 		}
 	}
 }
 
 // flush aplica los cambios pendientes: late por quien sigue conectado y borra
-// el latido de quien ya no tiene ninguna conexión en esta instancia.
-func (t *Tracker) flush(ctx context.Context) {
+// el latido de quien ya no tiene ninguna conexión en esta instancia. Devuelve
+// los usuarios cuyo latido quedó escrito, para recalcular su estado.
+func (t *Tracker) flush(ctx context.Context) []string {
 	t.mu.Lock()
 	changed := t.pending
 	t.pending = make(map[string]struct{})
 	t.mu.Unlock()
 
 	connected := make(map[string]int, len(changed))
+	var written []string
 	for userID := range changed {
 		if count := t.registry.UserConnections(userID); count > 0 {
 			connected[userID] = count
 			continue
 		}
-		t.remove(ctx, userID)
+		if t.remove(ctx, userID) {
+			written = append(written, userID)
+		}
 	}
-	t.touch(ctx, connected)
+	if t.touch(ctx, connected) {
+		written = slices.AppendSeq(written, maps.Keys(connected))
+	}
+	return written
+}
+
+func (t *Tracker) refresh(ctx context.Context, userIDs []string) {
+	if t.statuses == nil || len(userIDs) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
+	t.statuses.Refresh(ctx, userIDs)
+}
+
+func (t *Tracker) sweep(ctx context.Context) {
+	if t.statuses == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
+	t.statuses.Sweep(ctx)
 }
 
 // touch no reintenta: el próximo latido vuelve a escribir.
-func (t *Tracker) touch(ctx context.Context, connections map[string]int) {
+func (t *Tracker) touch(ctx context.Context, connections map[string]int) bool {
 	if len(connections) == 0 {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
 	if err := t.store.Touch(ctx, t.instanceID, connections, time.Now()); err != nil {
 		t.logger.Error("presence heartbeat failed", "instanceId", t.instanceID, "error", err)
+		return false
 	}
+	return true
 }
 
 // remove no reintenta: un latido que quedó deja de contar solo al envejecer.
-func (t *Tracker) remove(ctx context.Context, userID string) {
+func (t *Tracker) remove(ctx context.Context, userID string) bool {
 	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
 	if err := t.store.Remove(ctx, userID, t.instanceID); err != nil {
 		t.logger.Error("presence removal failed", "instanceId", t.instanceID, "userId", userID, "error", err)
+		return false
 	}
+	return true
 }

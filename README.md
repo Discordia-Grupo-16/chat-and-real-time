@@ -288,12 +288,20 @@ docker compose logs -f livekit chat-service
 
 ## Estado de actividad
 
-SCRUM-27, en construcción: por ahora está el latido. Cada instancia genera un
+SCRUM-27, en construcción: están el latido, el estado derivado, el evento, el
+frame y el barrido; faltan el `PUT /users/me/presence`, el frame de cliente
+`presence.activity` y el snapshot. Cada instancia genera un
 `instanceId` al arrancar (sale en el log de inicio) y mantiene en
 `presenceInstances` un documento por usuario conectado, con su cantidad de
 conexiones y `lastSeen`. Lo renueva cada 15 s y lo borra al cerrarse la última
 conexión del usuario en la instancia. El índice TTL de 10 minutos solo limpia lo
 que deja una instancia caída. No suma variables de entorno.
+
+El estado (`online`, `idle`, `dnd`, `offline`) se deriva de los latidos de menos
+de 45 s y se guarda en `presence`. Se publica `chat.presence.changed` solo cuando
+cambia (compare-and-set), y cada instancia lo entrega como frame `presence` a los
+miembros que comparten un servidor. Cada 30 s, un barrido pasa a `offline` a
+quien quedó sin latido, por ejemplo porque su instancia se cayó.
 
 ## Docker
 

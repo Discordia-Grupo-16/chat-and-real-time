@@ -66,18 +66,13 @@ func main() {
 
 	hub := realtime.NewHub()
 
-	// El latido de presencia (SCRUM-27). Se engancha al hub antes de que corra.
-	tracker := presence.NewTracker(cfg.InstanceID, hub, repository.NewPresenceStore(db), logger)
+	// La presencia (SCRUM-27): el latido y el estado derivado. El tracker se
+	// engancha al hub antes de que corra, y arranca recién con el bus listo.
+	presenceStore := repository.NewPresenceStore(db)
+	statuses := presence.NewService(presenceStore, logger)
+	tracker := presence.NewTracker(cfg.InstanceID, hub, presenceStore, logger, presence.WithStatuses(statuses))
 	hub.OnConnectionsChanged(tracker.ConnectionsChanged)
 	go hub.Run(ctx)
-
-	trackerCtx, stopTracker := context.WithCancel(ctx)
-	defer stopTracker()
-	trackerDone := make(chan struct{})
-	go func() {
-		defer close(trackerDone)
-		tracker.Run(trackerCtx)
-	}()
 
 	// La voz es opcional por entorno: sin LiveKit configurado, chat arranca
 	// igual y el endpoint del token responde 503.
@@ -126,6 +121,15 @@ func main() {
 	// Una sola vez, antes de servir requests: solo lo lee SyncRoom, que solo
 	// llama el handler del webhook.
 	voiceService.SetPublisher(publisher)
+
+	statuses.SetPublisher(publisher)
+	trackerCtx, stopTracker := context.WithCancel(ctx)
+	defer stopTracker()
+	trackerDone := make(chan struct{})
+	go func() {
+		defer close(trackerDone)
+		tracker.Run(trackerCtx)
+	}()
 
 	// El camino de envío: autoriza contra la proyección, persiste en Mongo,
 	// ackea al emisor y publica chat.message.sent, que vuelve a esta y a las

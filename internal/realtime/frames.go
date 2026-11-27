@@ -175,6 +175,20 @@ type ReadStateUpdatedFrame struct {
 	States []ReadStateEntry `json:"states"`
 }
 
+// FrameTypePresence es el discriminador de PresenceFrame.
+const FrameTypePresence = "presence"
+
+// PresenceFrame cuenta que cambió el estado de actividad de un usuario
+// (SCRUM-27). Lleva el dato y no es un invalidate, porque la presencia es de
+// chat (ADR-0017). El cliente lo aplica solo si UpdatedAt es más nuevo que el
+// que ya tiene. Forma: `components/schemas/PresenceFrame` en openapi.yaml.
+type PresenceFrame struct {
+	Type      string    `json:"type"`
+	UserID    string    `json:"userId"`
+	Status    string    `json:"status"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
 // ErrorFrame es el rechazo de un MessageSendFrame, siempre al mismo socket
 // que lo mandó y siempre síncrono (nunca pasa por el bus). Forma:
 // `components/schemas/ErrorFrame` en openapi.yaml.
