@@ -13,6 +13,7 @@ import (
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/problem"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 )
 
 const (
@@ -166,6 +167,9 @@ type messageResponse struct {
 	// EditedAt es null mientras el mensaje nunca se editó (SCRUM-44).
 	EditedAt        *time.Time `json:"editedAt"`
 	ClientMessageID string     `json:"clientMessageId"`
+	// Reactions es [] y no null para un mensaje sin reacciones (SCRUM-49).
+	Reactions        []realtime.Reaction `json:"reactions"`
+	ReactionsVersion int64               `json:"reactionsVersion"`
 }
 
 type historyResponse struct {
@@ -183,14 +187,16 @@ func toResponseSlice(msgs []domain.Message) []messageResponse {
 
 func toMessageResponse(m domain.Message) messageResponse {
 	return messageResponse{
-		MessageID:       m.ID,
-		ChannelID:       m.ChannelID,
-		ServerID:        m.ServerID,
-		AuthorID:        m.AuthorID,
-		Content:         m.Content,
-		CreatedAt:       m.CreatedAt,
-		EditedAt:        m.EditedAt,
-		ClientMessageID: m.ClientMessageID,
+		MessageID:        m.ID,
+		ChannelID:        m.ChannelID,
+		ServerID:         m.ServerID,
+		AuthorID:         m.AuthorID,
+		Content:          m.Content,
+		CreatedAt:        m.CreatedAt,
+		EditedAt:         m.EditedAt,
+		ClientMessageID:  m.ClientMessageID,
+		Reactions:        toReactionPayload(m.Reactions),
+		ReactionsVersion: m.ReactionsVersion,
 	}
 }
 
