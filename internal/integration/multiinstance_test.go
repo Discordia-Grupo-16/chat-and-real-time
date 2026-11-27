@@ -20,8 +20,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +41,7 @@ import (
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/config"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/presence"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/repository"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/transport"
@@ -196,7 +199,13 @@ type serviceInstance struct {
 	httpURL    string
 }
 
-func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *serviceInstance {
+// instanceOption suma algo a una instancia que no todos los tests quieren: la
+// presencia manda frames a cada socket y rompería a los que esperan otros.
+type instanceOption int
+
+const withPresence instanceOption = iota
+
+func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config, opts ...instanceOption) *serviceInstance {
 	t.Helper()
 
 	mongoClient, err := repository.Connect(ctx, cfg)
@@ -208,12 +217,21 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 		repository.MessagesCollection:    repository.MessagesIndexes(),
 		repository.MembershipsCollection: repository.MembershipsIndexes(),
 		repository.ReadStatesCollection:  repository.ReadStatesIndexes(),
+
+		repository.PresenceInstancesCollection: repository.PresenceInstancesIndexes(),
 	}))
 
 	projection := repository.NewProjectionStore(db)
 	messages := repository.NewMessageStore(db)
 
 	hub := realtime.NewHub()
+	presenceStore := repository.NewPresenceStore(db)
+	statuses := presence.NewService(presenceStore, discardLogger)
+	tracker := presence.NewTracker(uuid.NewString(), hub, presenceStore, discardLogger, presence.WithStatuses(statuses))
+	tracked := slices.Contains(opts, withPresence)
+	if tracked {
+		hub.OnConnectionsChanged(tracker.ConnectionsChanged)
+	}
 	hubCtx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go hub.Run(hubCtx)
@@ -223,6 +241,19 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 	t.Cleanup(func() { _ = busClient.Close() })
 
 	publisher := bus.NewPublisher(busClient)
+	if tracked {
+		statuses.SetPublisher(publisher)
+		trackerCtx, stopTracker := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			tracker.Run(trackerCtx)
+		}()
+		t.Cleanup(func() {
+			stopTracker()
+			<-done
+		})
+	}
 	sendHandler := transport.NewMessageSendHandler(projection, messages, publisher, discardLogger)
 	readStates := transport.NewReadStates(projection, messages, repository.NewReadStateStore(db), publisher, discardLogger)
 
@@ -238,6 +269,9 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 		transport.EditMessage(projection, messages, publisher, cfg.MaxMessageLength, discardLogger))
 	mux.HandleFunc("DELETE /channels/{channelId}/messages/{messageId}",
 		transport.DeleteMessage(projection, messages, publisher, discardLogger))
+
+	mux.HandleFunc("GET /servers/{serverId}/presence", transport.ServerPresence(projection, presenceStore, discardLogger))
+	mux.HandleFunc("PUT /users/me/presence", transport.SetPresence(statuses, discardLogger))
 
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -925,4 +959,129 @@ func TestIntegration_DeleteReachesTheOtherInstance(t *testing.T) {
 	assert.Equal(t, []string{third.ID}, history(""), "the history no longer brings deleted messages")
 	assert.Equal(t, []string{third.ID}, history("?after="+second.ID),
 		"a deleted message still works as the anchor of a reconnection")
+}
+
+// TestIntegration_PresenceCrossesInstances recorre los criterios de SCRUM-27
+// con cada usuario conectado a una instancia distinta.
+func TestIntegration_PresenceCrossesInstances(t *testing.T) {
+	testcontainers.SkipIfProviderIsNotHealthy(t)
+
+	ctx := context.Background()
+	suffix := uuid.NewString()[:8]
+
+	mongoContainer, err := tcmongodb.Run(ctx, "mongo:7")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mongoContainer.Terminate(ctx) })
+
+	rabbitContainer, err := tcrabbitmq.Run(ctx, "rabbitmq:4-management")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rabbitContainer.Terminate(ctx) })
+
+	mongoURI, err := mongoContainer.ConnectionString(ctx)
+	require.NoError(t, err)
+	amqpURL, err := rabbitContainer.AmqpURL(ctx)
+	require.NoError(t, err)
+
+	t.Setenv("SERVICE_NAME", "chat")
+	t.Setenv("RABBITMQ_URL", amqpURL)
+	t.Setenv("RABBITMQ_EXCHANGE", "discordia.events.chat-itest-"+suffix)
+	t.Setenv("RABBITMQ_DEAD_LETTER_EXCHANGE", "discordia.events.chat-itest-"+suffix+".dlx")
+
+	cfg := config.Config{
+		MongoURI:                    mongoURI,
+		MongoDB:                     "discordia_chat_itest_" + suffix,
+		MongoMaxPoolSize:            20,
+		MongoConnectTimeout:         10 * time.Second,
+		MongoServerSelectionTimeout: 10 * time.Second,
+		MongoOperationTimeout:       10 * time.Second,
+		MaxMessageLength:            2000,
+	}
+	instanceA := newServiceInstance(ctx, t, cfg, withPresence)
+	instanceB := newServiceInstance(ctx, t, cfg, withPresence)
+
+	serverID := uuid.NewString()
+	userA := uuid.NewString()
+	userB := uuid.NewString()
+	seedCommunityState(ctx, t, instanceA.busClient, instanceA.projection, serverID, uuid.NewString(), userA, userB)
+
+	watcher := instanceB.connectAs(t, userB)
+	// waitStatus lee los frames del observador hasta el que le toca a userA.
+	// Los propios de userB se saltean.
+	waitStatus := func(want string) {
+		t.Helper()
+		for {
+			frame := readFrame(t, watcher)
+			if frame["type"] != realtime.FrameTypePresence || frame["userId"] != userA {
+				continue
+			}
+			assert.Equal(t, want, frame["status"])
+			return
+		}
+	}
+	setManual := func(body string) {
+		t.Helper()
+		// Por la otra instancia: el PUT puede caer en cualquiera.
+		req, err := http.NewRequest(http.MethodPut, instanceB.httpURL+"/users/me/presence", strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("X-User-Id", userA)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusNoContent, resp.StatusCode)
+	}
+
+	subject := instanceA.connectAs(t, userA)
+	waitStatus("online")
+
+	require.NoError(t, subject.WriteJSON(map[string]any{"type": "presence.activity", "idle": true}))
+	waitStatus("idle")
+	require.NoError(t, subject.WriteJSON(map[string]any{"type": "presence.activity", "idle": false}))
+	waitStatus("online")
+
+	setManual(`{"manual":"dnd"}`)
+	waitStatus("dnd")
+	setManual(`{"manual":"invisible"}`)
+	waitStatus("offline")
+	setManual(`{"manual":null}`)
+	waitStatus("online")
+
+	// El estado de userB pudo no haberse guardado todavía: la primera escritura
+	// crea la colección y tarda, así que se espera a que el snapshot lo traiga.
+	want := map[string]string{userA: "online", userB: "online"}
+	require.Eventually(t, func() bool {
+		return maps.Equal(want, presenceSnapshot(t, instanceB, serverID, userB))
+	}, 5*time.Second, 50*time.Millisecond, "el snapshot no trajo a los dos conectados")
+
+	require.NoError(t, subject.Close())
+	waitStatus("offline")
+}
+
+// presenceSnapshot pide GET /servers/{serverId}/presence y devuelve el estado
+// por usuario. Devuelve nil si el pedido falla, para poder reintentarlo.
+func presenceSnapshot(t *testing.T, instance *serviceInstance, serverID, userID string) map[string]string {
+	t.Helper()
+
+	req, err := http.NewRequest(http.MethodGet, instance.httpURL+"/servers/"+serverID+"/presence", nil)
+	require.NoError(t, err)
+	req.Header.Set("X-User-Id", userID)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	var body struct {
+		Data []struct {
+			UserID string `json:"userId"`
+			Status string `json:"status"`
+		} `json:"data"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&body) != nil {
+		return nil
+	}
+	statuses := make(map[string]string, len(body.Data))
+	for _, member := range body.Data {
+		statuses[member.UserID] = member.Status
+	}
+	return statuses
 }
