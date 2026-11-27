@@ -22,11 +22,16 @@ const storeTimeout = 5 * time.Second
 type Registry interface {
 	ConnectionCounts() map[string]int
 	UserConnections(userID string) int
+	// IdleUsers devuelve los usuarios cuyas conexiones en esta instancia
+	// avisaron todas inactividad.
+	IdleUsers() map[string]bool
 }
 
 // Store guarda los latidos. Lo implementa *repository.PresenceStore.
 type Store interface {
-	Touch(ctx context.Context, instanceID string, connections map[string]int, at time.Time) error
+	// Touch renueva el latido de connections (conexiones por usuario). Los que
+	// estén en idle quedan como inactivos en esta instancia.
+	Touch(ctx context.Context, instanceID string, connections map[string]int, idle map[string]bool, at time.Time) error
 	Remove(ctx context.Context, userID, instanceID string) error
 }
 
@@ -196,7 +201,7 @@ func (t *Tracker) touch(ctx context.Context, connections map[string]int) bool {
 	}
 	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
-	if err := t.store.Touch(ctx, t.instanceID, connections, time.Now()); err != nil {
+	if err := t.store.Touch(ctx, t.instanceID, connections, t.registry.IdleUsers(), time.Now()); err != nil {
 		t.logger.Error("presence heartbeat failed", "instanceId", t.instanceID, "error", err)
 		return false
 	}

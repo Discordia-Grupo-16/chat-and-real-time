@@ -17,6 +17,9 @@ type StatusStore interface {
 	// SetStatus guarda status solo si es distinto del actual (compare-and-set)
 	// y dice si cambió algo.
 	SetStatus(ctx context.Context, userID string, status Status, at time.Time) (bool, error)
+	// SetManual fija el estado manual. Si no había nada guardado del usuario,
+	// lo crea como desconectado en at.
+	SetManual(ctx context.Context, userID string, manual Manual, at time.Time) error
 	// Forget vacía el estado guardado en at, para que se vuelva a publicar.
 	Forget(ctx context.Context, userID string, at time.Time) error
 	// Visible devuelve los usuarios que no figuran como desconectados.
@@ -75,6 +78,20 @@ func (s *Service) Refresh(ctx context.Context, userIDs []string) {
 	}
 }
 
+// SetManual guarda el estado que el usuario fijó a mano (ManualNone vuelve al
+// automático) y publica el estado derivado si cambió. El error es solo el de
+// guardar: una vez guardado, el recálculo no se corta con la cancelación del
+// pedido y, si falla, lo reintenta el próximo latido.
+func (s *Service) SetManual(ctx context.Context, userID string, manual Manual) error {
+	if err := s.store.SetManual(ctx, userID, manual, now()); err != nil {
+		return err
+	}
+	refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	s.Refresh(refreshCtx, []string{userID})
+	return nil
+}
+
 // Sweep recalcula a todos los que figuran conectados: es lo que pasa a
 // desconectado a quien quedó sin latido porque su instancia se cayó. Todas las
 // instancias lo corren a la vez; el compare-and-set deja publicar a una sola.
@@ -88,8 +105,7 @@ func (s *Service) Sweep(ctx context.Context) {
 }
 
 func (s *Service) change(ctx context.Context, userID string, status Status) {
-	// Mongo guarda milisegundos: el evento tiene que llevar el mismo instante.
-	at := time.Now().UTC().Truncate(time.Millisecond)
+	at := now()
 	changed, err := s.store.SetStatus(ctx, userID, status, at)
 	if err != nil {
 		s.logger.Error("presence state write failed", "userId", userID, "error", err)
@@ -104,4 +120,10 @@ func (s *Service) change(ctx context.Context, userID string, status Status) {
 			s.logger.Error("presence state reset failed", "userId", userID, "error", err)
 		}
 	}
+}
+
+// now es el instante con la precisión que guarda Mongo (milisegundos): el
+// evento tiene que llevar el mismo que quedó guardado.
+func now() time.Time {
+	return time.Now().UTC().Truncate(time.Millisecond)
 }

@@ -288,9 +288,7 @@ docker compose logs -f livekit chat-service
 
 ## Estado de actividad
 
-SCRUM-27, en construcción: están el latido, el estado derivado, el evento, el
-frame y el barrido; faltan el `PUT /users/me/presence`, el frame de cliente
-`presence.activity` y el snapshot. Cada instancia genera un
+SCRUM-27. Cada instancia genera un
 `instanceId` al arrancar (sale en el log de inicio) y mantiene en
 `presenceInstances` un documento por usuario conectado, con su cantidad de
 conexiones y `lastSeen`. Lo renueva cada 15 s y lo borra al cerrarse la última
@@ -302,6 +300,17 @@ de 45 s y se guarda en `presence`. Se publica `chat.presence.changed` solo cuand
 cambia (compare-and-set), y cada instancia lo entrega como frame `presence` a los
 miembros que comparten un servidor. Cada 30 s, un barrido pasa a `offline` a
 quien quedó sin latido, por ejemplo porque su instancia se cayó.
+
+El cliente avisa inactividad con el frame `presence.activity { "idle": true }`:
+el usuario pasa a `idle` solo si todas sus conexiones lo están. El estado manual
+se fija con `PUT /users/me/presence` (`dnd`, `invisible` o `null`) y no se pisa
+con lo automático. `GET /servers/{serverId}/presence` devuelve los miembros que
+no están desconectados:
+
+```bash
+curl -X PUT -H "X-User-Id: <uuid>" -d '{"manual":"dnd"}' http://localhost:8080/users/me/presence
+curl -H "X-User-Id: <uuid>" http://localhost:8080/servers/<serverId>/presence
+```
 
 ## Docker
 

@@ -59,7 +59,7 @@ func (m *memStatuses) ActiveInstances(_ context.Context, userIDs []string, _ tim
 	active := make(map[string][]presence.Instance)
 	for _, id := range userIDs {
 		if _, ok := m.beats.beat(id); ok {
-			active[id] = []presence.Instance{{ID: instanceID}}
+			active[id] = []presence.Instance{{ID: instanceID, Idle: m.beats.isIdle(id)}}
 		}
 	}
 	return active, nil
@@ -87,6 +87,21 @@ func (m *memStatuses) SetStatus(_ context.Context, id string, status presence.St
 	state.Status, state.UpdatedAt = status, at
 	m.states[id] = state
 	return true, nil
+}
+
+func (m *memStatuses) SetManual(_ context.Context, id string, manual presence.Manual, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.err != nil {
+		return m.err
+	}
+	state, ok := m.states[id]
+	if !ok {
+		state = presence.State{Status: presence.StatusOffline, UpdatedAt: at}
+	}
+	state.Manual = manual
+	m.states[id] = state
+	return nil
 }
 
 func (m *memStatuses) Forget(_ context.Context, id string, at time.Time) error {
@@ -149,7 +164,7 @@ func TestService_PublishesOnlyWhenTheStatusChanges(t *testing.T) {
 	service.Refresh(ctx, []string{userID})
 	assert.Empty(t, out.all(), "alguien que nunca se conectó no cambia")
 
-	require.NoError(t, beats.Touch(ctx, instanceID, map[string]int{userID: 1}, time.Now()))
+	require.NoError(t, beats.Touch(ctx, instanceID, map[string]int{userID: 1}, nil, time.Now()))
 	service.Refresh(ctx, []string{userID})
 	service.Refresh(ctx, []string{userID})
 	require.NoError(t, beats.Remove(ctx, userID, instanceID))
@@ -181,7 +196,7 @@ func TestService_RetriesAChangeThatCouldNotBePublished(t *testing.T) {
 	out := &published{err: errors.New("broker caído")}
 	service := newService(newMemStatuses(beats), out)
 	ctx := context.Background()
-	require.NoError(t, beats.Touch(ctx, instanceID, map[string]int{userID: 1}, time.Now()))
+	require.NoError(t, beats.Touch(ctx, instanceID, map[string]int{userID: 1}, nil, time.Now()))
 
 	service.Refresh(ctx, []string{userID})
 	out.err = nil
@@ -234,4 +249,80 @@ func TestTracker_SweepsPeriodically(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		return slices.Equal(out.all(), []presence.Status{presence.StatusOffline})
 	}, wait, step)
+}
+
+func TestService_DoNotDisturbIsNotOverwrittenByConnectingOrIdling(t *testing.T) {
+	beats := newFakeStore()
+	out := &published{}
+	service := newService(newMemStatuses(beats), out)
+
+	require.NoError(t, service.SetManual(context.Background(), userID, presence.ManualDND))
+	assert.Empty(t, out.all(), "sin conexiones sigue desconectado")
+
+	_, dial, _ := setup(t, beats, presence.WithStatuses(service))
+	client := dial()
+	require.Eventually(t, func() bool { return len(out.all()) > 0 }, wait, step)
+	require.NoError(t, client.WriteJSON(map[string]any{"type": "presence.activity", "idle": true}))
+	require.Eventually(t, func() bool { return beats.isIdle(userID) }, wait, step)
+
+	assert.Never(t, func() bool { return len(out.all()) > 1 }, 100*time.Millisecond, step)
+	assert.Equal(t, []presence.Status{presence.StatusDND}, out.all())
+}
+
+func TestService_InvisibleIsPublishedAsOfflineAndNullReturnsToAutomatic(t *testing.T) {
+	beats := newFakeStore()
+	out := &published{}
+	service := newService(newMemStatuses(beats), out)
+	ctx := context.Background()
+	require.NoError(t, beats.Touch(ctx, instanceID, map[string]int{userID: 1}, nil, time.Now()))
+	service.Refresh(ctx, []string{userID})
+
+	require.NoError(t, service.SetManual(ctx, userID, presence.ManualInvisible))
+	require.NoError(t, service.SetManual(ctx, userID, presence.ManualInvisible))
+	require.NoError(t, service.SetManual(ctx, userID, presence.ManualNone))
+
+	assert.Equal(t, []presence.Status{presence.StatusOnline, presence.StatusOffline, presence.StatusOnline}, out.all())
+}
+
+func TestService_SetManualReportsAStoreFailure(t *testing.T) {
+	store := newMemStatuses(newFakeStore())
+	store.err = errors.New("mongo caído")
+
+	assert.Error(t, newService(store, &published{}).SetManual(context.Background(), userID, presence.ManualDND))
+}
+
+func TestTracker_ActivityFramesPublishIdleAndOnline(t *testing.T) {
+	beats := newFakeStore()
+	out := &published{}
+	service := newService(newMemStatuses(beats), out)
+	_, dial, _ := setup(t, beats, presence.WithStatuses(service))
+	client := dial()
+	publishedAre := func(want ...presence.Status) func() bool {
+		return func() bool { return slices.Equal(out.all(), want) }
+	}
+	require.Eventually(t, publishedAre(presence.StatusOnline), wait, step)
+
+	// Sin `idle` o con otro tipo de dato, el frame se ignora.
+	require.NoError(t, client.WriteJSON(map[string]any{"type": "presence.activity"}))
+	require.NoError(t, client.WriteJSON(map[string]any{"type": "presence.activity", "idle": "yes"}))
+	require.NoError(t, client.WriteJSON(map[string]any{"type": "presence.activity", "idle": true}))
+	require.Eventually(t, publishedAre(presence.StatusOnline, presence.StatusIdle), wait, step)
+
+	require.NoError(t, client.WriteJSON(map[string]any{"type": "presence.activity", "idle": false}))
+	assert.Eventually(t, publishedAre(presence.StatusOnline, presence.StatusIdle, presence.StatusOnline), wait, step)
+}
+
+func TestTracker_OneActiveConnectionKeepsTheUserOnline(t *testing.T) {
+	beats := newFakeStore()
+	out := &published{}
+	service := newService(newMemStatuses(beats), out)
+	hub, dial, _ := setup(t, beats, presence.WithStatuses(service))
+	first := dial()
+	dial()
+	require.Eventually(t, beatsWith(beats, 2), wait, step)
+
+	require.NoError(t, first.WriteJSON(map[string]any{"type": "presence.activity", "idle": true}))
+
+	assert.Never(t, func() bool { return len(hub.IdleUsers()) > 0 }, 200*time.Millisecond, step)
+	assert.Equal(t, []presence.Status{presence.StatusOnline}, out.all())
 }

@@ -173,6 +173,8 @@ func main() {
 			logger,
 		))
 	}
+	mux.HandleFunc("GET /servers/{serverId}/presence", transport.ServerPresence(projection, presenceStore, logger))
+	mux.HandleFunc("PUT /users/me/presence", transport.SetPresence(statuses, logger))
 	mux.HandleFunc("GET /users/me/unread", readStates.Unread)
 	mux.HandleFunc("PUT /channels/{channelId}/read", readStates.MarkRead)
 	mux.HandleFunc("PUT /users/me/read-all", readStates.MarkAllRead)

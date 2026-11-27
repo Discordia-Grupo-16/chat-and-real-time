@@ -1,6 +1,7 @@
 package realtime
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -33,6 +34,16 @@ func ValidateContent(content string, maxLength int) (reason string, ok bool) {
 		return "", true
 	}
 	return errorMessage(code, details), false
+}
+
+// parsePresenceActivity lee un PresenceActivityFrame. ok=false si no es JSON
+// válido o `idle` falta o no es booleano: el frame se ignora.
+func parsePresenceActivity(payload []byte) (idle, ok bool) {
+	var frame PresenceActivityFrame
+	if err := json.Unmarshal(payload, &frame); err != nil || frame.Idle == nil {
+		return false, false
+	}
+	return *frame.Idle, true
 }
 
 // errorMessage arma el mensaje humano de ErrorFrame.error.message para un

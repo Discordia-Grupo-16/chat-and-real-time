@@ -62,6 +62,20 @@ func Derive(manual Manual, active []Instance) Status {
 	return StatusIdle
 }
 
+// Valid dice si m es uno de los valores guardables.
+func (m Manual) Valid() bool {
+	switch m {
+	case ManualNone, ManualDND, ManualInvisible:
+		return true
+	}
+	return false
+}
+
+// Visible dice si s es un estado de alguien que no está desconectado.
+func (s Status) Visible() bool {
+	return s.Valid() && s != StatusOffline
+}
+
 // Valid dice si s es uno de los estados del contrato.
 func (s Status) Valid() bool {
 	switch s {

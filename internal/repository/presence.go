@@ -70,8 +70,9 @@ func NewPresenceStore(db *mongo.Database) *PresenceStore {
 }
 
 // Touch renueva en un solo viaje el latido de los usuarios que instanceID
-// tiene conectados. connections es la cantidad de conexiones de cada userId.
-func (s *PresenceStore) Touch(ctx context.Context, instanceID string, connections map[string]int, at time.Time) error {
+// tiene conectados. connections es la cantidad de conexiones de cada userId, e
+// idle, los que tienen todas esas conexiones inactivas.
+func (s *PresenceStore) Touch(ctx context.Context, instanceID string, connections map[string]int, idle map[string]bool, at time.Time) error {
 	if len(connections) == 0 {
 		return nil
 	}
@@ -81,6 +82,7 @@ func (s *PresenceStore) Touch(ctx context.Context, instanceID string, connection
 			SetFilter(presenceInstanceFilter(userID, instanceID)).
 			SetUpdate(bson.D{{Key: "$set", Value: bson.D{
 				{Key: "connections", Value: count},
+				{Key: "idle", Value: idle[userID]},
 				{Key: "lastSeen", Value: at.UTC()},
 			}}}).
 			SetUpsert(true))
@@ -152,6 +154,25 @@ func (s *PresenceStore) SetStatus(ctx context.Context, userID string, status pre
 		return false, fmt.Errorf("set presence status: %w", err)
 	}
 	return result.ModifiedCount+result.UpsertedCount > 0, nil
+}
+
+// SetManual fija el estado manual de userID. El documento nuevo nace como
+// desconectado: así, fijarlo sin estar conectado no publica ningún cambio.
+func (s *PresenceStore) SetManual(ctx context.Context, userID string, manual presence.Manual, at time.Time) error {
+	_, err := s.states.UpdateOne(ctx,
+		bson.D{{Key: "_id", Value: userID}},
+		bson.D{
+			{Key: "$set", Value: bson.D{{Key: "manual", Value: manual}}},
+			{Key: "$setOnInsert", Value: bson.D{
+				{Key: "status", Value: presence.StatusOffline},
+				{Key: "updatedAt", Value: at.UTC()},
+			}},
+		},
+		options.UpdateOne().SetUpsert(true))
+	if err != nil {
+		return fmt.Errorf("set manual presence: %w", err)
+	}
+	return nil
 }
 
 // Forget vacía el estado que se guardó en at. Si después hubo otro cambio, no

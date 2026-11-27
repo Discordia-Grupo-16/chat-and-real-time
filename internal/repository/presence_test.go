@@ -38,8 +38,8 @@ func TestPresenceStore_TouchKeepsOneDocumentPerUserAndInstance(t *testing.T) {
 	first := time.Now().Add(-time.Minute).UTC().Truncate(time.Millisecond)
 	second := first.Add(15 * time.Second)
 
-	require.NoError(t, store.Touch(ctx, "a", map[string]int{"u1": 1, "u2": 1}, first))
-	require.NoError(t, store.Touch(ctx, "a", map[string]int{"u1": 2}, second))
+	require.NoError(t, store.Touch(ctx, "a", map[string]int{"u1": 1, "u2": 1}, nil, first))
+	require.NoError(t, store.Touch(ctx, "a", map[string]int{"u1": 2}, nil, second))
 
 	total, err := instances.CountDocuments(ctx, bson.D{})
 	require.NoError(t, err)
@@ -57,17 +57,17 @@ func TestPresenceStore_TouchKeepsOneDocumentPerUserAndInstance(t *testing.T) {
 func TestPresenceStore_TouchWithoutUsersDoesNothing(t *testing.T) {
 	store, _ := presenceForTest(t)
 
-	assert.NoError(t, store.Touch(context.Background(), "a", nil, time.Now()))
+	assert.NoError(t, store.Touch(context.Background(), "a", nil, nil, time.Now()))
 }
 
 func TestPresenceStore_ActiveInstancesIgnoresStaleHeartbeats(t *testing.T) {
 	store, _ := presenceForTest(t)
 	ctx := context.Background()
 	now := time.Now()
-	require.NoError(t, store.Touch(ctx, "b", map[string]int{"u1": 1}, now))
-	require.NoError(t, store.Touch(ctx, "a", map[string]int{"u1": 1}, now))
-	require.NoError(t, store.Touch(ctx, "stale", map[string]int{"u1": 1}, now.Add(-time.Minute)))
-	require.NoError(t, store.Touch(ctx, "c", map[string]int{"u2": 1}, now))
+	require.NoError(t, store.Touch(ctx, "b", map[string]int{"u1": 1}, nil, now))
+	require.NoError(t, store.Touch(ctx, "a", map[string]int{"u1": 1}, nil, now))
+	require.NoError(t, store.Touch(ctx, "stale", map[string]int{"u1": 1}, nil, now.Add(-time.Minute)))
+	require.NoError(t, store.Touch(ctx, "c", map[string]int{"u2": 1}, nil, now))
 
 	got, err := store.ActiveInstances(ctx, []string{"u1", "u3"}, now.Add(-45*time.Second))
 
@@ -79,8 +79,8 @@ func TestPresenceStore_RemoveOnlyDeletesThatInstance(t *testing.T) {
 	store, _ := presenceForTest(t)
 	ctx := context.Background()
 	now := time.Now()
-	require.NoError(t, store.Touch(ctx, "a", map[string]int{"u1": 1}, now))
-	require.NoError(t, store.Touch(ctx, "b", map[string]int{"u1": 1}, now))
+	require.NoError(t, store.Touch(ctx, "a", map[string]int{"u1": 1}, nil, now))
+	require.NoError(t, store.Touch(ctx, "b", map[string]int{"u1": 1}, nil, now))
 
 	require.NoError(t, store.Remove(ctx, "u1", "a"))
 	require.NoError(t, store.Remove(ctx, "u1", "a"), "borrar dos veces no es un error")
@@ -114,7 +114,7 @@ func TestPresenceStore_ReportsTheErrorsOfACancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	assert.Error(t, store.Touch(ctx, "a", map[string]int{"u1": 1}, time.Now()))
+	assert.Error(t, store.Touch(ctx, "a", map[string]int{"u1": 1}, nil, time.Now()))
 	assert.Error(t, store.Remove(ctx, "u1", "a"))
 	_, err := store.ActiveInstances(ctx, []string{"u1"}, time.Now())
 	assert.Error(t, err)
@@ -122,6 +122,7 @@ func TestPresenceStore_ReportsTheErrorsOfACancelledContext(t *testing.T) {
 	assert.Error(t, err)
 	_, err = store.SetStatus(ctx, "u1", presence.StatusOnline, time.Now())
 	assert.Error(t, err)
+	assert.Error(t, store.SetManual(ctx, "u1", presence.ManualDND, time.Now()))
 	assert.Error(t, store.Forget(ctx, "u1", time.Now()))
 	_, err = store.Visible(ctx)
 	assert.Error(t, err)
@@ -147,6 +148,45 @@ func TestPresenceStore_SetStatusChangesOnlyOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, states, 1)
 	assert.Equal(t, presence.StatusOnline, states["u1"].Status)
+	assert.True(t, now.Equal(states["u1"].UpdatedAt))
+}
+
+func TestPresenceStore_TouchSavesWhoIsIdle(t *testing.T) {
+	store, _ := presenceForTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	connections := map[string]int{"u1": 1, "u2": 1}
+
+	require.NoError(t, store.Touch(ctx, "a", connections, map[string]bool{"u1": true}, now))
+	active, err := store.ActiveInstances(ctx, []string{"u1", "u2"}, now.Add(-time.Minute))
+	require.NoError(t, err)
+	assert.True(t, active["u1"][0].Idle)
+	assert.False(t, active["u2"][0].Idle)
+
+	require.NoError(t, store.Touch(ctx, "a", connections, nil, now))
+	active, err = store.ActiveInstances(ctx, []string{"u1"}, now.Add(-time.Minute))
+	require.NoError(t, err)
+	assert.False(t, active["u1"][0].Idle, "volver deja de contar como inactivo")
+}
+
+func TestPresenceStore_SetManualKeepsThePublishedStatus(t *testing.T) {
+	store, _ := presenceForTest(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	require.NoError(t, store.SetManual(ctx, "u1", presence.ManualDND, now))
+	states, err := store.States(ctx, []string{"u1"})
+	require.NoError(t, err)
+	assert.Equal(t, presence.ManualDND, states["u1"].Manual)
+	assert.Equal(t, presence.StatusOffline, states["u1"].Status)
+
+	_, err = store.SetStatus(ctx, "u1", presence.StatusDND, now)
+	require.NoError(t, err)
+	require.NoError(t, store.SetManual(ctx, "u1", presence.ManualNone, now.Add(time.Second)))
+	states, err = store.States(ctx, []string{"u1"})
+	require.NoError(t, err)
+	assert.Equal(t, presence.ManualNone, states["u1"].Manual)
+	assert.Equal(t, presence.StatusDND, states["u1"].Status)
 	assert.True(t, now.Equal(states["u1"].UpdatedAt))
 }
 

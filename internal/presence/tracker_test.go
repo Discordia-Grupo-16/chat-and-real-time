@@ -31,16 +31,17 @@ const (
 type fakeStore struct {
 	mu      sync.Mutex
 	beats   map[string]int // userID -> conexiones del último latido
+	idle    map[string]bool
 	touches int
 	removes int
 	err     error
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{beats: make(map[string]int)}
+	return &fakeStore{beats: make(map[string]int), idle: make(map[string]bool)}
 }
 
-func (s *fakeStore) Touch(_ context.Context, _ string, connections map[string]int, _ time.Time) error {
+func (s *fakeStore) Touch(_ context.Context, _ string, connections map[string]int, idle map[string]bool, _ time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.touches++
@@ -48,6 +49,9 @@ func (s *fakeStore) Touch(_ context.Context, _ string, connections map[string]in
 		return s.err
 	}
 	maps.Copy(s.beats, connections)
+	for user := range connections {
+		s.idle[user] = idle[user]
+	}
 	return nil
 }
 
@@ -67,6 +71,12 @@ func (s *fakeStore) beat(user string) (int, bool) {
 	defer s.mu.Unlock()
 	count, ok := s.beats[user]
 	return count, ok
+}
+
+func (s *fakeStore) isIdle(user string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.idle[user]
 }
 
 func (s *fakeStore) calls() (touches, removes int) {

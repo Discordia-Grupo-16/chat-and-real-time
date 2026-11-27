@@ -41,7 +41,8 @@ import (
 //
 // Para la presencia (SCRUM-27) avisa cuándo cambian las conexiones de un
 // usuario (OnConnectionsChanged) y cuenta cuántas tiene cada uno
-// (ConnectionCounts, UserConnections).
+// (ConnectionCounts, UserConnections). También guarda qué conexiones avisaron
+// inactividad (SetIdle, IdleUsers).
 type Hub struct {
 	registerCh   chan *Conn
 	unregisterCh chan *Conn
@@ -49,6 +50,8 @@ type Hub struct {
 	userSubCh    chan userSubscription
 	hasUserCh    chan hasUserQuery
 	countsCh     chan countsQuery
+	idleCh       chan idleRequest
+	idleUsersCh  chan chan map[string]bool
 	closeUserCh  chan closeUserRequest
 	broadcastCh  chan broadcastMsg
 	userCastCh   chan userCastMsg
@@ -89,6 +92,12 @@ type countsQuery struct {
 	resp   chan map[string]int
 }
 
+type idleRequest struct {
+	conn *Conn
+	idle bool
+	resp chan bool // si el valor cambió
+}
+
 type closeUserRequest struct {
 	userID       string
 	openedBefore time.Time
@@ -123,6 +132,8 @@ func NewHub() *Hub {
 		userSubCh:     make(chan userSubscription),
 		hasUserCh:     make(chan hasUserQuery),
 		countsCh:      make(chan countsQuery),
+		idleCh:        make(chan idleRequest),
+		idleUsersCh:   make(chan chan map[string]bool),
 		closeUserCh:   make(chan closeUserRequest),
 		broadcastCh:   make(chan broadcastMsg),
 		userCastCh:    make(chan userCastMsg),
@@ -172,6 +183,15 @@ func (h *Hub) Run(ctx context.Context) {
 			q.resp <- len(h.users[q.userID]) > 0
 		case q := <-h.countsCh:
 			q.resp <- h.countConnections(q.userID)
+		case req := <-h.idleCh:
+			_, open := h.conns[req.conn]
+			changed := open && req.conn.idle != req.idle
+			if changed {
+				req.conn.idle = req.idle
+			}
+			req.resp <- changed
+		case resp := <-h.idleUsersCh:
+			resp <- h.idleUsers()
 		case req := <-h.closeUserCh:
 			closed := 0
 			for c := range h.users[req.userID] {
@@ -242,6 +262,20 @@ func (h *Hub) countConnections(userID string) map[string]int {
 		counts[id] = len(conns)
 	}
 	return counts
+}
+
+func (h *Hub) idleUsers() map[string]bool {
+	idle := make(map[string]bool)
+	for userID, conns := range h.users {
+		all := true
+		for c := range conns {
+			all = all && c.idle
+		}
+		if all {
+			idle[userID] = true
+		}
+	}
+	return idle
 }
 
 func (h *Hub) subscribe(serverID string, c *Conn, notices bool) {
@@ -323,7 +357,8 @@ func (h *Hub) Unregister(c *Conn) {
 }
 
 // OnConnectionsChanged fija la función a la que se avisa cada vez que se
-// registra o se desregistra una conexión de un usuario. Hay que llamarla antes
+// registra o se desregistra una conexión de un usuario, o una cambia su
+// inactividad (SetIdle). Hay que llamarla antes
 // de Run. fn corre en la goroutine de la conexión, no en la del hub, así que
 // puede consultarle al hub, pero no tiene que bloquear.
 //
@@ -357,6 +392,25 @@ func (h *Hub) UserConnections(userID string) int {
 func (h *Hub) queryCounts(userID string) map[string]int {
 	resp := make(chan map[string]int, 1)
 	h.countsCh <- countsQuery{userID: userID, resp: resp}
+	return <-resp
+}
+
+// SetIdle anota si el cliente de c está inactivo (frame presence.activity) y,
+// si el valor cambió, avisa igual que cuando cambian las conexiones. Una
+// conexión nueva arranca activa. Si el hub ya cerró c, no hace nada.
+func (h *Hub) SetIdle(c *Conn, idle bool) {
+	resp := make(chan bool, 1)
+	h.idleCh <- idleRequest{conn: c, idle: idle, resp: resp}
+	if <-resp {
+		h.notifyChange(c.userID)
+	}
+}
+
+// IdleUsers devuelve los usuarios que tienen todas sus conexiones en esta
+// instancia inactivas.
+func (h *Hub) IdleUsers() map[string]bool {
+	resp := make(chan map[string]bool, 1)
+	h.idleUsersCh <- resp
 	return <-resp
 }
 

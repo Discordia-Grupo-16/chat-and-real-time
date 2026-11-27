@@ -60,6 +60,9 @@ type Conn struct {
 	noticeServers map[string]struct{}
 	closed        bool
 
+	// idle lo muta y lo lee solo Hub.Run (SetIdle, IdleUsers).
+	idle bool
+
 	// closeCode y closeReason también los muta solo Hub.Run (CloseUser).
 	// 0 significa 1001 going away. Se setean antes de close(send), que
 	// happens-before que writePump observe el channel cerrado, así que
@@ -210,21 +213,32 @@ func (c *Conn) readPump() {
 	}
 }
 
-// handleFrame decodifica un frame entrante y lo despacha. El único frame
-// que manda un cliente es MessageSendFrame (protocolo-tiempo-real.md);
-// cualquier otra cosa —JSON inválido, `type` desconocido o ausente— se
-// ignora en silencio. No hay código de ErrorFrame para "frame que no
-// entiendo", y el único caller de este socket es el gateway copiando
-// frames sin interpretarlos, así que no debería llegar nada así salvo un
-// cliente roto.
+// handleFrame decodifica un frame entrante y lo despacha. Los frames que
+// manda un cliente son MessageSendFrame y PresenceActivityFrame
+// (protocolo-tiempo-real.md); cualquier otra cosa —JSON inválido, `type`
+// desconocido o ausente— se ignora en silencio. No hay código de ErrorFrame
+// para "frame que no entiendo", y el único caller de este socket es el gateway
+// copiando frames sin interpretarlos, así que no debería llegar nada así salvo
+// un cliente roto.
 func (c *Conn) handleFrame(payload []byte) {
 	var discriminator struct {
 		Type string `json:"type"`
 	}
-	if err := json.Unmarshal(payload, &discriminator); err != nil || discriminator.Type != FrameTypeMessageSend {
+	if err := json.Unmarshal(payload, &discriminator); err != nil {
 		return
 	}
+	switch discriminator.Type {
+	case FrameTypeMessageSend:
+		c.handleMessageSend(payload)
+	case FrameTypePresenceActivity:
+		// Sin respuesta: si el estado derivado cambia, llega un `presence`.
+		if idle, ok := parsePresenceActivity(payload); ok {
+			c.hub.SetIdle(c, idle)
+		}
+	}
+}
 
+func (c *Conn) handleMessageSend(payload []byte) {
 	var frame MessageSendFrame
 	if err := json.Unmarshal(payload, &frame); err != nil {
 		return
