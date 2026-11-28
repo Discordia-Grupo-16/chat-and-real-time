@@ -41,20 +41,30 @@ type Projection interface {
 // cambiarían la lectura por channelOverrides[channelID] ?? permissions, sin
 // cambiar a los llamadores.
 func AuthorizeChannel(ctx context.Context, p Projection, channelID, userID string, required int64) (domain.Channel, error) {
+	channel, _, err := AuthorizeChannelMember(ctx, p, channelID, userID, required)
+	return channel, err
+}
+
+// AuthorizeChannelMember es AuthorizeChannel y además devuelve el acceso del
+// usuario que ya leyó, para no volver a leer la membresía. Lo necesitan las
+// menciones (SCRUM-47): quien envía o edita un mensaje tiene que tener
+// MENTION_EVERYONE para mencionar a un rol o a todos, y ese bit viene en el
+// mismo documento que la membresía que se acaba de autorizar.
+func AuthorizeChannelMember(ctx context.Context, p Projection, channelID, userID string, required int64) (domain.Channel, domain.MemberAccess, error) {
 	channel, err := p.Channel(ctx, channelID)
 	if errors.Is(err, domain.ErrChannelNotFound) {
-		return domain.Channel{}, err
+		return domain.Channel{}, domain.MemberAccess{}, err
 	}
 	if err != nil {
-		return domain.Channel{}, fmt.Errorf("read channel projection: %w", err)
+		return domain.Channel{}, domain.MemberAccess{}, fmt.Errorf("read channel projection: %w", err)
 	}
 
 	member, err := p.MemberAccess(ctx, channel.ServerID, userID)
 	if err != nil {
-		return domain.Channel{}, fmt.Errorf("read membership projection: %w", err)
+		return domain.Channel{}, domain.MemberAccess{}, fmt.Errorf("read membership projection: %w", err)
 	}
 	if !member.Active || !domain.HasPermission(member.Permissions, required) {
-		return domain.Channel{}, ErrForbidden
+		return domain.Channel{}, domain.MemberAccess{}, ErrForbidden
 	}
-	return channel, nil
+	return channel, member, nil
 }

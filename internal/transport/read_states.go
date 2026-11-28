@@ -27,6 +27,9 @@ type ReadProjection interface {
 	Authorization
 	ActiveServers(ctx context.Context, userID string) ([]string, error)
 	TextChannels(ctx context.Context, serverIDs []string) ([]domain.Channel, error)
+	// MentionContext son los roles y la fecha de ingreso del usuario en cada
+	// servidor que ve, para contar sus menciones (SCRUM-47).
+	MentionContext(ctx context.Context, userID string) (map[string]domain.MentionContext, error)
 }
 
 // ReadMessages es lo que los endpoints de lectura necesitan de los mensajes.
@@ -34,6 +37,10 @@ type ReadProjection interface {
 type ReadMessages interface {
 	Find(ctx context.Context, channelID, messageID string) (domain.Message, error)
 	LastMessages(ctx context.Context, channelIDs []string) (map[string]domain.Message, error)
+	// CountMentions cuenta los mensajes de un canal que mencionan al usuario
+	// (SCRUM-47). Ver repository.MessageStore.CountMentions.
+	CountMentions(ctx context.Context, channelID, userID string, roleIDs []string,
+		after *domain.ReadState, since *time.Time, limit int64) (int, error)
 }
 
 // ReadStateStore es el estado de lectura persistido. *repository.ReadStateStore
@@ -49,6 +56,15 @@ type ReadStateStore interface {
 type ReadStatePublisher interface {
 	PublishReadStateUpdated(ctx context.Context, update bus.ReadStateUpdated, correlationID string) error
 }
+
+// maxMentionCount es hasta dónde se cuentan las menciones de un canal. El
+// cliente muestra "99+", así que contar más es trabajo perdido (SCRUM-47).
+const maxMentionCount = 100
+
+// defaultNotificationLevel es el nivel de aviso de todos los canales hasta que
+// exista SCRUM-78, que lo resuelve entre el canal, el servidor y el silencio.
+// Es el valor por defecto del contrato.
+const defaultNotificationLevel = "mentions"
 
 // maxReadBody acota el body del PUT: lleva un UUID, no hay nada que leer más
 // allá de unos cientos de bytes.
@@ -88,10 +104,13 @@ type channelUnreadResponse struct {
 	LastReadMessageID *string    `json:"lastReadMessageId"`
 	LastReadAt        *time.Time `json:"lastReadAt"`
 	Unread            bool       `json:"unread"`
-	// MentionCount vale siempre 0 hasta que exista la optativa "Menciones":
-	// el CA3 de SCRUM-75 depende de ella. Está en el contrato desde ahora para
-	// que el cliente no cambie cuando llegue.
+	// MentionCount es cuántos mensajes sin leer mencionan al usuario, hasta
+	// maxMentionCount (SCRUM-47, y el CA3 de SCRUM-75). Cuenta mensajes y no
+	// marcas, se calcula al leer, y no cuenta los propios ni los borrados.
 	MentionCount int `json:"mentionCount"`
+	// NotificationLevel es el nivel de aviso que rige en el canal. Hasta que
+	// exista SCRUM-78 vale siempre "mentions", el valor por defecto.
+	NotificationLevel string `json:"notificationLevel"`
 }
 
 func toReadStateResponse(s domain.ReadState) readStateResponse {
@@ -116,15 +135,21 @@ func (h *ReadStates) Unread(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, "unread snapshot failed", err)
 		return
 	}
+	if err := h.countMentions(r.Context(), userID, snapshot); err != nil {
+		h.fail(w, r, "unread mention count failed", err)
+		return
+	}
 
 	data := make([]channelUnreadResponse, len(snapshot))
 	for i, c := range snapshot {
 		item := channelUnreadResponse{
-			ChannelID:     c.channel.ID,
-			ServerID:      c.channel.ServerID,
-			LastMessageID: c.last.ID,
-			LastMessageAt: c.last.CreatedAt.UTC(),
-			Unread:        c.unread,
+			ChannelID:         c.channel.ID,
+			ServerID:          c.channel.ServerID,
+			LastMessageID:     c.last.ID,
+			LastMessageAt:     c.last.CreatedAt.UTC(),
+			Unread:            c.unread,
+			MentionCount:      c.mentionCount,
+			NotificationLevel: defaultNotificationLevel,
 		}
 		if c.saved != nil {
 			id := c.saved.LastReadMessageID
@@ -283,6 +308,8 @@ type channelStatus struct {
 	last    domain.Message
 	saved   *domain.ReadState
 	unread  bool
+	// mentionCount lo completa countMentions, solo para el GET de no leídos.
+	mentionCount int
 }
 
 // snapshot arma el estado de cada canal de texto que el usuario ve y que tiene
@@ -328,6 +355,42 @@ func (h *ReadStates) snapshot(ctx context.Context, userID string) ([]channelStat
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].channel.ID < out[j].channel.ID })
 	return out, nil
+}
+
+// countMentions completa mentionCount de cada canal no leído (SCRUM-47).
+//
+// Un canal leído tiene 0 sin consultar nada: no hay mensajes después de lo
+// leído. Para los demás es una cuenta por canal, con los roles que el usuario
+// tiene hoy en ese servidor (por eso el contador puede diferir de los `mention`
+// que recibió en vivo si ganó o perdió un rol: se corrige en el siguiente GET).
+//
+// La cuenta arranca en lo último leído y, además, cuando el usuario entró al
+// servidor: un @everyone anterior no le llega a quien acaba de entrar, tampoco
+// si ya había leído el canal en una membresía anterior.
+//
+// Va aparte de snapshot porque "marcar todo como leído" también lo usa y no
+// necesita contar nada.
+func (h *ReadStates) countMentions(ctx context.Context, userID string, snapshot []channelStatus) error {
+	var contexts map[string]domain.MentionContext
+	for i := range snapshot {
+		c := &snapshot[i]
+		if !c.unread {
+			continue
+		}
+		if contexts == nil {
+			var err error
+			if contexts, err = h.projection.MentionContext(ctx, userID); err != nil {
+				return fmt.Errorf("mention context: %w", err)
+			}
+		}
+		mc := contexts[c.channel.ServerID]
+		n, err := h.messages.CountMentions(ctx, c.channel.ID, userID, mc.RoleIDs, c.saved, mc.JoinedAt, maxMentionCount)
+		if err != nil {
+			return fmt.Errorf("count mentions of channel %s: %w", c.channel.ID, err)
+		}
+		c.mentionCount = n
+	}
+	return nil
 }
 
 // isUnread: el último mensaje es de otro y está después de lo leído. Un canal

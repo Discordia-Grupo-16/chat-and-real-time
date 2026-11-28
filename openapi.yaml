@@ -158,6 +158,12 @@ paths:
         Si el contenido ya es ese, responde 200 con el mensaje vigente sin tocar
         `editedAt` y sin publicar. Si cambió, publica `chat.message.updated`
         (frame `message.updated` a los clientes del servidor).
+
+        Menciones (SCRUM-47): recalcula `mentions` desde el `content` nuevo,
+        con los permisos que el autor tiene ahora y las mismas reglas que al
+        enviar (ver `Mentions`). Una mención agregada al editar **no avisa**: no
+        genera frame `mention`. Sí cuenta en el `mentionCount` de los no
+        leídos, que se calcula al leer.
       parameters:
         - $ref: "#/components/parameters/XUserId"
         - $ref: "#/components/parameters/ChannelId"
@@ -190,7 +196,11 @@ paths:
                   data:
                     $ref: "#/components/schemas/Message"
         "400":
-          description: UUID mal formado, body que no es JSON, o `content` vacío o demasiado largo.
+          description: >
+            UUID mal formado, body que no es JSON, o `content` vacío o demasiado
+            largo. También si el `content` nuevo menciona a más de 20 usuarios o
+            5 roles distintos (SCRUM-47): es la misma regla que el
+            `TOO_MANY_MENTIONS` del envío, y no se guarda nada.
           content:
             application/problem+json:
               schema:
@@ -422,7 +432,7 @@ paths:
         Una vez abierto el socket, los frames que viajan por él son
         `MessageSendFrame` (cliente → servidor) y
         `MessageAckFrame` / `MessageCreatedFrame` / `MessageUpdatedFrame` /
-        `MessageDeletedFrame` / `InvalidateFrame` / `ReadStateUpdatedFrame` / `ErrorFrame` (servidor → cliente). Un cliente ignora los frames de
+        `MessageDeletedFrame` / `MentionFrame` / `InvalidateFrame` / `ReadStateUpdatedFrame` / `ErrorFrame` (servidor → cliente). Un cliente ignora los frames de
         un `type` que no conoce, así que sumar frames no rompe a los viejos. Ver
         [`arquitectura/protocolo-tiempo-real.md`](arquitectura/protocolo-tiempo-real.md)
         para la máquina de estados completa.
@@ -430,6 +440,15 @@ paths:
         Frames que `chat` envía por esta conexión además de los mensajes:
         `VoiceParticipantsUpdatedFrame` (`voice-participants.updated`,
         SCRUM-54), cuando cambia quién está conectado a un canal de voz.
+
+        Menciones (SCRUM-47): el cliente escribe las marcas dentro del
+        `content` (`<@userId>`, `<@&roleId>` y `@everyone`, ver `Mentions`) y
+        `chat` las resuelve al guardar el mensaje. El `message.ack` y el
+        `message.created` traen el `mentions` ya resuelto. Una marca que no se
+        resuelve no es un error: queda como texto. Más de 20 usuarios o más de
+        5 roles distintos en un mismo mensaje rechazan el envío con el código
+        `TOO_MANY_MENTIONS`. La "notificación destacada" en vivo es el
+        `MentionFrame`.
       responses:
         "101":
           description: >
@@ -582,8 +601,12 @@ paths:
         `unread` es `true` si el último mensaje del canal es de otro usuario y
         es posterior al último leído, o si el canal nunca se marcó. Un canal
         cuyo último mensaje es del propio usuario nunca es no leído.
-        `mentionCount` vale siempre `0` hasta que exista la optativa
-        "Menciones" (CA3).
+
+        Menciones (SCRUM-47, y CA3 de SCRUM-75): cada canal trae `mentionCount`,
+        cuántos mensajes sin leer mencionan al usuario, y `notificationLevel`,
+        el nivel de aviso que rige en el canal. Un canal leído trae `0`. Un
+        canal silenciado seguirá trayendo `unread` y `mentionCount` reales:
+        silenciar no marca nada como leído.
       operationId: getUnread
       parameters:
         - $ref: '#/components/parameters/XUserId'
@@ -832,7 +855,7 @@ components:
   schemas:
     Message:
       type: object
-      required: [messageId, channelId, serverId, authorId, content, createdAt, editedAt, clientMessageId, reactions, reactionsVersion]
+      required: [messageId, channelId, serverId, authorId, content, createdAt, editedAt, clientMessageId, reactions, reactionsVersion, mentions]
       properties:
         messageId:
           type: string
@@ -876,6 +899,47 @@ components:
             Sube en 1 con cada cambio de `reactions`; 0 si nunca tuvo. El
             cliente aplica un `message.reactions` solo si trae una versión
             mayor que la que ya tiene.
+        mentions:
+          $ref: "#/components/schemas/Mentions"
+
+    Mentions:
+      type: object
+      description: |
+        Menciones del mensaje (SCRUM-47), resueltas por `chat` al enviar o al
+        editar. El cliente escribe las marcas dentro del `content`, que se
+        guarda tal cual:
+
+        - `<@userId>`: un usuario. Entra en `userIds` si es miembro activo del
+          servidor con `VIEW_CHANNEL`.
+        - `<@&roleId>`: un rol. Entra en `roleIds` solo si el autor tiene
+          `MENTION_EVERYONE` (`1 << 12`). Avisa a los miembros que tienen ese
+          rol y `VIEW_CHANNEL` (CA2).
+        - `@everyone`: todo el canal. Pone `everyone` en `true` solo si el
+          autor tiene `MENTION_EVERYONE` (CA3). Avisa a los miembros con
+          `VIEW_CHANNEL`. No cuenta si lo sigue una letra, un número o `_`.
+
+        Una marca que no cumple su regla queda como texto en el `content` y no
+        aparece acá: así se resuelve el CA4. El autor nunca se avisa a sí mismo.
+        Un mensaje anterior a SCRUM-47 trae las dos listas vacías y `everyone`
+        en `false`: nunca `null`.
+      required: [userIds, roleIds, everyone]
+      properties:
+        userIds:
+          type: array
+          maxItems: 20
+          description: Usuarios mencionados, sin repetidos, en el orden en que aparecen.
+          items:
+            type: string
+            format: uuid
+        roleIds:
+          type: array
+          maxItems: 5
+          description: Roles mencionados, sin repetidos, en el orden en que aparecen.
+          items:
+            type: string
+            format: uuid
+        everyone:
+          type: boolean
 
     Reaction:
       type: object
@@ -976,7 +1040,7 @@ components:
         Confirma que el mensaje ya está persistido en Mongo, antes de que
         vuelva por el bus. Es lo que permite a la UI dejar de mostrar
         "enviando" sin esperar el round-trip completo del fan-out.
-      required: [type, clientMessageId, messageId, createdAt]
+      required: [type, clientMessageId, messageId, createdAt, mentions]
       properties:
         type:
           type: string
@@ -990,6 +1054,8 @@ components:
         createdAt:
           type: string
           format: date-time
+        mentions:
+          $ref: "#/components/schemas/Mentions"
 
     MessageCreatedFrame:
       type: object
@@ -1012,6 +1078,7 @@ components:
           content,
           createdAt,
           clientMessageId,
+          mentions,
         ]
       properties:
         type:
@@ -1041,6 +1108,45 @@ components:
             Presente siempre, para que el emisor (y solo el emisor) pueda
             reconciliar este frame contra su propio envío optimista. Los
             demás clientes lo ignoran.
+        mentions:
+          $ref: "#/components/schemas/Mentions"
+
+    MentionFrame:
+      type: object
+      description: >
+        Servidor → cada usuario mencionado en un mensaje nuevo (SCRUM-47): es
+        la "notificación destacada" en vivo. Nace del evento
+        `chat.message.sent`. Si la mención es directa o por un rol, va solo a
+        esos usuarios; si es `@everyone`, a los miembros del servidor con
+        `VIEW_CHANNEL`. Sale **después** del `message.created`, así que el
+        cliente ya tiene el mensaje. Nunca lo genera una edición. No lleva el
+        contenido.
+
+
+        El cliente lo ignora si `authorId` es el propio usuario, y cuenta
+        `messageId` distintos, así que un frame repetido no suma dos veces. Una
+        sesión desconectada no lo recibe: al reconectar, el `mentionCount` de
+        `GET /users/me/unread` trae lo que se perdió.
+      required: [type, messageId, channelId, serverId, authorId, createdAt]
+      properties:
+        type:
+          type: string
+          enum: [mention]
+        messageId:
+          type: string
+          format: uuid
+        channelId:
+          type: string
+          format: uuid
+        serverId:
+          type: string
+          format: uuid
+        authorId:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
 
     InvalidateFrame:
       type: object
@@ -1113,6 +1219,7 @@ components:
                   FORBIDDEN,
                   EMPTY_MESSAGE,
                   MESSAGE_TOO_LONG,
+                  TOO_MANY_MENTIONS,
                   INTERNAL_ERROR,
                 ]
             message:
@@ -1273,7 +1380,7 @@ components:
         `editedAt` es más nuevo que el que tiene, comparado como instante; quien
         estuvo desconectado se la pierde y la recupera al volver a pedir el
         historial.
-      required: [type, messageId, channelId, serverId, authorId, content, editedAt]
+      required: [type, messageId, channelId, serverId, authorId, content, editedAt, mentions]
       properties:
         type:
           type: string
@@ -1295,6 +1402,8 @@ components:
         editedAt:
           type: string
           format: date-time
+        mentions:
+          $ref: "#/components/schemas/Mentions"
 
     MessageDeletedFrame:
       type: object
@@ -1405,7 +1514,7 @@ components:
 
     ChannelUnread:
       type: object
-      required: [channelId, serverId, lastMessageId, lastMessageAt, lastReadMessageId, lastReadAt, unread, mentionCount]
+      required: [channelId, serverId, lastMessageId, lastMessageAt, lastReadMessageId, lastReadAt, unread, mentionCount, notificationLevel]
       properties:
         channelId:
           type: string
@@ -1442,7 +1551,26 @@ components:
         mentionCount:
           type: integer
           minimum: 0
-          description: Siempre `0` hasta que exista la optativa "Menciones" (CA3 de SCRUM-75).
+          maximum: 100
+          description: >
+            Cuántos mensajes posteriores al último leído mencionan al usuario
+            (SCRUM-47, y CA3 de SCRUM-75): directamente, por un rol que tiene
+            hoy o con `@everyone`. Cuenta mensajes y no marcas: uno que
+            menciona al usuario dos veces suma uno. No cuenta los propios ni
+            los borrados. Se calcula al leer, con los roles que el usuario tiene
+            en ese momento: si ganó o perdió un rol después de un mensaje, puede
+            diferir de los `mention` que recibió en vivo, y se corrige en el
+            siguiente `GET`. Cuenta desde lo último leído y, además, desde que
+            el usuario entró al servidor, así un `@everyone` viejo no le llega
+            al que acaba de entrar. Se cuenta hasta 100, y el cliente muestra
+            "99+".
+        notificationLevel:
+          type: string
+          enum: [all, mentions, none]
+          description: >
+            El nivel de aviso que rige en el canal. Hasta que exista SCRUM-78
+            vale siempre `mentions`, el valor por defecto: el campo está desde
+            SCRUM-47 para que el cliente no cambie cuando llegue.
 
     ErrorResponse:
       type: object

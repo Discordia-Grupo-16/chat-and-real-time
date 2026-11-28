@@ -18,6 +18,7 @@ import (
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/transport"
 )
 
@@ -38,7 +39,7 @@ type memEditStore struct {
 	calls   int
 }
 
-func (s *memEditStore) Edit(_ context.Context, channelID, messageID, authorID, content string, now time.Time) (domain.Message, bool, error) {
+func (s *memEditStore) Edit(_ context.Context, channelID, messageID, authorID, content string, mentions domain.Mentions, now time.Time) (domain.Message, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
@@ -56,6 +57,7 @@ func (s *memEditStore) Edit(_ context.Context, channelID, messageID, authorID, c
 	}
 	at := now.UTC().Truncate(time.Millisecond)
 	s.msg.Content = content
+	s.msg.Mentions = mentions
 	s.msg.EditedAt = &at
 	return s.msg, true, nil
 }
@@ -83,12 +85,12 @@ func ownMessage() *memEditStore {
 	}}
 }
 
-func patchMessage(t *testing.T, auth transport.Authorization, store transport.MessageEditStore, pub transport.MessageEditPublisher, userID, channelID, messageID, body string) *http.Response {
+func patchMessage(t *testing.T, auth transport.Authorization, store transport.MessageEditStore, pub transport.MessageEditPublisher, userID, channelID, messageID, body string, opts ...transport.EditOption) *http.Response {
 	t.Helper()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("PATCH /channels/{channelId}/messages/{messageId}",
-		transport.EditMessage(auth, store, pub, 2000, slog.New(slog.NewTextHandler(io.Discard, nil))))
+		transport.EditMessage(auth, store, pub, 2000, slog.New(slog.NewTextHandler(io.Discard, nil)), opts...))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
@@ -130,7 +132,8 @@ func TestEditMessage_AuthorEdits_ReturnsTheMessageAndPublishesOnce(t *testing.T)
 	assert.Equal(t, bus.MessageUpdated{
 		MessageID: editMessageID, ChannelID: testChannelID, ServerID: testServerID, AuthorID: testUserID,
 		Content: "corregido", EditedAt: *store.msg.EditedAt,
-	}, pub.events[0])
+		Mentions: realtime.Mentions{UserIDs: []string{}, RoleIDs: []string{}},
+	}, pub.events[0], "an edit without marks publishes empty lists, never null")
 	assert.Equal(t, []string{testCorrelationID}, pub.corr, "the correlation id follows the request to the other instances")
 }
 
