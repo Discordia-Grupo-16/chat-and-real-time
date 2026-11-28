@@ -237,13 +237,13 @@ func TestUnread_MentionCount_ServerWithoutContextCountsWithNoRolesAndNoFloor(t *
 	assert.Nil(t, f.messages.countCalls[0].since)
 }
 
-func TestUnread_NotificationLevel_IsMentionsUntilSCRUM78(t *testing.T) {
+func TestUnread_NotificationLevel_IsAlwaysPresentAndDefaultsToMentions(t *testing.T) {
 	f := newReadFixture(t, readMsg(1, testChannelID, testServerID, otherUserID))
 
 	data := f.rawUnread(t)
 
 	require.Len(t, data, 1)
-	assert.Equal(t, "mentions", data[0]["notificationLevel"], "the contract requires the field: the default level until SCRUM-78 resolves it")
+	assert.Equal(t, "mentions", data[0]["notificationLevel"], "the contract requires the field, and without preferences it is the default level")
 	assert.EqualValues(t, 0, data[0]["mentionCount"])
 }
 

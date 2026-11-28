@@ -57,14 +57,16 @@ type ReadStatePublisher interface {
 	PublishReadStateUpdated(ctx context.Context, update bus.ReadStateUpdated, correlationID string) error
 }
 
+// NotificationSettingsReader es lo que el GET de no leídos necesita de las
+// preferencias de notificación (SCRUM-78). *repository.NotificationSettingStore
+// lo implementa.
+type NotificationSettingsReader interface {
+	ListByUser(ctx context.Context, userID string) ([]domain.NotificationSetting, error)
+}
+
 // maxMentionCount es hasta dónde se cuentan las menciones de un canal. El
 // cliente muestra "99+", así que contar más es trabajo perdido (SCRUM-47).
 const maxMentionCount = 100
-
-// defaultNotificationLevel es el nivel de aviso de todos los canales hasta que
-// exista SCRUM-78, que lo resuelve entre el canal, el servidor y el silencio.
-// Es el valor por defecto del contrato.
-const defaultNotificationLevel = "mentions"
 
 // maxReadBody acota el body del PUT: lleva un UUID, no hay nada que leer más
 // allá de unos cientos de bytes.
@@ -73,17 +75,37 @@ const maxReadBody = 1 << 10
 // ReadStates atiende los endpoints de no leídos (SCRUM-75) y de marcar como
 // leído (SCRUM-76).
 type ReadStates struct {
-	projection ReadProjection
-	messages   ReadMessages
-	states     ReadStateStore
-	publisher  ReadStatePublisher
-	logger     *slog.Logger
+	projection    ReadProjection
+	messages      ReadMessages
+	states        ReadStateStore
+	publisher     ReadStatePublisher
+	logger        *slog.Logger
+	notifications NotificationSettingsReader
+}
+
+// ReadStatesOption configura un ReadStates.
+type ReadStatesOption func(*ReadStates)
+
+// WithNotificationSettings hace que el GET de no leídos resuelva el
+// notificationLevel de cada canal con las preferencias del usuario (SCRUM-78).
+// Sin esta opción las preferencias están apagadas: todos los canales salen con
+// el nivel por defecto y nada falla. Por eso cmd/server/main.go la cablea; si
+// se olvida, el síntoma es que las preferencias no se aplican.
+func WithNotificationSettings(reader NotificationSettingsReader) ReadStatesOption {
+	return func(h *ReadStates) { h.notifications = reader }
 }
 
 // NewReadStates arma los handlers. publisher es obligatorio: sin él, las otras
 // sesiones del usuario no se enterarían de lo que leyó y nada lo señalaría.
-func NewReadStates(projection ReadProjection, messages ReadMessages, states ReadStateStore, publisher ReadStatePublisher, logger *slog.Logger) *ReadStates {
-	return &ReadStates{projection: projection, messages: messages, states: states, publisher: publisher, logger: logger}
+func NewReadStates(
+	projection ReadProjection, messages ReadMessages, states ReadStateStore, publisher ReadStatePublisher,
+	logger *slog.Logger, opts ...ReadStatesOption,
+) *ReadStates {
+	h := &ReadStates{projection: projection, messages: messages, states: states, publisher: publisher, logger: logger}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
 }
 
 type readStateResponse struct {
@@ -108,8 +130,10 @@ type channelUnreadResponse struct {
 	// maxMentionCount (SCRUM-47, y el CA3 de SCRUM-75). Cuenta mensajes y no
 	// marcas, se calcula al leer, y no cuenta los propios ni los borrados.
 	MentionCount int `json:"mentionCount"`
-	// NotificationLevel es el nivel de aviso que rige en el canal. Hasta que
-	// exista SCRUM-78 vale siempre "mentions", el valor por defecto.
+	// NotificationLevel es el nivel de aviso que rige en el canal, ya resuelto
+	// entre el canal, el servidor y el silencio (SCRUM-77 y SCRUM-78). Un canal
+	// silenciado sigue trayendo unread y mentionCount reales: silenciar no
+	// marca nada como leído, solo deja de destacar.
 	NotificationLevel string `json:"notificationLevel"`
 }
 
@@ -139,6 +163,11 @@ func (h *ReadStates) Unread(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, "unread mention count failed", err)
 		return
 	}
+	levels, err := h.notificationLevels(r.Context(), userID, snapshot)
+	if err != nil {
+		h.fail(w, r, "unread notification levels failed", err)
+		return
+	}
 
 	data := make([]channelUnreadResponse, len(snapshot))
 	for i, c := range snapshot {
@@ -149,7 +178,7 @@ func (h *ReadStates) Unread(w http.ResponseWriter, r *http.Request) {
 			LastMessageAt:     c.last.CreatedAt.UTC(),
 			Unread:            c.unread,
 			MentionCount:      c.mentionCount,
-			NotificationLevel: defaultNotificationLevel,
+			NotificationLevel: string(levels[c.channel.ID]),
 		}
 		if c.saved != nil {
 			id := c.saved.LastReadMessageID
@@ -391,6 +420,40 @@ func (h *ReadStates) countMentions(ctx context.Context, userID string, snapshot 
 		c.mentionCount = n
 	}
 	return nil
+}
+
+// notificationLevels resuelve el nivel de aviso de cada canal del snapshot con
+// las preferencias del usuario (SCRUM-77 y SCRUM-78): una sola consulta por
+// pedido, no una por canal.
+//
+// Sin la opción WithNotificationSettings, o sin canales, no consulta nada y
+// todos salen con el nivel por defecto. "Marcar todo como leído" no lo usa: no
+// devuelve niveles, igual que no cuenta menciones.
+func (h *ReadStates) notificationLevels(
+	ctx context.Context, userID string, snapshot []channelStatus,
+) (map[string]domain.NotificationLevel, error) {
+	levels := make(map[string]domain.NotificationLevel, len(snapshot))
+	var servers, channels map[string]*domain.NotificationSetting
+	if h.notifications != nil && len(snapshot) > 0 {
+		saved, err := h.notifications.ListByUser(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("notification settings: %w", err)
+		}
+		servers = make(map[string]*domain.NotificationSetting)
+		channels = make(map[string]*domain.NotificationSetting)
+		for i := range saved {
+			switch saved[i].ScopeType {
+			case domain.ScopeServer:
+				servers[saved[i].ScopeID] = &saved[i]
+			case domain.ScopeChannel:
+				channels[saved[i].ScopeID] = &saved[i]
+			}
+		}
+	}
+	for _, c := range snapshot {
+		levels[c.channel.ID] = domain.ResolveNotificationLevel(servers[c.channel.ServerID], channels[c.channel.ID])
+	}
+	return levels, nil
 }
 
 // isUnread: el último mensaje es de otro y está después de lo leído. Un canal

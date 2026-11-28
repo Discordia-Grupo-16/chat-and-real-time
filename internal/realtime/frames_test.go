@@ -160,3 +160,35 @@ func TestMessageDeletedFrame_MatchesTheContract(t *testing.T) {
 		"deletedAt": "2026-11-10T15:30:00.123Z"
 	}`, string(raw))
 }
+
+// Es lo que lee el cliente: un nombre de campo distinto deja de aplicar el
+// ajuste sin ningún error. El userId no viaja: el hub lo usa para elegir a quién
+// se lo manda.
+func TestNotificationSettingsUpdatedFrame_MatchesTheContract(t *testing.T) {
+	level := "none"
+	raw, err := json.Marshal(realtime.NotificationSettingsUpdatedFrame{
+		Type:   realtime.FrameTypeNotificationSettingsUpdated,
+		UserID: "a1b20000-0000-4000-8000-000000000002",
+		Setting: realtime.NotificationSettingEntry{
+			ScopeType: "channel",
+			ScopeID:   "c0000000-0000-4000-8000-000000000003",
+			ServerID:  "0f4e0000-0000-4000-8000-000000000001",
+			Level:     &level,
+			Muted:     true,
+			UpdatedAt: time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC),
+		},
+	})
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"type": "notification-settings.updated",
+		"setting": {
+			"scopeType": "channel",
+			"scopeId": "c0000000-0000-4000-8000-000000000003",
+			"serverId": "0f4e0000-0000-4000-8000-000000000001",
+			"level": "none",
+			"muted": true,
+			"updatedAt": "2026-11-25T12:00:00Z"
+		}
+	}`, string(raw))
+}

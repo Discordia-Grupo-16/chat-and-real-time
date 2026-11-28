@@ -271,6 +271,7 @@ type unreadItem struct {
 	LastReadMessageID *string `json:"lastReadMessageId"`
 	Unread            bool    `json:"unread"`
 	MentionCount      int     `json:"mentionCount"`
+	NotificationLevel string  `json:"notificationLevel"`
 }
 
 func (f *readFixture) unread(t *testing.T, userID string) map[string]unreadItem {

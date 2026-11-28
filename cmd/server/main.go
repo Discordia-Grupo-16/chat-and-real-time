@@ -47,12 +47,13 @@ func main() {
 
 	db := client.Database(cfg.MongoDB)
 	if err := repository.EnsureIndexes(ctx, db, repository.IndexSpecs{
-		repository.MessagesCollection:      repository.MessagesIndexes(),
-		repository.MembershipsCollection:   repository.MembershipsIndexes(),
-		repository.ChannelsCollection:      repository.ChannelsIndexes(),
-		repository.ReadStatesCollection:    repository.ReadStatesIndexes(),
-		repository.VoiceSessionsCollection: repository.VoiceSessionsIndexes(),
-		repository.VoiceRoomsCollection:    repository.VoiceRoomsIndexes(),
+		repository.MessagesCollection:             repository.MessagesIndexes(),
+		repository.MembershipsCollection:          repository.MembershipsIndexes(),
+		repository.ChannelsCollection:             repository.ChannelsIndexes(),
+		repository.ReadStatesCollection:           repository.ReadStatesIndexes(),
+		repository.NotificationSettingsCollection: repository.NotificationSettingsIndexes(),
+		repository.VoiceSessionsCollection:        repository.VoiceSessionsIndexes(),
+		repository.VoiceRoomsCollection:           repository.VoiceRoomsIndexes(),
 	}); err != nil {
 		logger.Error("mongo ensure indexes failed", "error", err)
 		os.Exit(1)
@@ -125,7 +126,10 @@ func main() {
 		transport.WithReadStates(readStateStore),
 		transport.WithMentions(projection),
 	)
-	readStates := transport.NewReadStates(projection, messageStore, readStateStore, publisher, logger)
+	notificationStore := repository.NewNotificationSettingStore(db)
+	readStates := transport.NewReadStates(projection, messageStore, readStateStore, publisher, logger,
+		transport.WithNotificationSettings(notificationStore))
+	notificationSettings := transport.NewNotificationSettings(projection, notificationStore, publisher, logger)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)
@@ -163,6 +167,11 @@ func main() {
 	mux.HandleFunc("GET /users/me/unread", readStates.Unread)
 	mux.HandleFunc("PUT /channels/{channelId}/read", readStates.MarkRead)
 	mux.HandleFunc("PUT /users/me/read-all", readStates.MarkAllRead)
+	mux.HandleFunc("GET /users/me/notification-settings", notificationSettings.List)
+	mux.HandleFunc("PUT /users/me/notification-settings/servers/{serverId}", notificationSettings.PutServer)
+	mux.HandleFunc("DELETE /users/me/notification-settings/servers/{serverId}", notificationSettings.DeleteServer)
+	mux.HandleFunc("PUT /users/me/notification-settings/channels/{channelId}", notificationSettings.PutChannel)
+	mux.HandleFunc("DELETE /users/me/notification-settings/channels/{channelId}", notificationSettings.DeleteChannel)
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,

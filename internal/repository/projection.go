@@ -67,6 +67,10 @@ type ProjectionStore struct {
 	messages         *mongo.Collection
 	deletedServers   *mongo.Collection
 	suspendedServers *mongo.Collection
+	// notificationSettings son las preferencias de notificación (SCRUM-78).
+	// No son proyección de community: son de chat. Se tienen acá porque borrarlas
+	// depende de lo que dicen los eventos de community, y de la membresía.
+	notificationSettings *mongo.Collection
 }
 
 // NewProjectionStore arma la proyección sobre db.
@@ -77,6 +81,8 @@ func NewProjectionStore(db *mongo.Database) *ProjectionStore {
 		messages:         db.Collection(MessagesCollection),
 		deletedServers:   db.Collection(DeletedServersCollection),
 		suspendedServers: db.Collection(SuspendedServersCollection),
+
+		notificationSettings: db.Collection(NotificationSettingsCollection),
 	}
 }
 
