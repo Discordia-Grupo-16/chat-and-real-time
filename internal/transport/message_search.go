@@ -30,12 +30,12 @@ type SearchChannelReader interface {
 
 // MessageSearchStore is what the search handler needs from persistence.
 type MessageSearchStore interface {
-	Search(ctx context.Context, channelIDs []string, query, author string, beforeID *string, limit int) ([]domain.Message, bool, error)
+	Search(ctx context.Context, channelIDs []string, query, authorId string, beforeID *string, limit int) ([]domain.Message, bool, error)
 }
 
 // SearchMessages handles GET /api/v1/servers/{serverId}/messages/search.
 //
-// At least one of ?q or ?authorId must be provided. Results are newest-first
+// At least one of q or authorId must be provided. Results are newest-first
 // and paginated with ?before=<messageId> and ?limit=N (default 50, max 100).
 // The caller must be an active member of the server with VIEW_CHANNEL.
 func SearchMessages(auth SearchAuth, channels SearchChannelReader, store MessageSearchStore, logger *slog.Logger) http.HandlerFunc {
@@ -72,10 +72,10 @@ func SearchMessages(auth SearchAuth, channels SearchChannelReader, store Message
 
 		q := r.URL.Query()
 		query := q.Get("q")
-		author := q.Get("author")
+		authorID := q.Get("authorId")
 
-		if query == "" && author == "" {
-			problem.BadRequest(w, r, "se requiere al menos un filtro: q o author")
+		if query == "" && authorID == "" {
+			problem.BadRequest(w, r, "se requiere al menos un filtro: q o authorId")
 			return
 		}
 
@@ -121,7 +121,7 @@ func SearchMessages(auth SearchAuth, channels SearchChannelReader, store Message
 			channelIDs[i] = c.ID
 		}
 
-		msgs, hasMore, err := store.Search(r.Context(), channelIDs, query, author, beforeID, limit)
+		msgs, hasMore, err := store.Search(r.Context(), channelIDs, query, authorID, beforeID, limit)
 		if errors.Is(err, domain.ErrBeforeAnchorNotFound) {
 			problem.NotFound(w, r, "ancla before no encontrada en este servidor")
 			return

@@ -25,15 +25,15 @@ type memSearchStore struct {
 
 	calledChannelIDs []string
 	calledQuery      string
-	calledAuthor     string
+	calledAuthorID   string
 	calledBeforeID   *string
 	calledLimit      int
 }
 
-func (s *memSearchStore) Search(_ context.Context, channelIDs []string, query, author string, beforeID *string, limit int) ([]domain.Message, bool, error) {
+func (s *memSearchStore) Search(_ context.Context, channelIDs []string, query, authorId string, beforeID *string, limit int) ([]domain.Message, bool, error) {
 	s.calledChannelIDs = channelIDs
 	s.calledQuery = query
-	s.calledAuthor = author
+	s.calledAuthorID = authorId
 	s.calledBeforeID = beforeID
 	s.calledLimit = limit
 	if s.missing {
@@ -110,15 +110,16 @@ func TestSearchMessages_HappyPath_ReturnsResults(t *testing.T) {
 }
 
 func TestSearchMessages_AuthorFilter_PassedThrough(t *testing.T) {
+	const authorUUID = "a3d5f8e2-9b0c-4f4e-b1a7-5d2c8e6f3b44"
 	store := &memSearchStore{results: []domain.Message{searchResult("by author")}}
 	srv := searchServer(memberOfTestChannel(), serverChannels(), store)
 	defer srv.Close()
 
-	resp := searchMessages(t, srv.URL+"/servers/"+testServerID+"/messages/search?author=frankestein", testUserID)
+	resp := searchMessages(t, srv.URL+"/servers/"+testServerID+"/messages/search?authorId="+authorUUID, testUserID)
 	defer resp.Body.Close()
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
-	assert.Equal(t, "frankestein", store.calledAuthor)
+	assert.Equal(t, authorUUID, store.calledAuthorID)
 	assert.Equal(t, "", store.calledQuery)
 }
 
@@ -132,16 +133,18 @@ func TestSearchMessages_NoFilters_IsBadRequest(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 }
 
-func TestSearchMessages_AuthorPartialName_IsOK(t *testing.T) {
+func TestSearchMessages_QueryAndAuthorId_BothPassedThrough(t *testing.T) {
+	const authorUUID = "a3d5f8e2-9b0c-4f4e-b1a7-5d2c8e6f3b44"
 	store := &memSearchStore{results: []domain.Message{searchResult("hola")}}
 	srv := searchServer(memberOfTestChannel(), serverChannels(), store)
 	defer srv.Close()
 
-	resp := searchMessages(t, srv.URL+"/servers/"+testServerID+"/messages/search?author=frank", testUserID)
+	resp := searchMessages(t, srv.URL+"/servers/"+testServerID+"/messages/search?q=hola&authorId="+authorUUID, testUserID)
 	defer resp.Body.Close()
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
-	assert.Equal(t, "frank", store.calledAuthor)
+	assert.Equal(t, "hola", store.calledQuery)
+	assert.Equal(t, authorUUID, store.calledAuthorID)
 }
 
 func TestSearchMessages_NoChannels_ReturnsEmpty(t *testing.T) {
