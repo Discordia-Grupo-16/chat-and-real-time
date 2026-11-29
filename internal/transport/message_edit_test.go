@@ -253,3 +253,36 @@ func TestEditMessage_PublishFailure_StillAnswersOK(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode, "the edit is already saved, so the request went well")
 	assert.Equal(t, "corregido", store.msg.Content)
 }
+
+func TestEditMessage_MutedAuthor_IsForbiddenWithItsOwnDetailAndNeverWrites(t *testing.T) {
+	auth := memberOfTestChannel()
+	auth.mutedUntil = inOneHour()
+	store, pub := ownMessage(), &recordingEditPublisher{}
+
+	resp := patchMessage(t, auth, store, pub, testUserID, testChannelID, editMessageID, `{"content":"corregido"}`)
+	defer func() { _ = resp.Body.Close() }()
+
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	var body struct {
+		Detail string `json:"detail"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	assert.Equal(t, "estás silenciado en este servidor: no podés editar mensajes hasta que termine el silencio", body.Detail,
+		"el cliente tiene que poder decir que está silenciado, no que le falta el permiso")
+	assert.Zero(t, store.calls)
+	assert.Empty(t, pub.events)
+	assert.Equal(t, "original", store.msg.Content)
+}
+
+func TestEditMessage_ExpiredMute_EditsNormally(t *testing.T) {
+	auth := memberOfTestChannel()
+	auth.mutedUntil = oneHourAgo()
+	store, pub := ownMessage(), &recordingEditPublisher{}
+
+	resp := patchMessage(t, auth, store, pub, testUserID, testChannelID, editMessageID, `{"content":"corregido"}`)
+	defer func() { _ = resp.Body.Close() }()
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "corregido", store.msg.Content)
+	assert.Len(t, pub.events, 1)
+}

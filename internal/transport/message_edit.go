@@ -57,6 +57,10 @@ const maxEditBody = 16 << 10
 // SEND_MESSAGES además de VIEW_CHANNEL: a quien le sacaron el permiso de
 // escribir no se le deja reescribir lo que ya dijo.
 //
+// Un miembro silenciado (SCRUM-71) tiene el permiso pero no puede editar hasta
+// que termine el silencio: 403 con un detail propio, para que el cliente no
+// diga que le falta un permiso que sí tiene. Borrar lo propio no se bloquea.
+//
 // Que el mensaje exista, no esté borrado y sea del usuario lo resuelve el
 // repositorio en la misma escritura (404 y 403), para que no haya una carrera
 // entre mirar y escribir.
@@ -100,6 +104,10 @@ func EditMessage(auth Authorization, store MessageEditStore, publisher MessageEd
 		default:
 			logger.Error("authorize message edit failed", "channelId", channelID, "correlationId", correlationID, "error", err)
 			problem.Internal(w, r)
+			return
+		}
+		if author.IsMuted(time.Now()) {
+			problem.Forbidden(w, r, "estás silenciado en este servidor: no podés editar mensajes hasta que termine el silencio")
 			return
 		}
 

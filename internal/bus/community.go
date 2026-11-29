@@ -28,6 +28,8 @@ const (
 	EventMemberJoined       = "community.member.joined"
 	EventMemberLeft         = "community.member.left"
 	EventPermissionsChanged = "community.member.permissions-changed"
+	EventMemberMuted        = "community.member.muted"
+	EventMemberUnmuted      = "community.member.unmuted"
 	EventServerDeleted      = "community.server.deleted"
 	EventServerSuspended    = "community.server.suspended"
 	EventServerReactivated  = "community.server.reactivated"
@@ -113,6 +115,21 @@ type MemberPermissions struct {
 	ChannelOverrides map[string]int64 `json:"channelOverrides,omitempty"`
 }
 
+// MemberMuted es el `data` de community.member.muted (SCRUM-71). MutedUntil
+// llega en UTC con Z; volver a silenciar publica otro evento con el valor nuevo.
+type MemberMuted struct {
+	ServerID   string    `json:"serverId"`
+	UserID     string    `json:"userId"`
+	MutedUntil time.Time `json:"mutedUntil"`
+}
+
+// MemberUnmuted es el `data` de community.member.unmuted (SCRUM-71). El
+// vencimiento natural del silencio no publica nada.
+type MemberUnmuted struct {
+	ServerID string `json:"serverId"`
+	UserID   string `json:"userId"`
+}
+
 // AuthorizationProjection es donde se aplican los eventos de community.
 // *repository.ProjectionStore la implementa. applied=false quiere decir que
 // el evento era más viejo o igual que el último aplicado a esa entidad
@@ -124,6 +141,7 @@ type AuthorizationProjection interface {
 	// ApplyMemberAccess guarda los permisos del miembro y, si roleIDs no es
 	// nil, sus roles, en la misma escritura y con la misma marca de agua.
 	ApplyMemberAccess(ctx context.Context, serverID, userID string, permissions int64, roleIDs *[]string, occurredAt time.Time) (applied bool, err error)
+	ApplyMemberMute(ctx context.Context, serverID, userID string, mutedUntil *time.Time, occurredAt time.Time) (applied bool, err error)
 	ApplyServerDeleted(ctx context.Context, serverID string, occurredAt time.Time) (applied bool, err error)
 	ApplyServerSuspended(ctx context.Context, serverID string, occurredAt time.Time) (applied bool, err error)
 	ApplyServerReactivated(ctx context.Context, serverID string, occurredAt time.Time) (applied bool, err error)
@@ -154,6 +172,7 @@ func SubscribeCommunityProjection(ctx context.Context, bus pubsub.Bus, queue str
 			EventChannelCreated, EventChannelDeleted,
 			EventMemberJoined, EventMemberLeft,
 			EventPermissionsChanged,
+			EventMemberMuted, EventMemberUnmuted,
 			EventServerDeleted, EventServerSuspended, EventServerReactivated,
 		},
 	}
@@ -307,6 +326,15 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 		}
 		return anyApplied, nil
 
+	case EventMemberMuted, EventMemberUnmuted:
+		// Sin relevo chat.membership.changed: el silencio no cambia a qué
+		// servidores está suscripta una conexión.
+		serverID, userID, mutedUntil, err := memberMuteFromEvent(event)
+		if err != nil {
+			return false, err
+		}
+		return proj.ApplyMemberMute(ctx, serverID, userID, mutedUntil, event.OccurredAt)
+
 	case EventServerDeleted:
 		var data ServerDeleted
 		if err := event.UnmarshalData(&data); err != nil {
@@ -351,6 +379,33 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 		// eventos de arriba.
 		return false, pubsub.Permanent(fmt.Errorf("unexpected event type %s", event.EventType))
 	}
+}
+
+// memberMuteFromEvent parsea community.member.muted y .unmuted a lo que recibe
+// ApplyMemberMute: los ids canónicos y mutedUntil, que es nil para unmuted. Un
+// muted sin mutedUntil no se puede aplicar ni reintentando, así que es
+// permanente. La reusa la cola de voz (SCRUM-71).
+func memberMuteFromEvent(event pubsub.Envelope) (serverID, userID string, mutedUntil *time.Time, err error) {
+	var data MemberMuted
+	if err := event.UnmarshalData(&data); err != nil {
+		return "", "", nil, pubsub.Permanent(err)
+	}
+	serverID, err = canonicalID(event, "serverId", data.ServerID)
+	if err != nil {
+		return "", "", nil, err
+	}
+	userID, err = canonicalID(event, "userId", data.UserID)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if event.EventType == EventMemberUnmuted {
+		return serverID, userID, nil, nil
+	}
+	if data.MutedUntil.IsZero() {
+		return "", "", nil, pubsub.Permanent(fmt.Errorf("event %s (%s): mutedUntil is missing", event.EventID, event.EventType))
+	}
+	until := data.MutedUntil.UTC()
+	return serverID, userID, &until, nil
 }
 
 // canonicalID valida que value sea un UUID y lo devuelve en su forma

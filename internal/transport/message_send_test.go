@@ -48,6 +48,8 @@ type memAuth struct {
 	permsErr    error
 	suspended   bool
 	suspendErr  error
+	// mutedUntil es el silencio de moderación de testUserID (SCRUM-71).
+	mutedUntil *time.Time
 }
 
 // memberOfTestChannel es la proyección del caso feliz: testChannelID
@@ -81,6 +83,7 @@ func (a *memAuth) MemberAccess(
 	return domain.MemberAccess{
 		Active:      a.members[key],
 		Permissions: a.permissions[key],
+		MutedUntil:  a.mutedUntil,
 	}, nil
 }
 
@@ -344,6 +347,79 @@ func TestMessageSendHandler_Authorization_RejectsWithoutPersistingOrPublishing(t
 			assert.Empty(t, reply.acks)
 			assert.Empty(t, store.all(), "un envío no autorizado no se persiste")
 			assert.Empty(t, memBus.Published(), "ni se publica")
+		})
+	}
+}
+
+func inOneHour() *time.Time {
+	until := time.Now().Add(time.Hour)
+	return &until
+}
+
+func oneHourAgo() *time.Time {
+	until := time.Now().Add(-time.Hour)
+	return &until
+}
+
+func TestMessageSendHandler_MutedMember_RejectsWithMutedWithoutPersistingOrPublishing(t *testing.T) {
+	auth := memberOfTestChannel()
+	auth.mutedUntil = inOneHour()
+	store := newMemStore()
+	memBus := pubsubtest.New()
+	handler := transport.NewMessageSendHandler(auth, store, bus.NewPublisher(memBus), discardLogger())
+	reply := &recordingReplier{}
+
+	handler.HandleMessageSend(context.Background(), reply, testUserID, sendFrame("hola"), testCorrelationID)
+
+	assert.Equal(t, []string{realtime.ErrorCodeMuted + "|" + testCorrelationID}, reply.errors)
+	assert.Empty(t, reply.acks)
+	assert.Empty(t, store.all(), "un envío de un silenciado no se persiste")
+	assert.Empty(t, memBus.Published(), "ni se publica")
+}
+
+func TestMessageSendHandler_ExpiredMute_SendsNormally(t *testing.T) {
+	auth := memberOfTestChannel()
+	auth.mutedUntil = oneHourAgo()
+	store := newMemStore()
+	memBus := pubsubtest.New()
+	handler := transport.NewMessageSendHandler(auth, store, bus.NewPublisher(memBus), discardLogger())
+	reply := &recordingReplier{}
+
+	handler.HandleMessageSend(context.Background(), reply, testUserID, sendFrame("hola"), testCorrelationID)
+
+	assert.Empty(t, reply.errors, "al vencer el silencio no hace falta ningún evento: se compara con la hora")
+	assert.Len(t, reply.acks, 1)
+	assert.Len(t, store.all(), 1)
+	assert.Len(t, memBus.PublishedOf(bus.EventMessageSent), 1)
+}
+
+// El orden es CHANNEL_NOT_FOUND, FORBIDDEN y recién después MUTED: a quien
+// además no puede escribir no se le dice que está silenciado.
+func TestMessageSendHandler_MutedMember_ForbiddenWinsOverMuted(t *testing.T) {
+	suspended := memberOfTestChannel()
+	suspended.mutedUntil = inOneHour()
+	suspended.suspended = true
+
+	cannotSend := memberOfTestChannel()
+	cannotSend.mutedUntil = inOneHour()
+	cannotSend.permissions = map[string]int64{testServerID + ":" + testUserID: domain.PermissionViewChannel}
+
+	notMember := memberOfTestChannel()
+	notMember.mutedUntil = inOneHour()
+	notMember.members = nil
+
+	for name, auth := range map[string]*memAuth{
+		"servidor suspendido": suspended,
+		"sin SEND_MESSAGES":   cannotSend,
+		"ya no es miembro":    notMember,
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler := transport.NewMessageSendHandler(auth, newMemStore(), bus.NewPublisher(pubsubtest.New()), discardLogger())
+			reply := &recordingReplier{}
+
+			handler.HandleMessageSend(context.Background(), reply, testUserID, sendFrame("hola"), testCorrelationID)
+
+			assert.Equal(t, []string{realtime.ErrorCodeForbidden + "|" + testCorrelationID}, reply.errors)
 		})
 	}
 }

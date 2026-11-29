@@ -148,6 +148,7 @@ func main() {
 	mux.HandleFunc("DELETE /channels/{channelId}/messages/{messageId}/reactions/{emoji}",
 		transport.RemoveReaction(projection, messageStore, publisher, logger))
 	mux.HandleFunc("POST /channels/{channelId}/voice-tokens", transport.VoiceToken(voiceService, logger))
+	mux.HandleFunc("PUT /channels/{channelId}/voice-permissions", transport.VoicePermissions(voiceService, logger))
 	// Sin voz no hay nadie en ninguna sala: el snapshot responde 200 con data
 	// vacío en vez de 503. Se pasa un nil sin tipo, no un *VoiceRoomStore.
 	var voiceRoster transport.VoiceRosterReader

@@ -80,6 +80,7 @@ const (
 const (
 	ErrorCodeChannelNotFound = "CHANNEL_NOT_FOUND"
 	ErrorCodeForbidden       = "FORBIDDEN"
+	ErrorCodeMuted           = "MUTED" // silenciado por un moderador (SCRUM-71)
 	ErrorCodeEmptyMessage    = "EMPTY_MESSAGE"
 	ErrorCodeMessageTooLong  = "MESSAGE_TOO_LONG"
 	ErrorCodeInternal        = "INTERNAL_ERROR"

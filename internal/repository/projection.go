@@ -24,14 +24,17 @@ const (
 	SuspendedServersCollection = "suspendedServers"
 )
 
-// Marcas de agua de idempotencia. Un documento de membresía lo escriben dos
-// flujos de eventos independientes —member.joined/.left y
-// permissions-changed— y cada uno necesita la suya: con una sola, un
-// permissions-changed nuevo haría ignorar un member.left más viejo que
-// todavía no se había aplicado, y al revés.
+// Marcas de agua de idempotencia. Un documento de membresía lo escriben tres
+// flujos de eventos independientes —member.joined/.left,
+// permissions-changed y member.muted/.unmuted— y cada uno necesita la suya:
+// con una sola, un permissions-changed nuevo haría ignorar un member.left más
+// viejo que todavía no se había aplicado, y al revés.
+// muteWatermark es la del silencio (SCRUM-71): un member.joined nuevo no tiene
+// que hacer ignorar un muted más viejo que todavía no llegó.
 const (
 	eventWatermark       = "lastEventAt"
 	permissionsWatermark = "permissionsEventAt"
+	muteWatermark        = "muteEventAt"
 )
 
 // MembershipsIndexes es el índice que usa ActiveServers: todas las
@@ -262,6 +265,10 @@ func (s *ProjectionStore) activeMemberIDs(ctx context.Context, serverID string) 
 // cero es una consecuencia del left, no un permissions-changed. Un
 // permissions-changed más viejo que el left tampoco lo revive, porque su propia
 // marca quedó atrás.
+//
+// No toca mutedUntil (SCRUM-71): el silencio sobrevive a irse y volver. Si el
+// left lo borrara, salir y volver a entrar con una invitación levantaría el
+// silencio.
 func (s *ProjectionStore) ApplyMembership(ctx context.Context, m domain.Membership, occurredAt time.Time) (bool, error) {
 	deleted, err := s.serverDeleted(ctx, m.ServerID)
 	if err != nil {
@@ -338,11 +345,42 @@ func (s *ProjectionStore) ApplyMemberAccess(
 	return applyIfNewer(ctx, s.memberships, membershipID(serverID, userID), permissionsWatermark, occurredAt, fields)
 }
 
+// ApplyMemberMute aplica community.member.muted (mutedUntil con valor) y
+// community.member.unmuted (mutedUntil nil) para un miembro (SCRUM-71).
+//
+// Usa su propia marca de agua, muteEventAt, para no competir con los
+// member.joined/.left ni con los permisos. unmuted no borra el campo: lo deja
+// en null con su marca, que es lo que frena a un muted más viejo que llega
+// tarde. Un muted que llega antes del member.joined crea el documento sin
+// status, y el joined posterior conserva mutedUntil.
+func (s *ProjectionStore) ApplyMemberMute(
+	ctx context.Context, serverID, userID string, mutedUntil *time.Time, occurredAt time.Time,
+) (bool, error) {
+	deleted, err := s.serverDeleted(ctx, serverID)
+	if err != nil {
+		return false, err
+	}
+	if deleted {
+		return false, nil
+	}
+	var until any // nil se guarda como null, no como campo ausente
+	if mutedUntil != nil {
+		until = mutedUntil.UTC()
+	}
+	return applyIfNewer(ctx, s.memberships, membershipID(serverID, userID), muteWatermark, occurredAt, bson.D{
+		{Key: "serverId", Value: serverID},
+		{Key: "userId", Value: userID},
+		{Key: "mutedUntil", Value: until},
+	})
+}
+
 // membershipDoc es lo que se lee de una membresía para decidir el acceso.
 // permissions ausente es 0: sin permisos. Ver el comentario de CanViewServer.
+// mutedUntil ausente o null es "sin silencio".
 type membershipDoc struct {
-	Status      string `bson:"status"`
-	Permissions int64  `bson:"permissions"`
+	Status      string     `bson:"status"`
+	Permissions int64      `bson:"permissions"`
+	MutedUntil  *time.Time `bson:"mutedUntil"`
 }
 
 func (s *ProjectionStore) membership(ctx context.Context, serverID, userID string) (membershipDoc, error) {
@@ -392,10 +430,15 @@ func (s *ProjectionStore) MemberAccess(
 	if err != nil {
 		return domain.MemberAccess{}, err
 	}
-	return domain.MemberAccess{
+	access := domain.MemberAccess{
 		Active:      doc.Status == string(domain.MembershipActive),
 		Permissions: doc.Permissions,
-	}, nil
+	}
+	if doc.MutedUntil != nil {
+		until := doc.MutedUntil.UTC()
+		access.MutedUntil = &until
+	}
+	return access, nil
 }
 
 // CanViewServer indica si userID tiene que recibir los mensajes de serverID:
@@ -760,8 +803,8 @@ func membershipID(serverID, userID string) string {
 // repetido o fuera de orden.
 //
 // La marca es un parámetro porque un mismo documento lo escriben flujos de
-// eventos independientes, cada uno con la suya (ver eventWatermark y
-// permissionsWatermark).
+// eventos independientes, cada uno con la suya (ver eventWatermark,
+// permissionsWatermark y muteWatermark).
 //
 // El filtro acepta la marca ausente, y eso no es un detalle: un documento
 // creado por un flujo no tiene la marca del otro, así que sin esa rama el

@@ -46,10 +46,13 @@ func AuthorizeChannel(ctx context.Context, p Projection, channelID, userID strin
 }
 
 // AuthorizeChannelMember es AuthorizeChannel y además devuelve el acceso del
-// usuario que ya leyó, para no volver a leer la membresía. Lo necesitan las
-// menciones (SCRUM-47): quien envía o edita un mensaje tiene que tener
-// MENTION_EVERYONE para mencionar a un rol o a todos, y ese bit viene en el
-// mismo documento que la membresía que se acaba de autorizar.
+// usuario que ya leyó, para no volver a leer la membresía. Lo necesitan dos
+// usos:
+//   - las menciones (SCRUM-47): quien envía o edita un mensaje tiene que tener
+//     MENTION_EVERYONE para mencionar a un rol o a todos, y ese bit viene en el
+//     mismo documento que la membresía que se acaba de autorizar.
+//   - el silencio (SCRUM-71): el envío, la edición y el token de voz miran si
+//     el miembro está silenciado (mutedUntil) en esa misma lectura.
 func AuthorizeChannelMember(ctx context.Context, p Projection, channelID, userID string, required int64) (domain.Channel, domain.MemberAccess, error) {
 	channel, err := p.Channel(ctx, channelID)
 	if errors.Is(err, domain.ErrChannelNotFound) {

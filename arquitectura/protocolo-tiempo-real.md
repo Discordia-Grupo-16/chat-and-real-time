@@ -203,6 +203,11 @@ cliente vuelve a pedirlo por HTTP.
   conoce, igual que ignora un `type` de frame que no conoce. Hoy: `servers`,
   `server`, `channels`, `permissions`, `members`, `bans`, `roles`, `profile` y
   `ownershipTransfers`. `servers` y `profile` van sin `serverId`.
+- **Silencio de moderación (SCRUM-71).** `community.member.muted` y
+  `community.member.unmuted` producen dos avisos: `members` a todo el servidor
+  (los moderadores ven quién está silenciado) y `permissions` al afectado, que
+  relee `GET /servers/{serverId}` y recibe `my_muted_until`. El vencimiento
+  natural no publica nada ni produce aviso.
 - **`userId` es opcional** y solo está cuando un perfil es la causa: sirve
   para que el cliente descarte el perfil guardado de esa persona.
 - **Idempotente por construcción.** Un aviso repetido o fuera de orden solo
@@ -403,6 +408,12 @@ nunca `null`.
      publicó `community` (ADR-0011) → si no, `FORBIDDEN`. Se chequea acá y
      no solo en la interfaz: esconder la caja de mensaje evita el error, no
      la acción.
+   - El servidor no está suspendido → si no, `FORBIDDEN`.
+   - El emisor no está silenciado por un moderador (SCRUM-71): `now <
+     mutedUntil` en la proyección → si no, `MUTED`. Va al final, así que a
+     quien además no puede escribir se le contesta `FORBIDDEN`. No hay job
+     que levante el silencio: al vencer, la misma comparación da otro
+     resultado.
 3. Si todo pasa: persiste en Mongo (índice único
    `{channelId, clientMessageId}` — un reenvío con el mismo
    `clientMessageId` no duplica, ver idempotencia más abajo).
@@ -442,6 +453,7 @@ que se lee de Mongo, son iguales.
 | --- | --- | --- |
 | `CHANNEL_NOT_FOUND` | El canal no existe o está borrado en la proyección local. | No reintentable con el mismo `channelId`. |
 | `FORBIDDEN` | El emisor no es miembro activo del servidor dueño del canal, o no tiene `SEND_MESSAGES` ahí (CA3, ADR-0011). | No reintentable hasta que cambie la membresía o el permiso. |
+| `MUTED` | El emisor tiene `SEND_MESSAGES` pero un moderador lo silenció y todavía no venció (SCRUM-71). El permiso no cambió, por eso no es `FORBIDDEN`. | No reintentable hasta que venza el silencio o lo levanten. |
 | `EMPTY_MESSAGE` | `content` vacío o solo espacios (CA2). | Reintentable con contenido no vacío. |
 | `MESSAGE_TOO_LONG` | `content` excede `MAX_MESSAGE_LENGTH` (CA4). | Reintentable recortando a `details.maxLength`. |
 | `TOO_MANY_MENTIONS` | El `content` menciona a más de 20 usuarios o 5 roles distintos (SCRUM-47). No se guarda nada. | Reintentable con menos menciones. |
@@ -484,6 +496,57 @@ Estos no los escribe `chat`; los usa el cliente para cortes propios:
 | --- | --- |
 | `connection_lost` | Se perdió la conexión y la reconexión del SDK no la recuperó. |
 | `app_backgrounded` | Mobile: la app pasó a segundo plano y cortó la llamada. |
+
+### Silencio de moderación
+
+Un moderador puede silenciar a un miembro por un tiempo (SCRUM-71). El
+silenciado sigue en la llamada y escucha, pero no puede publicar audio. El
+permiso de publicar vive en LiveKit, no en `chat` (el audio no pasa por acá),
+así que `chat` se lo cambia al participante en caliente.
+
+**Flujo.**
+
+1. `community` publica `community.member.muted` con `mutedUntil`
+   (o `community.member.unmuted` al levantarlo antes).
+2. La cola compartida `chat.voice-access` lo recibe en una sola instancia,
+   aplica el evento a la proyección y **después** relee el silencio de ahí. Si
+   el miembro tiene una sesión de voz en ese servidor, llama a
+   `UpdateParticipant` con el permiso de publicar y el atributo `mutedUntil`.
+   Sin sesión de voz, no hace nada. No corta la llamada.
+3. LiveKit le avisa al cliente (`ParticipantPermissionsChanged`) y despublica
+   sus tracks. El cliente no puede volver a publicar: lo rechaza el servidor
+   de LiveKit, no la interfaz.
+4. Al vencer el silencio no se publica ningún evento y `chat` no tiene un
+   temporizador: el cliente llama a `PUT /channels/{channelId}/voice-permissions`
+   y `chat` vuelve a evaluar. Si el cliente no está en la sala, no hay nada que
+   devolver, y el próximo token se firma con el estado de ese momento.
+
+**Por qué se aplica el evento en la cola de voz (N7).** `chat.voice-access` y
+`chat.community-projection` reciben el mismo evento y no hay orden entre las
+dos: la de voz podría leer la proyección antes de que la otra la actualice y
+quitarle o devolverle el permiso con el estado viejo. Por eso la de voz aplica
+el evento ella también, con la misma función idempotente (la marca de agua
+`muteEventAt` descarta lo repetido o atrasado), y recién después relee. Así el
+resultado no depende de cuál llegó primero, ni de si el evento era `muted` o
+`unmuted`.
+
+**Respuesta de `voice-permissions` (N8).** `{ canPublish, mutedUntil,
+remainingSeconds }`. `remainingSeconds` es el techo de lo que falta, calculado
+por el servidor: el cliente arma su temporizador con eso y no compara
+`mutedUntil` con su reloj, que puede estar adelantado. Si llama antes de
+tiempo, recibe `canPublish: false` con `remainingSeconds > 0` y reintenta
+cuando se cumple.
+
+**Atributo `mutedUntil`.** Junto con el permiso, `chat` escribe el atributo
+`mutedUntil` del participante (ISO-8601 en UTC, vacío si puede publicar).
+Silenciar de nuevo a alguien ya silenciado no cambia el permiso (`false` a
+`false`) pero sí el atributo, y eso es lo que le avisa al cliente.
+
+**Token de un silenciado (N9).** Entra a la llamada con `CanPublish` en `false`
+y la lista de fuentes publicables **vacía**: en LiveKit, la lista reemplaza a
+`CanPublish` cuando está presente. Al devolver el permiso en caliente, la lista
+sale del mismo lugar del código que firma el token, así el silenciado no
+pierde ninguna fuente al recuperar la voz.
 
 ### Participantes de cada canal
 
