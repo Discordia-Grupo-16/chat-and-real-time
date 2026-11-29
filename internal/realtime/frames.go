@@ -83,7 +83,6 @@ type MessageSendFrame struct {
 	ChannelID       string `json:"channelId"`
 	Content         string `json:"content"`
 	ClientMessageID string `json:"clientMessageId"`
-	AuthorName      string `json:"authorName,omitempty"`
 }
 
 // MessageAckFrame le confirma al emisor, y solo a él, que su mensaje ya está

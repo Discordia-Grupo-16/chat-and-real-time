@@ -88,7 +88,6 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 		ChannelID:       frame.ChannelID,
 		ServerID:        channel.ServerID,
 		AuthorID:        userID,
-		AuthorName:      frame.AuthorName,
 		Content:         frame.Content,
 		ClientMessageID: frame.ClientMessageID,
 	}, time.Now())
