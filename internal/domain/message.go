@@ -60,6 +60,9 @@ type Message struct {
 	// escritura. Es lo que ordena los avisos de reacciones: dos cambios en el
 	// mismo milisegundo empatarían por fecha.
 	ReactionsVersion int64
+	// Mentions son las menciones ya resueltas del mensaje (SCRUM-47). Un
+	// mensaje anterior a SCRUM-47 no las tiene: ver NoMentions.
+	Mentions Mentions
 }
 
 // NewMessage completa sobre m los campos que asigna el servidor —ID (UUID
@@ -72,5 +75,13 @@ type Message struct {
 func NewMessage(m Message, now time.Time) Message {
 	m.ID = uuid.NewString()
 	m.CreatedAt = now.UTC().Truncate(time.Millisecond)
+	// Las listas de menciones nunca son nil: el JSON las pide como [] y lo que
+	// se lee de Mongo vuelve igual que lo que se creó.
+	if m.Mentions.UserIDs == nil {
+		m.Mentions.UserIDs = []string{}
+	}
+	if m.Mentions.RoleIDs == nil {
+		m.Mentions.RoleIDs = []string{}
+	}
 	return m
 }

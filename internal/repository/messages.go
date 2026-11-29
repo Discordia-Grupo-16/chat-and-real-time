@@ -56,6 +56,33 @@ type messageDoc struct {
 	// ReactionsVersion sube en 1 con cada cambio de Reactions. Falta (vale 0)
 	// mientras el mensaje nunca tuvo reacciones.
 	ReactionsVersion int64 `bson:"reactionsVersion,omitempty"`
+	// Mentions falta del documento si el mensaje no menciona a nadie y en los
+	// anteriores a SCRUM-47.
+	Mentions *mentionsDoc `bson:"mentions,omitempty"`
+}
+
+// mentionsDoc son las menciones ya resueltas de un mensaje. Las listas se
+// guardan siempre no nil: una consulta por `mentions.userIds` sobre un null no
+// falla, pero un $set con nil dejaría el campo ambiguo.
+type mentionsDoc struct {
+	UserIDs  []string `bson:"userIds"`
+	RoleIDs  []string `bson:"roleIds"`
+	Everyone bool     `bson:"everyone"`
+}
+
+func newMentionsDoc(m domain.Mentions) mentionsDoc {
+	d := mentionsDoc{UserIDs: m.UserIDs, RoleIDs: m.RoleIDs, Everyone: m.Everyone}
+	if d.UserIDs == nil {
+		d.UserIDs = []string{}
+	}
+	if d.RoleIDs == nil {
+		d.RoleIDs = []string{}
+	}
+	return d
+}
+
+func isEmptyMentions(m domain.Mentions) bool {
+	return len(m.UserIDs) == 0 && len(m.RoleIDs) == 0 && !m.Everyone
 }
 
 // reactionDoc es una entrada de messageDoc.Reactions: un emoji y quiénes
@@ -75,7 +102,7 @@ func (s *MessageStore) Create(ctx context.Context, msg domain.Message) (stored d
 	for i, a := range msg.Attachments {
 		docs[i] = attachmentDoc{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
 	}
-	_, err = s.coll.InsertOne(ctx, messageDoc{
+	doc := messageDoc{
 		ID:              msg.ID,
 		ChannelID:       msg.ChannelID,
 		ServerID:        msg.ServerID,
@@ -84,7 +111,12 @@ func (s *MessageStore) Create(ctx context.Context, msg domain.Message) (stored d
 		CreatedAt:       msg.CreatedAt,
 		ClientMessageID: msg.ClientMessageID,
 		Attachments:     docs,
-	})
+	}
+	if !isEmptyMentions(msg.Mentions) {
+		m := newMentionsDoc(msg.Mentions)
+		doc.Mentions = &m
+	}
+	_, err = s.coll.InsertOne(ctx, doc)
 	if err == nil {
 		return msg, true, nil
 	}
@@ -107,7 +139,8 @@ func (s *MessageStore) Create(ctx context.Context, msg domain.Message) (stored d
 	return toMessage(existing), false, nil
 }
 
-// Edit reemplaza el contenido de un mensaje del autor y le pone editedAt.
+// Edit reemplaza el contenido de un mensaje del autor, sus menciones ya
+// resueltas y le pone editedAt.
 // changed=false significa que no se escribió nada porque el contenido ya era
 // ese: el mensaje vigente vuelve igual, sin tocar editedAt, y el llamador no
 // publica.
@@ -119,7 +152,7 @@ func (s *MessageStore) Create(ctx context.Context, msg domain.Message) (stored d
 //
 // Devuelve domain.ErrMessageNotFound si no existe en el canal o está borrado, y
 // domain.ErrNotMessageAuthor si existe pero es de otro.
-func (s *MessageStore) Edit(ctx context.Context, channelID, messageID, authorID, content string, now time.Time) (msg domain.Message, changed bool, err error) {
+func (s *MessageStore) Edit(ctx context.Context, channelID, messageID, authorID, content string, mentions domain.Mentions, now time.Time) (msg domain.Message, changed bool, err error) {
 	filter := bson.D{
 		{Key: "_id", Value: messageID},
 		{Key: "channelId", Value: channelID},
@@ -131,9 +164,13 @@ func (s *MessageStore) Edit(ctx context.Context, channelID, messageID, authorID,
 	// exactamente lo que después lee el historial, y no depender de cómo redondea
 	// el driver.
 	editedAt := now.UTC().Truncate(time.Millisecond)
+	// Las menciones se reescriben siempre, también vacías: quitar la marca
+	// tiene que dejar de contar el mensaje en el mentionCount de quien estaba
+	// mencionado (SCRUM-47).
 	update := bson.D{{Key: "$set", Value: bson.D{
 		{Key: "content", Value: content},
 		{Key: "editedAt", Value: editedAt},
+		{Key: "mentions", Value: newMentionsDoc(mentions)},
 	}}}
 
 	var doc messageDoc
@@ -449,7 +486,21 @@ func toMessage(d messageDoc) domain.Message {
 		Attachments:      attachments,
 		Reactions:        toReactions(d.Reactions),
 		ReactionsVersion: d.ReactionsVersion,
+		Mentions:         toMentions(d.Mentions),
 	}
+}
+
+// toMentions devuelve las menciones del documento, o las vacías si no tiene:
+// un mensaje anterior a SCRUM-47 trae las dos listas vacías y everyone en false.
+func toMentions(d *mentionsDoc) domain.Mentions {
+	if d == nil {
+		return domain.NoMentions()
+	}
+	m := domain.NoMentions()
+	m.UserIDs = append(m.UserIDs, d.UserIDs...)
+	m.RoleIDs = append(m.RoleIDs, d.RoleIDs...)
+	m.Everyone = d.Everyone
+	return m
 }
 
 // toReactions saltea los emojis sin usuarios. RemoveReaction no los deja, pero
@@ -465,4 +516,55 @@ func toReactions(docs []reactionDoc) []domain.Reaction {
 		out = append(out, domain.Reaction{Emoji: r.Emoji, UserIDs: r.UserIDs})
 	}
 	return out
+}
+
+// CountMentions cuenta los mensajes del canal que mencionan a userID, para el
+// mentionCount de los no leídos (SCRUM-47). Un mensaje cuenta una vez aunque lo
+// mencione dos veces, y lo menciona si lo nombra directamente, si nombra a
+// alguno de roleIDs (los roles que el usuario tiene hoy) o si usa @everyone.
+//
+// No cuenta los mensajes propios ni los borrados. after, si no es nil, deja
+// afuera lo que ya leyó: cuenta solo lo posterior en (createdAt, _id), el mismo
+// orden de domain.ReadState.Advances. since, si no es nil, deja afuera lo
+// anterior a esa fecha, que es cuando el usuario entró al servidor.
+//
+// limit corta la cuenta: el cliente muestra "99+", así que no hace falta
+// recorrer todo.
+func (s *MessageStore) CountMentions(
+	ctx context.Context, channelID, userID string, roleIDs []string,
+	after *domain.ReadState, since *time.Time, limit int64,
+) (int, error) {
+	mentioned := bson.A{
+		bson.D{{Key: "mentions.userIds", Value: userID}},
+		bson.D{{Key: "mentions.everyone", Value: true}},
+	}
+	if len(roleIDs) > 0 {
+		mentioned = append(mentioned, bson.D{{Key: "mentions.roleIds", Value: bson.D{{Key: "$in", Value: roleIDs}}}})
+	}
+
+	conditions := bson.A{bson.D{{Key: "$or", Value: mentioned}}}
+	if after != nil {
+		readAt := after.LastReadAt.UTC().Truncate(time.Millisecond)
+		conditions = append(conditions, bson.D{{Key: "$or", Value: bson.A{
+			bson.D{{Key: "createdAt", Value: bson.D{{Key: "$gt", Value: readAt}}}},
+			bson.D{
+				{Key: "createdAt", Value: readAt},
+				{Key: "_id", Value: bson.D{{Key: "$gt", Value: after.LastReadMessageID}}},
+			},
+		}}})
+	}
+	if since != nil {
+		conditions = append(conditions, bson.D{{Key: "createdAt", Value: bson.D{{Key: "$gte", Value: since.UTC()}}}})
+	}
+
+	n, err := s.coll.CountDocuments(ctx, bson.D{
+		{Key: "channelId", Value: channelID},
+		notDeleted,
+		{Key: "authorId", Value: bson.D{{Key: "$ne", Value: userID}}},
+		{Key: "$and", Value: conditions},
+	}, options.Count().SetLimit(limit))
+	if err != nil {
+		return 0, fmt.Errorf("count mentions: %w", err)
+	}
+	return int(n), nil
 }

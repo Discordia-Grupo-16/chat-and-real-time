@@ -32,7 +32,7 @@ func TestMessageStore_Edit_ChangesContentAndSetsEditedAt(t *testing.T) {
 	msg := storedForEdit(t, store, "original")
 	now := time.Date(2026, 11, 9, 15, 30, 0, 123_456_789, time.FixedZone("ART", -3*3600))
 
-	edited, changed, err := store.Edit(context.Background(), editChannel, msg.ID, editAuthor, "corregido", now)
+	edited, changed, err := store.Edit(context.Background(), editChannel, msg.ID, editAuthor, "corregido", domain.NoMentions(), now)
 
 	require.NoError(t, err)
 	assert.True(t, changed)
@@ -66,7 +66,7 @@ func TestMessageStore_Edit_AnotherAuthorIsRejectedAndNothingChanges(t *testing.T
 	store, _ := messageStoreForTest(t)
 	msg := storedForEdit(t, store, "original")
 
-	_, changed, err := store.Edit(context.Background(), editChannel, msg.ID, editOther, "pisado", time.Now())
+	_, changed, err := store.Edit(context.Background(), editChannel, msg.ID, editOther, "pisado", domain.NoMentions(), time.Now())
 
 	assert.ErrorIs(t, err, domain.ErrNotMessageAuthor)
 	assert.False(t, changed)
@@ -80,7 +80,7 @@ func TestMessageStore_Edit_MessageOfAnotherChannelIsNotFound(t *testing.T) {
 	store, _ := messageStoreForTest(t)
 	msg := storedForEdit(t, store, "original")
 
-	_, _, err := store.Edit(context.Background(), "11111111-2222-4333-8444-555555555555", msg.ID, editAuthor, "x", time.Now())
+	_, _, err := store.Edit(context.Background(), "11111111-2222-4333-8444-555555555555", msg.ID, editAuthor, "x", domain.NoMentions(), time.Now())
 
 	assert.ErrorIs(t, err, domain.ErrMessageNotFound, "an id only resolves inside the channel it was authorised against")
 }
@@ -88,7 +88,7 @@ func TestMessageStore_Edit_MessageOfAnotherChannelIsNotFound(t *testing.T) {
 func TestMessageStore_Edit_UnknownMessageIsNotFound(t *testing.T) {
 	store, _ := messageStoreForTest(t)
 
-	_, _, err := store.Edit(context.Background(), editChannel, "11111111-0000-4000-8000-000000000999", editAuthor, "x", time.Now())
+	_, _, err := store.Edit(context.Background(), editChannel, "11111111-0000-4000-8000-000000000999", editAuthor, "x", domain.NoMentions(), time.Now())
 
 	assert.ErrorIs(t, err, domain.ErrMessageNotFound)
 }
@@ -101,7 +101,7 @@ func TestMessageStore_Edit_DeletedMessageIsNotFoundAndNotWritten(t *testing.T) {
 		bson.D{{Key: "$set", Value: bson.D{{Key: "deletedAt", Value: time.Now()}}}})
 	require.NoError(t, err)
 
-	_, _, err = store.Edit(context.Background(), editChannel, msg.ID, editAuthor, "resucitado", time.Now())
+	_, _, err = store.Edit(context.Background(), editChannel, msg.ID, editAuthor, "resucitado", domain.NoMentions(), time.Now())
 
 	assert.ErrorIs(t, err, domain.ErrMessageNotFound)
 	var raw struct {
@@ -114,10 +114,10 @@ func TestMessageStore_Edit_DeletedMessageIsNotFoundAndNotWritten(t *testing.T) {
 func TestMessageStore_Edit_SameContentDoesNotTouchEditedAt(t *testing.T) {
 	store, _ := messageStoreForTest(t)
 	msg := storedForEdit(t, store, "original")
-	first, _, err := store.Edit(context.Background(), editChannel, msg.ID, editAuthor, "corregido", time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC))
+	first, _, err := store.Edit(context.Background(), editChannel, msg.ID, editAuthor, "corregido", domain.NoMentions(), time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC))
 	require.NoError(t, err)
 
-	again, changed, err := store.Edit(context.Background(), editChannel, msg.ID, editAuthor, "corregido", time.Date(2026, 11, 9, 13, 0, 0, 0, time.UTC))
+	again, changed, err := store.Edit(context.Background(), editChannel, msg.ID, editAuthor, "corregido", domain.NoMentions(), time.Date(2026, 11, 9, 13, 0, 0, 0, time.UTC))
 
 	require.NoError(t, err)
 	assert.False(t, changed, "nothing was written, so nothing is published")
@@ -129,7 +129,7 @@ func TestMessageStore_Edit_SameContentOnNeverEditedMessageStaysUnedited(t *testi
 	store, _ := messageStoreForTest(t)
 	msg := storedForEdit(t, store, "original")
 
-	got, changed, err := store.Edit(context.Background(), editChannel, msg.ID, editAuthor, "original", time.Now())
+	got, changed, err := store.Edit(context.Background(), editChannel, msg.ID, editAuthor, "original", domain.NoMentions(), time.Now())
 
 	require.NoError(t, err)
 	assert.False(t, changed)
@@ -144,7 +144,7 @@ func TestMessageStore_Edit_DoesNotChangeTheOrderOfTheHistory(t *testing.T) {
 	_, _, err = store.Create(context.Background(), newTestMessageAt(editChannel, "c1c2c3c4-d1d2-4e3e-8f4f-a5a6b7b8c9c2", "dos", base.Add(time.Minute)))
 	require.NoError(t, err)
 
-	_, _, err = store.Edit(context.Background(), editChannel, first.ID, editAuthor, "uno corregido", base.Add(time.Hour))
+	_, _, err = store.Edit(context.Background(), editChannel, first.ID, editAuthor, "uno corregido", domain.NoMentions(), base.Add(time.Hour))
 	require.NoError(t, err)
 
 	history, _, err := store.GetHistory(context.Background(), editChannel, nil, 10)

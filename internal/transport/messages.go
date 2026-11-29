@@ -177,6 +177,9 @@ type messageResponse struct {
 	// Reactions es [] y no null para un mensaje sin reacciones (SCRUM-49).
 	Reactions        []realtime.Reaction `json:"reactions"`
 	ReactionsVersion int64               `json:"reactionsVersion"`
+	// Mentions trae las dos listas vacías y everyone en false si el mensaje no
+	// menciona a nadie o es anterior a SCRUM-47 (SCRUM-47).
+	Mentions realtime.Mentions `json:"mentions"`
 }
 
 type historyResponse struct {
@@ -209,6 +212,7 @@ func toMessageResponse(m domain.Message) messageResponse {
 		Attachments:      attachments,
 		Reactions:        toReactionPayload(m.Reactions),
 		ReactionsVersion: m.ReactionsVersion,
+		Mentions:         toMentionsPayload(m.Mentions),
 	}
 }
 

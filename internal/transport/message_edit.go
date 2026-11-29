@@ -20,13 +20,27 @@ import (
 // MessageEditStore es lo que el PATCH necesita de la persistencia.
 // *repository.MessageStore lo implementa.
 type MessageEditStore interface {
-	Edit(ctx context.Context, channelID, messageID, authorID, content string, now time.Time) (msg domain.Message, changed bool, err error)
+	Edit(ctx context.Context, channelID, messageID, authorID, content string, mentions domain.Mentions, now time.Time) (msg domain.Message, changed bool, err error)
 }
 
 // MessageEditPublisher es lo que el PATCH necesita del bus para avisarles a
 // todas las instancias. *bus.Publisher lo implementa.
 type MessageEditPublisher interface {
 	PublishMessageUpdated(ctx context.Context, msg bus.MessageUpdated, correlationID string) error
+}
+
+// EditOption configura EditMessage.
+type EditOption func(*editConfig)
+
+type editConfig struct {
+	mentions MentionResolver
+}
+
+// WithEditMentions hace que la edición recalcule las menciones del mensaje
+// contra la proyección (SCRUM-47). Sin esta opción las menciones están
+// apagadas: una edición deja el mensaje sin ninguna.
+func WithEditMentions(resolver MentionResolver) EditOption {
+	return func(c *editConfig) { c.mentions = resolver }
 }
 
 // maxEditBody acota el body del PATCH. El contenido admite 2000 caracteres, de
@@ -43,13 +57,21 @@ const maxEditBody = 16 << 10
 // SEND_MESSAGES además de VIEW_CHANNEL: a quien le sacaron el permiso de
 // escribir no se le deja reescribir lo que ya dijo.
 //
+// Un miembro silenciado (SCRUM-71) tiene el permiso pero no puede editar hasta
+// que termine el silencio: 403 con un detail propio, para que el cliente no
+// diga que le falta un permiso que sí tiene. Borrar lo propio no se bloquea.
+//
 // Que el mensaje exista, no esté borrado y sea del usuario lo resuelve el
 // repositorio en la misma escritura (404 y 403), para que no haya una carrera
 // entre mirar y escribir.
 //
 // Si el contenido ya era ese, contesta 200 con el mensaje vigente y no publica:
 // no hay nada que contarle a los demás.
-func EditMessage(auth Authorization, store MessageEditStore, publisher MessageEditPublisher, maxLength int, logger *slog.Logger) http.HandlerFunc {
+func EditMessage(auth Authorization, store MessageEditStore, publisher MessageEditPublisher, maxLength int, logger *slog.Logger, opts ...EditOption) http.HandlerFunc {
+	var cfg editConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		userID, ok := requestUser(w, r)
 		if !ok {
@@ -69,7 +91,7 @@ func EditMessage(auth Authorization, store MessageEditStore, publisher MessageEd
 		}
 		channelID, messageID := channelUUID.String(), messageUUID.String()
 
-		_, err = access.AuthorizeChannel(r.Context(), auth, channelID, userID,
+		channel, author, err := access.AuthorizeChannelMember(r.Context(), auth, channelID, userID,
 			domain.PermissionViewChannel|domain.PermissionSendMessages)
 		switch {
 		case err == nil:
@@ -82,6 +104,10 @@ func EditMessage(auth Authorization, store MessageEditStore, publisher MessageEd
 		default:
 			logger.Error("authorize message edit failed", "channelId", channelID, "correlationId", correlationID, "error", err)
 			problem.Internal(w, r)
+			return
+		}
+		if author.IsMuted(time.Now()) {
+			problem.Forbidden(w, r, "estás silenciado en este servidor: no podés editar mensajes hasta que termine el silencio")
 			return
 		}
 
@@ -98,7 +124,22 @@ func EditMessage(auth Authorization, store MessageEditStore, publisher MessageEd
 			return
 		}
 
-		msg, changed, err := store.Edit(r.Context(), channelID, messageID, userID, body.Content, time.Now())
+		// Las menciones se recalculan con el contenido nuevo y con los permisos
+		// que el autor tiene ahora, con las mismas reglas que al enviar. Editar
+		// no avisa a nadie: la lista de a quién avisar se descarta.
+		mentions, _, err := resolveMentions(r.Context(), cfg.mentions, channel.ServerID, author, userID, body.Content)
+		switch {
+		case err == nil:
+		case errors.Is(err, domain.ErrTooManyMentions):
+			problem.BadRequest(w, r, "un mensaje puede mencionar como máximo a 20 usuarios y 5 roles distintos")
+			return
+		default:
+			logger.Error("resolve mentions failed", "channelId", channelID, "messageId", messageID, "correlationId", correlationID, "error", err)
+			problem.Internal(w, r)
+			return
+		}
+
+		msg, changed, err := store.Edit(r.Context(), channelID, messageID, userID, body.Content, mentions, time.Now())
 		switch {
 		case err == nil:
 		case errors.Is(err, domain.ErrMessageNotFound):
@@ -125,6 +166,7 @@ func EditMessage(auth Authorization, store MessageEditStore, publisher MessageEd
 				AuthorID:  msg.AuthorID,
 				Content:   msg.Content,
 				EditedAt:  *msg.EditedAt,
+				Mentions:  toMentionsPayload(msg.Mentions),
 			}
 			if err := publisher.PublishMessageUpdated(context.WithoutCancel(r.Context()), event, correlationID); err != nil {
 				logger.Error("publish chat.message.updated failed",

@@ -1,6 +1,10 @@
 package bus
 
-import "time"
+import (
+	"time"
+
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
+)
 
 const (
 	// EventMessageSent es el eventType (y la routing key) de un mensaje ya
@@ -31,4 +35,11 @@ type MessageSent struct {
 	CreatedAt       time.Time    `json:"createdAt"`
 	ClientMessageID string       `json:"clientMessageId"`
 	Attachments     []Attachment `json:"attachments,omitempty"`
+	// Mentions es lo que quedó guardado en el mensaje (SCRUM-47).
+	Mentions realtime.Mentions `json:"mentions"`
+	// MentionedUserIDs son los usuarios a los que hay que avisar, ya
+	// resueltos por la instancia que guardó el mensaje: los mencionados y los
+	// miembros de los roles mencionados, sin el autor. Va vacío si no hay
+	// menciones y también con @everyone, que se avisa por Broadcast.
+	MentionedUserIDs []string `json:"mentionedUserIds"`
 }

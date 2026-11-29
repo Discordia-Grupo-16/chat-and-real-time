@@ -133,3 +133,23 @@ func (p *Publisher) PublishReadStateUpdated(ctx context.Context, update ReadStat
 	}
 	return nil
 }
+
+// PublishNotificationSettingsUpdated publica chat.notification-settings.updated.
+// El ajuste ya tiene que estar guardado: el evento solo les cuenta a las otras
+// sesiones del usuario lo que Mongo ya sabe. correlationID es el del pedido que
+// lo originó.
+func (p *Publisher) PublishNotificationSettingsUpdated(ctx context.Context, update NotificationSettingsUpdated, correlationID string) error {
+	var opts []pubsub.EnvelopeOption
+	if correlationID != "" {
+		opts = append(opts, pubsub.WithCorrelationID(correlationID))
+	}
+
+	event, err := pubsub.NewEnvelope(EventNotificationSettingsUpdated, Producer, update, opts...)
+	if err != nil {
+		return fmt.Errorf("build %s: %w", EventNotificationSettingsUpdated, err)
+	}
+	if err := p.bus.Publish(ctx, event); err != nil {
+		return fmt.Errorf("publish %s: %w", EventNotificationSettingsUpdated, err)
+	}
+	return nil
+}

@@ -47,12 +47,13 @@ func main() {
 
 	db := client.Database(cfg.MongoDB)
 	if err := repository.EnsureIndexes(ctx, db, repository.IndexSpecs{
-		repository.MessagesCollection:      repository.MessagesIndexes(),
-		repository.MembershipsCollection:   repository.MembershipsIndexes(),
-		repository.ChannelsCollection:      repository.ChannelsIndexes(),
-		repository.ReadStatesCollection:    repository.ReadStatesIndexes(),
-		repository.VoiceSessionsCollection: repository.VoiceSessionsIndexes(),
-		repository.VoiceRoomsCollection:    repository.VoiceRoomsIndexes(),
+		repository.MessagesCollection:             repository.MessagesIndexes(),
+		repository.MembershipsCollection:          repository.MembershipsIndexes(),
+		repository.ChannelsCollection:             repository.ChannelsIndexes(),
+		repository.ReadStatesCollection:           repository.ReadStatesIndexes(),
+		repository.NotificationSettingsCollection: repository.NotificationSettingsIndexes(),
+		repository.VoiceSessionsCollection:        repository.VoiceSessionsIndexes(),
+		repository.VoiceRoomsCollection:           repository.VoiceRoomsIndexes(),
 	}); err != nil {
 		logger.Error("mongo ensure indexes failed", "error", err)
 		os.Exit(1)
@@ -123,8 +124,12 @@ func main() {
 		publisher,
 		logger,
 		transport.WithReadStates(readStateStore),
+		transport.WithMentions(projection),
 	)
-	readStates := transport.NewReadStates(projection, messageStore, readStateStore, publisher, logger)
+	notificationStore := repository.NewNotificationSettingStore(db)
+	readStates := transport.NewReadStates(projection, messageStore, readStateStore, publisher, logger,
+		transport.WithNotificationSettings(notificationStore))
+	notificationSettings := transport.NewNotificationSettings(projection, notificationStore, publisher, logger)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)
@@ -134,7 +139,8 @@ func main() {
 		messageSend, logger, cfg.MaxMessageLength))
 	mux.HandleFunc("GET /channels/{channelId}/messages", transport.Messages(projection, messageStore, logger))
 	mux.HandleFunc("PATCH /channels/{channelId}/messages/{messageId}",
-		transport.EditMessage(projection, messageStore, publisher, cfg.MaxMessageLength, logger))
+		transport.EditMessage(projection, messageStore, publisher, cfg.MaxMessageLength, logger,
+			transport.WithEditMentions(projection)))
 	mux.HandleFunc("DELETE /channels/{channelId}/messages/{messageId}",
 		transport.DeleteMessage(projection, messageStore, publisher, logger))
 	mux.HandleFunc("PUT /channels/{channelId}/messages/{messageId}/reactions/{emoji}",
@@ -142,6 +148,7 @@ func main() {
 	mux.HandleFunc("DELETE /channels/{channelId}/messages/{messageId}/reactions/{emoji}",
 		transport.RemoveReaction(projection, messageStore, publisher, logger))
 	mux.HandleFunc("POST /channels/{channelId}/voice-tokens", transport.VoiceToken(voiceService, logger))
+	mux.HandleFunc("PUT /channels/{channelId}/voice-permissions", transport.VoicePermissions(voiceService, logger))
 	// Sin voz no hay nadie en ninguna sala: el snapshot responde 200 con data
 	// vacío en vez de 503. Se pasa un nil sin tipo, no un *VoiceRoomStore.
 	var voiceRoster transport.VoiceRosterReader
@@ -161,6 +168,11 @@ func main() {
 	mux.HandleFunc("GET /users/me/unread", readStates.Unread)
 	mux.HandleFunc("PUT /channels/{channelId}/read", readStates.MarkRead)
 	mux.HandleFunc("PUT /users/me/read-all", readStates.MarkAllRead)
+	mux.HandleFunc("GET /users/me/notification-settings", notificationSettings.List)
+	mux.HandleFunc("PUT /users/me/notification-settings/servers/{serverId}", notificationSettings.PutServer)
+	mux.HandleFunc("DELETE /users/me/notification-settings/servers/{serverId}", notificationSettings.DeleteServer)
+	mux.HandleFunc("PUT /users/me/notification-settings/channels/{channelId}", notificationSettings.PutChannel)
+	mux.HandleFunc("DELETE /users/me/notification-settings/channels/{channelId}", notificationSettings.DeleteChannel)
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
