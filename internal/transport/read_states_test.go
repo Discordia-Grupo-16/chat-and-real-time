@@ -49,6 +49,10 @@ type memReadProjection struct {
 	servers  []string
 	channels []domain.Channel
 	err      error
+	// contexts son los roles y el ingreso del usuario por servidor (SCRUM-47).
+	contexts     map[string]domain.MentionContext
+	contextErr   error
+	contextCalls int
 }
 
 func (p *memReadProjection) ActiveServers(context.Context, string) ([]string, error) {
@@ -73,6 +77,9 @@ func (p *memReadProjection) TextChannels(_ context.Context, serverIDs []string) 
 type memReadMessages struct {
 	msgs []domain.Message
 	err  error
+	// countErr y countCalls son de CountMentions (SCRUM-47).
+	countErr   error
+	countCalls []countCall
 }
 
 func (m *memReadMessages) Find(_ context.Context, channelID, messageID string) (domain.Message, error) {
@@ -264,6 +271,7 @@ type unreadItem struct {
 	LastReadMessageID *string `json:"lastReadMessageId"`
 	Unread            bool    `json:"unread"`
 	MentionCount      int     `json:"mentionCount"`
+	NotificationLevel string  `json:"notificationLevel"`
 }
 
 func (f *readFixture) unread(t *testing.T, userID string) map[string]unreadItem {
@@ -308,7 +316,7 @@ func TestUnread_ChannelWithMessagesFromOthersAndNeverReadIsUnread(t *testing.T) 
 	assert.Nil(t, item.LastReadMessageID, "got = a read message, want null: the user never marked this channel")
 	assert.Equal(t, msgID(1), item.LastMessageID)
 	assert.Equal(t, testServerID, item.ServerID)
-	assert.Zero(t, item.MentionCount, "mentions do not exist until the optional story does")
+	assert.Zero(t, item.MentionCount, "nobody mentioned the user")
 }
 
 func TestUnread_ReadUpToTheLastMessageIsNotUnread(t *testing.T) {

@@ -10,9 +10,11 @@ import (
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 )
 
-// TokenSigner firma el token de acceso a una sala de LiveKit.
+// TokenSigner firma el token de acceso a una sala de LiveKit. Con canPublish
+// en false el token deja escuchar pero no publicar (miembro silenciado,
+// SCRUM-71).
 type TokenSigner interface {
-	Sign(userID, roomName string) (domain.VoiceToken, error)
+	Sign(userID, roomName string, canPublish bool) (domain.VoiceToken, error)
 }
 
 // Eviction es una salida forzada de una sala.
@@ -25,11 +27,25 @@ type Eviction struct {
 	RevokeBefore time.Time
 }
 
+// PublishPermission es el permiso de publicar audio de un participante.
+type PublishPermission struct {
+	RoomName   string
+	Identity   string
+	CanPublish bool
+	// MutedUntil es hasta cuándo no puede publicar; solo se mira si CanPublish
+	// es false.
+	MutedUntil *time.Time
+}
+
 // RoomAdmin es la API de salas de LiveKit.
 type RoomAdmin interface {
 	// Evict escribe el motivo en el atributo y después saca al participante.
 	// "No encontrado" devuelve nil.
 	Evict(ctx context.Context, e Eviction) error
+	// SetPublishPermission cambia en caliente si el participante puede
+	// publicar y escribe el atributo mutedUntil (SCRUM-71). "No encontrado"
+	// devuelve nil: si no está en la sala, no hay nada que cambiar.
+	SetPublishPermission(ctx context.Context, p PublishPermission) error
 	// DeleteRoom corta a todos los participantes. "No encontrado" devuelve nil.
 	DeleteRoom(ctx context.Context, roomName string) error
 	// ListParticipants devuelve quién está conectado a la sala, ordenado por

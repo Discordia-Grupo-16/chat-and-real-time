@@ -69,7 +69,8 @@ func TestMessageUpdatedConsumer_BroadcastsTheFrameToTheServer(t *testing.T) {
 		"serverId": "`+serverID+`",
 		"authorId": "`+authorID+`",
 		"content": "corregido",
-		"editedAt": "2026-11-09T15:30:00.123Z"
+		"editedAt": "2026-11-09T15:30:00.123Z",
+		"mentions": {"userIds": [], "roleIds": [], "everyone": false}
 	}`, string(calls[0].payload))
 }
 

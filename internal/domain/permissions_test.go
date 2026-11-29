@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -16,6 +17,9 @@ func TestPermissionBits_MatchTheContract(t *testing.T) {
 	assert.Equal(t, int64(2), domain.PermissionSendMessages)
 	assert.Equal(t, int64(4), domain.PermissionConnect)
 	assert.Equal(t, int64(512), domain.PermissionManageMessages, "MANAGE_MESSAGES is 1 << 9 in the community contract")
+	assert.Equal(t, int64(2048), domain.PermissionAddReactions, "ADD_REACTIONS is 1 << 11 in the community contract")
+	assert.Equal(t, int64(4096), domain.PermissionMentionEveryone, "MENTION_EVERYONE is 1 << 12 in the community contract")
+	assert.Equal(t, int64(8192), domain.PermissionAttachFiles, "ATTACH_FILES is 1 << 13 in the community contract")
 }
 
 func TestCanDelete(t *testing.T) {
@@ -47,7 +51,7 @@ func TestCanDelete(t *testing.T) {
 }
 
 func TestHasPermission(t *testing.T) {
-	const all = int64(511)
+	const all = int64(1<<16 - 1)
 
 	cases := []struct {
 		name        string
@@ -67,6 +71,30 @@ func TestHasPermission(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, domain.HasPermission(tc.permissions, tc.required))
+		})
+	}
+}
+
+func TestMemberAccess_IsMuted(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	future, past := now.Add(time.Hour), now.Add(-time.Hour)
+	exact := now
+
+	tests := []struct {
+		name       string
+		mutedUntil *time.Time
+		want       bool
+	}{
+		{"sin silencio", nil, false},
+		{"silencio en el futuro", &future, true},
+		{"silencio vencido", &past, false},
+		{"en el instante exacto del vencimiento ya no está silenciado", &exact, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			member := domain.MemberAccess{Active: true, MutedUntil: tt.mutedUntil}
+
+			assert.Equal(t, tt.want, member.IsMuted(now))
 		})
 	}
 }

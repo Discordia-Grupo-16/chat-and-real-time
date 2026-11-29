@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,7 +35,59 @@ type cutterRecorder struct {
 	serversDeleted   []string
 	serversSuspended []voice.ServerSuspended
 	permissions      []voice.PermissionsChanged
+	muteChanged      []voice.MuteChanged
 	err              error
+	// order, si no es nil, anota cada llamada junto con las de
+	// muteProjectionRecorder, para chequear el orden entre las dos.
+	order *callOrder
+}
+
+// callOrder anota en qué orden llegan las llamadas de dos fakes.
+type callOrder struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (o *callOrder) add(call string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, call)
+}
+
+func (o *callOrder) snapshot() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]string(nil), o.calls...)
+}
+
+// appliedMute es una llamada a ApplyMemberMute. mutedUntil nil es un unmuted.
+type appliedMute struct {
+	serverID   string
+	userID     string
+	mutedUntil *time.Time
+	occurredAt time.Time
+}
+
+// muteProjectionRecorder es un bus.MuteProjection que anota lo que le llega.
+// applied es lo que devuelve: false simula una marca de agua más nueva.
+type muteProjectionRecorder struct {
+	mu      sync.Mutex
+	mutes   []appliedMute
+	applied bool
+	err     error
+	order   *callOrder
+}
+
+func (p *muteProjectionRecorder) ApplyMemberMute(
+	_ context.Context, serverID, userID string, mutedUntil *time.Time, occurredAt time.Time,
+) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.order != nil {
+		p.order.add("ApplyMemberMute")
+	}
+	p.mutes = append(p.mutes, appliedMute{serverID, userID, mutedUntil, occurredAt})
+	return p.applied, p.err
 }
 
 func (c *cutterRecorder) OnMemberLeft(_ context.Context, e voice.MemberLeft) error {
@@ -72,6 +125,16 @@ func (c *cutterRecorder) OnChannelDeleted(_ context.Context, channelID string) e
 	return c.err
 }
 
+func (c *cutterRecorder) OnMuteChanged(_ context.Context, e voice.MuteChanged) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.order != nil {
+		c.order.add("OnMuteChanged")
+	}
+	c.muteChanged = append(c.muteChanged, e)
+	return c.err
+}
+
 func (c *cutterRecorder) OnPermissionsChanged(_ context.Context, e voice.PermissionsChanged) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -82,14 +145,22 @@ func (c *cutterRecorder) OnPermissionsChanged(_ context.Context, e voice.Permiss
 func (c *cutterRecorder) calls() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.memberLeft) + len(c.userSuspended) + len(c.channelsDeleted) + len(c.serversDeleted) + len(c.serversSuspended) + len(c.permissions)
+	return len(c.memberLeft) + len(c.userSuspended) + len(c.channelsDeleted) + len(c.serversDeleted) + len(c.serversSuspended) + len(c.permissions) + len(c.muteChanged)
 }
 
 func subscribedCutter(t *testing.T, memBus *pubsubtest.Bus) *cutterRecorder {
 	t.Helper()
-	cutter := &cutterRecorder{}
-	require.NoError(t, bus.SubscribeVoiceAccess(context.Background(), memBus, testVoiceAccessQueue, cutter, discardLogger))
+	cutter, _ := subscribedCutterWithProjection(t, memBus)
 	return cutter
+}
+
+func subscribedCutterWithProjection(t *testing.T, memBus *pubsubtest.Bus) (*cutterRecorder, *muteProjectionRecorder) {
+	t.Helper()
+	order := &callOrder{}
+	cutter := &cutterRecorder{order: order}
+	proj := &muteProjectionRecorder{applied: true, order: order}
+	require.NoError(t, bus.SubscribeVoiceAccess(context.Background(), memBus, testVoiceAccessQueue, cutter, proj, discardLogger))
+	return cutter, proj
 }
 
 func identityEvent(t *testing.T, eventType string, data any) pubsub.Envelope {
@@ -188,6 +259,135 @@ func TestVoiceAccess_ChannelDeleted(t *testing.T) {
 
 	assert.Equal(t, []string{channelID}, cutter.channelsDeleted)
 	assert.Empty(t, memBus.DeadLettered())
+}
+
+// Un silencio no corta la llamada: aplica el evento a la proyección y recién
+// después le pide al servicio que reevalúe el permiso (N7), en ese orden.
+func TestVoiceAccess_MuteEventsApplyToProjectionThenReevaluate(t *testing.T) {
+	t.Parallel()
+
+	until := occurredAt.Add(10 * time.Minute)
+	tests := []struct {
+		name          string
+		eventType     string
+		data          any
+		expectedUntil *time.Time
+	}{
+		{
+			name:      "muted",
+			eventType: bus.EventMemberMuted,
+			data: bus.MemberMuted{
+				ServerID: strings.ToUpper(serverID), UserID: strings.ToUpper(userID), MutedUntil: until,
+			},
+			expectedUntil: &until,
+		},
+		{
+			name:      "unmuted",
+			eventType: bus.EventMemberUnmuted,
+			data:      bus.MemberUnmuted{ServerID: serverID, UserID: userID},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			memBus := pubsubtest.New()
+			cutter, proj := subscribedCutterWithProjection(t, memBus)
+
+			require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, tt.eventType, tt.data)))
+
+			assert.Equal(t, []appliedMute{{serverID, userID, tt.expectedUntil, occurredAt}}, proj.mutes)
+			assert.Equal(t, []voice.MuteChanged{{ServerID: serverID, UserID: userID}}, cutter.muteChanged)
+			assert.Equal(t, []string{"ApplyMemberMute", "OnMuteChanged"}, cutter.order.snapshot(),
+				"primero se aplica el evento, después se relee la proyección")
+			assert.Empty(t, cutter.memberLeft, "el silencio no corta la sesión")
+			assert.Empty(t, memBus.DeadLettered())
+		})
+	}
+}
+
+// Que la marca de agua descarte el evento (la otra cola ya lo aplicó, o llegó
+// uno más nuevo) no impide reevaluar: lo que se aplica sale de la proyección.
+func TestVoiceAccess_MuteEventStillReevaluatesWhenTheProjectionDiscardsIt(t *testing.T) {
+	t.Parallel()
+	memBus := pubsubtest.New()
+	cutter, proj := subscribedCutterWithProjection(t, memBus)
+	proj.applied = false
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberUnmuted,
+		bus.MemberUnmuted{ServerID: serverID, UserID: userID})))
+
+	assert.Len(t, proj.mutes, 1)
+	assert.Equal(t, []voice.MuteChanged{{ServerID: serverID, UserID: userID}}, cutter.muteChanged)
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+func TestVoiceAccess_MuteEventInvalidPayloadGoesToDeadLetter(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]pubsub.Envelope{
+		"muted con userId que no es uuid": communityEvent(t, bus.EventMemberMuted,
+			bus.MemberMuted{ServerID: serverID, UserID: "juan", MutedUntil: occurredAt}),
+		"muted con serverId que no es uuid": communityEvent(t, bus.EventMemberMuted,
+			bus.MemberMuted{ServerID: "srv", UserID: userID, MutedUntil: occurredAt}),
+		"muted sin mutedUntil": communityEvent(t, bus.EventMemberMuted,
+			bus.MemberMuted{ServerID: serverID, UserID: userID}),
+		"unmuted con userId que no es uuid": communityEvent(t, bus.EventMemberUnmuted,
+			bus.MemberUnmuted{ServerID: serverID, UserID: "juan"}),
+	}
+	for name, event := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			memBus := pubsubtest.New()
+			memBus.MaxRetries = 3
+			cutter, proj := subscribedCutterWithProjection(t, memBus)
+
+			require.NoError(t, memBus.Publish(context.Background(), event))
+
+			assert.Empty(t, proj.mutes, "un payload inválido no llega a la proyección")
+			assert.Zero(t, cutter.calls())
+			assert.Len(t, memBus.DeadLettered(), 1)
+		})
+	}
+}
+
+func TestVoiceAccess_MuteEventErrorsAreRetried(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		prepare        func(*cutterRecorder, *muteProjectionRecorder)
+		expectedMutes  int
+		expectedCutter int
+	}{
+		{
+			name:           "falla la proyección: no se reevalúa y se reintenta",
+			prepare:        func(_ *cutterRecorder, p *muteProjectionRecorder) { p.err = errCutterDown },
+			expectedMutes:  3,
+			expectedCutter: 0,
+		},
+		{
+			name:           "falla LiveKit: se reintenta aplicando de nuevo",
+			prepare:        func(c *cutterRecorder, _ *muteProjectionRecorder) { c.err = errCutterDown },
+			expectedMutes:  3,
+			expectedCutter: 3,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			memBus := pubsubtest.New()
+			memBus.MaxRetries = 2
+			cutter, proj := subscribedCutterWithProjection(t, memBus)
+			tt.prepare(cutter, proj)
+
+			require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberUnmuted,
+				bus.MemberUnmuted{ServerID: serverID, UserID: userID})))
+
+			assert.Len(t, proj.mutes, tt.expectedMutes)
+			assert.Len(t, cutter.muteChanged, tt.expectedCutter)
+			assert.Len(t, memBus.DeadLettered(), 1)
+		})
+	}
 }
 
 func TestVoiceAccess_IgnoresOtherEvents(t *testing.T) {

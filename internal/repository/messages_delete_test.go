@@ -195,7 +195,7 @@ func TestMessageStore_Edit_DeletedMessageIsNotFoundAfterSoftDelete(t *testing.T)
 	channel, msgs := seedChannel(t, store, 1)
 	softDelete(t, store, channel, msgs[0].ID)
 
-	_, _, err := store.Edit(context.Background(), channel, msgs[0].ID, msgs[0].AuthorID, "resucitado", time.Now())
+	_, _, err := store.Edit(context.Background(), channel, msgs[0].ID, msgs[0].AuthorID, "resucitado", domain.NoMentions(), time.Now())
 
 	assert.ErrorIs(t, err, domain.ErrMessageNotFound)
 }
