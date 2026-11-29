@@ -78,6 +78,11 @@ type Conn struct {
 	// maxMessageLength es CA4, en runes.
 	maxMessageLength int
 
+	// cloudinaryURLPrefix es el prefijo esperado para las URLs de adjuntos
+	// (https://res.cloudinary.com/<cloudName>/). Vacío en desarrollo local:
+	// la validación de URL se omite.
+	cloudinaryURLPrefix string
+
 	// handler procesa un MessageSendFrame ya validado (CA2/CA4). Ver
 	// MessageSendHandler.
 	handler MessageSendHandler
@@ -98,6 +103,13 @@ func WithUserID(userID string) ConnOption {
 // config.MaxMessageLength.
 func WithMaxMessageLength(n int) ConnOption {
 	return func(c *Conn) { c.maxMessageLength = n }
+}
+
+// WithCloudinaryURLPrefix fija el prefijo de URL de Cloudinary para validar
+// adjuntos. En producción viene de config.CloudinaryCloudName. Si está vacío
+// (desarrollo local) la validación de URL se omite.
+func WithCloudinaryURLPrefix(prefix string) ConnOption {
+	return func(c *Conn) { c.cloudinaryURLPrefix = prefix }
 }
 
 // WithMessageSendHandler reemplaza el handler de un MessageSendFrame ya
@@ -240,7 +252,7 @@ func (c *Conn) handleFrame(payload []byte) {
 		return
 	}
 
-	if code, ok := validateAttachments(frame.Attachments); !ok {
+	if code, ok := validateAttachments(frame.Attachments, c.cloudinaryURLPrefix); !ok {
 		c.sendError(code, correlationID, nil)
 		return
 	}

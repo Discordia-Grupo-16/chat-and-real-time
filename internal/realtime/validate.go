@@ -15,12 +15,31 @@ var allowedContentTypes = map[string]bool{
 	"text/plain":      true,
 }
 
-// validateAttachments chequea que cada adjunto tenga un contentType
-// permitido (CA2 de SCRUM-48). Devuelve el código de error y ok=false en
-// cuanto encuentra uno inválido.
-func validateAttachments(attachments []AttachmentFrame) (code string, ok bool) {
+const (
+	// maxAttachments es el tope de adjuntos por mensaje.
+	maxAttachments = 10
+	// maxFilenameLength es el largo máximo del filename de un adjunto.
+	maxFilenameLength = 255
+)
+
+// validateAttachments chequea que los adjuntos cumplan el contrato de SCRUM-48:
+// - no más de maxAttachments por mensaje
+// - contentType en la lista permitida
+// - URL con prefijo https://res.cloudinary.com/<cloudName>/ (si urlPrefix != "")
+// - filename no mayor a maxFilenameLength caracteres
+// Devuelve el código de error y ok=false en cuanto encuentra uno inválido.
+func validateAttachments(attachments []AttachmentFrame, urlPrefix string) (code string, ok bool) {
+	if len(attachments) > maxAttachments {
+		return ErrorCodeUnsupportedAttachmentFormat, false
+	}
 	for _, a := range attachments {
 		if !allowedContentTypes[a.ContentType] {
+			return ErrorCodeUnsupportedAttachmentFormat, false
+		}
+		if urlPrefix != "" && !strings.HasPrefix(a.URL, urlPrefix) {
+			return ErrorCodeUnsupportedAttachmentFormat, false
+		}
+		if len(a.Filename) > maxFilenameLength {
 			return ErrorCodeUnsupportedAttachmentFormat, false
 		}
 	}
@@ -80,8 +99,6 @@ func errorMessage(code string, details *ErrorDetails) string {
 		return "no se pudo procesar el mensaje, reintentá"
 	case ErrorCodeUnsupportedAttachmentFormat:
 		return "el formato del archivo no está permitido; usá imágenes, PDF o texto plano"
-	case ErrorCodeAttachmentTooLarge:
-		return "el archivo supera el tamaño máximo permitido"
 	default:
 		return code
 	}

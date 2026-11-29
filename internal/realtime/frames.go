@@ -85,7 +85,6 @@ const (
 	ErrorCodeMessageTooLong              = "MESSAGE_TOO_LONG"
 	ErrorCodeInternal                    = "INTERNAL_ERROR"
 	ErrorCodeUnsupportedAttachmentFormat = "UNSUPPORTED_ATTACHMENT_FORMAT"
-	ErrorCodeAttachmentTooLarge          = "ATTACHMENT_TOO_LARGE"
 	// ErrorCodeTooManyMentions es un mensaje con más de 20 usuarios o 5 roles
 	// distintos mencionados (SCRUM-47).
 	ErrorCodeTooManyMentions = "TOO_MANY_MENTIONS"
