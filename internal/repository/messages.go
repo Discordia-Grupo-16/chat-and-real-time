@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -403,10 +404,10 @@ func lastMessagesPipeline(channelIDs []string) mongo.Pipeline {
 
 // Search returns up to limit+1 messages from channelIDs matching the given
 // filters, sorted newest-first. query is matched case-insensitively against
-// content; author is matched case-insensitively against authorName; beforeID
-// is a pagination cursor. Returns hasMore=true when there are older results
-// beyond the page.
-func (s *MessageStore) Search(ctx context.Context, channelIDs []string, query, author string, beforeID *string, limit int) ([]domain.Message, bool, error) {
+// content (special regex chars are escaped); authorId is matched exactly
+// against the stored authorId field; beforeID is a pagination cursor.
+// Returns hasMore=true when there are older results beyond the page.
+func (s *MessageStore) Search(ctx context.Context, channelIDs []string, query, authorId string, beforeID *string, limit int) ([]domain.Message, bool, error) {
 	if len(channelIDs) == 0 {
 		return nil, false, nil
 	}
@@ -417,15 +418,12 @@ func (s *MessageStore) Search(ctx context.Context, channelIDs []string, query, a
 	}
 	if query != "" {
 		filter = append(filter, bson.E{Key: "content", Value: bson.D{
-			{Key: "$regex", Value: query},
+			{Key: "$regex", Value: regexp.QuoteMeta(query)},
 			{Key: "$options", Value: "i"},
 		}})
 	}
-	if author != "" {
-		filter = append(filter, bson.E{Key: "authorName", Value: bson.D{
-			{Key: "$regex", Value: author},
-			{Key: "$options", Value: "i"},
-		}})
+	if authorId != "" {
+		filter = append(filter, bson.E{Key: "authorId", Value: authorId})
 	}
 	if beforeID != nil {
 		var anchor messageDoc
