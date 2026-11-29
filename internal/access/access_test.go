@@ -163,16 +163,16 @@ func TestAuthorizeChannel(t *testing.T) {
 	}
 }
 
-// AuthorizeMember devuelve la membresía que leyó (SCRUM-71), para que el envío
-// y la edición vean el silencio sin una segunda lectura.
-func TestAuthorizeMember_ReturnsTheMembershipWithASingleRead(t *testing.T) {
+// AuthorizeChannelMember devuelve la membresía que leyó (SCRUM-71), para que el
+// envío y la edición vean el silencio sin una segunda lectura.
+func TestAuthorizeChannelMember_ReturnsTheMembershipWithASingleRead(t *testing.T) {
 	until := time.Date(2026, 11, 22, 13, 0, 0, 0, time.UTC)
 	p := newProjection()
 	p.members[serverID+"/"+userID] = domain.MemberAccess{
 		Active: true, Permissions: domain.PermissionViewChannel, MutedUntil: &until,
 	}
 
-	channel, member, err := AuthorizeMember(context.Background(), p, channelID, userID, domain.PermissionViewChannel)
+	channel, member, err := AuthorizeChannelMember(context.Background(), p, channelID, userID, domain.PermissionViewChannel)
 
 	require.NoError(t, err)
 	assert.Equal(t, channelID, channel.ID)
@@ -182,10 +182,10 @@ func TestAuthorizeMember_ReturnsTheMembershipWithASingleRead(t *testing.T) {
 	assert.Equal(t, 1, p.memberReads, "canal y membresía se leen una sola vez")
 }
 
-func TestAuthorizeMember_WhenForbidden_ReturnsAZeroMembership(t *testing.T) {
+func TestAuthorizeChannelMember_WhenForbidden_ReturnsAZeroMembership(t *testing.T) {
 	p := newProjection()
 
-	_, member, err := AuthorizeMember(context.Background(), p, channelID, userID, domain.PermissionSendMessages)
+	_, member, err := AuthorizeChannelMember(context.Background(), p, channelID, userID, domain.PermissionSendMessages)
 
 	require.ErrorIs(t, err, ErrForbidden)
 	assert.Equal(t, domain.MemberAccess{}, member)

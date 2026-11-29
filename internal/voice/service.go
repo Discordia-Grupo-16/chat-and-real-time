@@ -217,7 +217,7 @@ func (s *Service) RefreshPublishPermission(ctx context.Context, userID, channelI
 // joinPermissions, servidor no suspendido y canal de voz. Devuelve también la
 // membresía que leyó, para mirar el silencio sin leerla de nuevo.
 func (s *Service) authorizeVoiceChannel(ctx context.Context, userID, channelID string) (domain.Channel, domain.MemberAccess, error) {
-	channel, member, err := access.AuthorizeMember(ctx, s.auth, channelID, userID, joinPermissions)
+	channel, member, err := access.AuthorizeChannelMember(ctx, s.auth, channelID, userID, joinPermissions)
 	if err != nil {
 		return domain.Channel{}, domain.MemberAccess{}, err
 	}
