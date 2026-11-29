@@ -54,6 +54,8 @@ type Projection interface {
 //     y avisa a los miembros sin borrar la proyección ni los mensajes.
 //   - chat.read-state.updated, cola por instancia: lleva el estado de lectura
 //     a las conexiones del usuario en hub.
+//   - chat.notification-settings.updated, cola por instancia: lleva el ajuste
+//     de notificación a las conexiones del usuario en hub (SCRUM-78).
 //
 // Falla si el broker no está disponible: un servicio de tiempo real que
 // arranca sin bus no entrega nada, y conviene enterarse al arrancar y no con
@@ -81,6 +83,10 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 		return nil, err
 	}
 	if err := SubscribeMessageDeleted(ctx, client, hub, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+	if err := SubscribeMessageReactions(ctx, client, hub, logger); err != nil {
 		_ = client.Close()
 		return nil, err
 	}
@@ -113,6 +119,11 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 	}
 
 	if err := SubscribeReadStates(ctx, client, hub, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+
+	if err := SubscribeNotificationSettings(ctx, client, hub, logger); err != nil {
 		_ = client.Close()
 		return nil, err
 	}

@@ -13,11 +13,17 @@ const (
 	// FrameTypeMessageCreated es el discriminador de MessageCreatedFrame.
 	FrameTypeMessageCreated = "message.created"
 
+	// FrameTypeMention es el discriminador de MentionFrame (SCRUM-47).
+	FrameTypeMention = "mention"
+
 	// FrameTypeMessageUpdated es el discriminador de MessageUpdatedFrame.
 	FrameTypeMessageUpdated = "message.updated"
 
 	// FrameTypeMessageDeleted es el discriminador de MessageDeletedFrame.
 	FrameTypeMessageDeleted = "message.deleted"
+
+	// FrameTypeMessageReactions es el discriminador de MessageReactionsFrame.
+	FrameTypeMessageReactions = "message.reactions"
 
 	// FrameTypeError es el discriminador de ErrorFrame.
 	FrameTypeError = "error"
@@ -27,6 +33,10 @@ const (
 
 	// FrameTypeReadStateUpdated es el discriminador de ReadStateUpdatedFrame.
 	FrameTypeReadStateUpdated = "read-state.updated"
+
+	// FrameTypeNotificationSettingsUpdated es el discriminador de
+	// NotificationSettingsUpdatedFrame.
+	FrameTypeNotificationSettingsUpdated = "notification-settings.updated"
 )
 
 // Recursos de InvalidateFrame.Resources (ADR-0017): lo que el cliente tiene
@@ -74,7 +84,19 @@ const (
 	ErrorCodeEmptyMessage    = "EMPTY_MESSAGE"
 	ErrorCodeMessageTooLong  = "MESSAGE_TOO_LONG"
 	ErrorCodeInternal        = "INTERNAL_ERROR"
+	// ErrorCodeTooManyMentions es un mensaje con más de 20 usuarios o 5 roles
+	// distintos mencionados (SCRUM-47).
+	ErrorCodeTooManyMentions = "TOO_MANY_MENTIONS"
 )
+
+// Mentions son las menciones ya resueltas de un mensaje (SCRUM-47), en la forma
+// de `components/schemas/Mentions` del contrato. Las dos listas viajan siempre,
+// vacías si no hay: nunca null.
+type Mentions struct {
+	UserIDs  []string `json:"userIds"`
+	RoleIDs  []string `json:"roleIds"`
+	Everyone bool     `json:"everyone"`
+}
 
 // MessageSendFrame es lo único que manda un cliente: el pedido de enviar un
 // mensaje a un canal. Su forma es la de
@@ -95,6 +117,9 @@ type MessageAckFrame struct {
 	ClientMessageID string    `json:"clientMessageId"`
 	MessageID       string    `json:"messageId"`
 	CreatedAt       time.Time `json:"createdAt"`
+	// Mentions son las menciones que quedaron guardadas (SCRUM-47). El emisor
+	// ve así qué marcas se resolvieron y cuáles quedaron como texto.
+	Mentions Mentions `json:"mentions"`
 }
 
 // MessageCreatedFrame es el frame que se empuja a cada cliente suscripto a
@@ -110,6 +135,24 @@ type MessageCreatedFrame struct {
 	Content         string    `json:"content"`
 	CreatedAt       time.Time `json:"createdAt"`
 	ClientMessageID string    `json:"clientMessageId"`
+	// Mentions son las menciones que quedaron guardadas (SCRUM-47). El cliente
+	// resalta con ellas el mensaje; el aviso es el MentionFrame, aparte.
+	Mentions Mentions `json:"mentions"`
+}
+
+// MentionFrame es la "notificación destacada" en vivo de una mención
+// (SCRUM-47). Se empuja a cada usuario mencionado, o por servidor si el mensaje
+// usa @everyone, cuando una instancia recibe chat.message.sent del bus. No lo
+// genera una edición. No lleva el contenido: el cliente ya tiene el mensaje por
+// el message.created, que sale antes. Su forma es la de
+// `components/schemas/MentionFrame` de openapi.yaml.
+type MentionFrame struct {
+	Type      string    `json:"type"`
+	MessageID string    `json:"messageId"`
+	ChannelID string    `json:"channelId"`
+	ServerID  string    `json:"serverId"`
+	AuthorID  string    `json:"authorId"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 // MessageUpdatedFrame es el frame que se empuja a cada cliente suscripto al
@@ -125,6 +168,9 @@ type MessageUpdatedFrame struct {
 	AuthorID  string    `json:"authorId"`
 	Content   string    `json:"content"`
 	EditedAt  time.Time `json:"editedAt"`
+	// Mentions son las menciones recalculadas con el contenido nuevo
+	// (SCRUM-47). Editar no avisa: no hay MentionFrame.
+	Mentions Mentions `json:"mentions"`
 }
 
 // MessageDeletedFrame es el frame que se empuja a cada cliente suscripto al
@@ -138,6 +184,29 @@ type MessageDeletedFrame struct {
 	ChannelID string    `json:"channelId"`
 	ServerID  string    `json:"serverId"`
 	DeletedAt time.Time `json:"deletedAt"`
+}
+
+// Reaction es un emoji y quiénes reaccionaron con él, en la forma de
+// `components/schemas/Reaction` de openapi.yaml. Es la misma en el frame, en el
+// evento y en las respuestas HTTP.
+type Reaction struct {
+	Emoji   string   `json:"emoji"`
+	UserIDs []string `json:"userIds"`
+}
+
+// MessageReactionsFrame es el frame que se empuja a cada cliente suscripto al
+// servidor cuando cambian las reacciones de un mensaje (SCRUM-49). Lleva la
+// lista completa y no un delta, y el cliente lo aplica solo si su
+// ReactionsVersion es mayor que la que ya tiene. Su forma es la de
+// `components/schemas/MessageReactionsFrame` en openapi.yaml: el payload de
+// chat.message.reactions-updated más el discriminador `type`.
+type MessageReactionsFrame struct {
+	Type             string     `json:"type"`
+	MessageID        string     `json:"messageId"`
+	ChannelID        string     `json:"channelId"`
+	ServerID         string     `json:"serverId"`
+	Reactions        []Reaction `json:"reactions"`
+	ReactionsVersion int64      `json:"reactionsVersion"`
 }
 
 // InvalidateFrame avisa que algo que el cliente tiene cargado quedó viejo. No
@@ -174,6 +243,37 @@ type ReadStateUpdatedFrame struct {
 	Type   string           `json:"type"`
 	UserID string           `json:"userId"`
 	States []ReadStateEntry `json:"states"`
+}
+
+// NotificationSettingEntry es un ajuste de notificación de un usuario (SCRUM-77
+// y SCRUM-78): lo que devuelven el GET y los PUT, y lo que lleva el relevo a
+// las otras sesiones. Forma: `components/schemas/NotificationSetting` en
+// openapi.yaml.
+//
+// Level es nil cuando hereda, y sale como null: el cliente distingue "hereda"
+// de "no hay ajuste". Un DELETE llega como un ajuste con level null y muted
+// false, que equivale al valor por defecto.
+type NotificationSettingEntry struct {
+	ScopeType string    `json:"scopeType"`
+	ScopeID   string    `json:"scopeId"`
+	ServerID  string    `json:"serverId"`
+	Level     *string   `json:"level"`
+	Muted     bool      `json:"muted"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// NotificationSettingsUpdatedFrame le cuenta a las sesiones de un usuario que
+// cambió uno de sus ajustes de notificación desde otra (SCRUM-78). Como
+// ReadStateUpdatedFrame lleva el dato y no es un invalidate: los ajustes son de
+// chat y no hay otra fuente a la que volver a pedirlos (ADR-0017). Forma:
+// `components/schemas/NotificationSettingsUpdatedFrame` en openapi.yaml.
+//
+// UserID no viaja: el hub lo usa para elegir a quién se lo manda, y el cliente
+// ya sabe quién es.
+type NotificationSettingsUpdatedFrame struct {
+	Type    string                   `json:"type"`
+	UserID  string                   `json:"-"`
+	Setting NotificationSettingEntry `json:"setting"`
 }
 
 // ErrorFrame es el rechazo de un MessageSendFrame, siempre al mismo socket

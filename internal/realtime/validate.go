@@ -49,6 +49,8 @@ func errorMessage(code string, details *ErrorDetails) string {
 		return "no sos miembro del servidor de este canal"
 	case ErrorCodeMuted:
 		return "estás silenciado en este servidor"
+	case ErrorCodeTooManyMentions:
+		return "un mensaje puede mencionar como máximo a 20 usuarios y 5 roles distintos"
 	case ErrorCodeInternal:
 		return "no se pudo procesar el mensaje, reintentá"
 	default:

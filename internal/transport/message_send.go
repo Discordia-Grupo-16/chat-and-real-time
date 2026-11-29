@@ -43,6 +43,7 @@ type MessageSendHandler struct {
 	publisher  MessagePublisher
 	logger     *slog.Logger
 	readStates ReadAdvancer
+	mentions   MentionResolver
 }
 
 // ReadAdvancer es lo que el envío necesita del estado de lectura: dejar leído
@@ -59,6 +60,13 @@ type MessageSendOption func(*MessageSendHandler)
 // autor (SCRUM-75). Sin esta opción el envío no toca el estado de lectura.
 func WithReadStates(advancer ReadAdvancer) MessageSendOption {
 	return func(h *MessageSendHandler) { h.readStates = advancer }
+}
+
+// WithMentions hace que el envío resuelva las menciones del mensaje contra la
+// proyección (SCRUM-47). Sin esta opción las menciones están apagadas: el
+// mensaje se guarda sin ninguna y no se avisa a nadie.
+func WithMentions(resolver MentionResolver) MessageSendOption {
+	return func(h *MessageSendHandler) { h.mentions = resolver }
 }
 
 // NewMessageSendHandler arma el handler.
@@ -78,9 +86,23 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 		"clientMessageId", frame.ClientMessageID,
 	)
 
-	channel, code := h.authorize(ctx, log, frame.ChannelID, userID)
+	channel, author, code := h.authorize(ctx, log, frame.ChannelID, userID)
 	if code != "" {
 		reply.Error(code, correlationID)
+		return
+	}
+
+	// Las menciones se resuelven antes de guardar: lo que queda en el mensaje
+	// es lo que el autor podía mencionar en este momento, y un mensaje con
+	// demasiadas no se guarda (SCRUM-47).
+	mentions, notify, err := resolveMentions(ctx, h.mentions, channel.ServerID, author, userID, frame.Content)
+	switch {
+	case errors.Is(err, domain.ErrTooManyMentions):
+		reply.Error(realtime.ErrorCodeTooManyMentions, correlationID)
+		return
+	case err != nil:
+		log.Error("resolve mentions failed", "error", err)
+		reply.Error(realtime.ErrorCodeInternal, correlationID)
 		return
 	}
 
@@ -90,6 +112,7 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 		AuthorID:        userID,
 		Content:         frame.Content,
 		ClientMessageID: frame.ClientMessageID,
+		Mentions:        mentions,
 	}, time.Now())
 
 	// Se persiste ANTES de publicar: si Mongo falla, el mensaje se rechaza
@@ -105,6 +128,7 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 		ClientMessageID: stored.ClientMessageID,
 		MessageID:       stored.ID,
 		CreatedAt:       stored.CreatedAt,
+		Mentions:        toMentionsPayload(stored.Mentions),
 	})
 
 	// Después del ack y antes de la rama del reenvío: un reenvío también lo
@@ -120,7 +144,7 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 		return
 	}
 
-	if err := h.publisher.PublishMessageSent(ctx, messageSentEvent(stored), correlationID); err != nil {
+	if err := h.publisher.PublishMessageSent(ctx, messageSentEvent(stored, notify), correlationID); err != nil {
 		// El mensaje ya está persistido y ackeado, así que no hay nada que
 		// contestarle al emisor. Queda guardado pero sin fan-out: es el
 		// costo aceptado de no tener eco local (PLAN-SPRINT-1 §3.5), y el
@@ -132,7 +156,7 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 	log.Info("message sent", "messageId", stored.ID)
 }
 
-// authorize aplica CA3 con access.AuthorizeMember: ser miembro activo del
+// authorize aplica CA3 con access.AuthorizeChannelMember: ser miembro activo del
 // servidor dueño del canal y tener SEND_MESSAGES ahí (ADR-0011), y no estar
 // silenciado (SCRUM-71). Devuelve el código de ErrorFrame a contestar, o vacío
 // si el usuario puede escribir. El orden es CHANNEL_NOT_FOUND, FORBIDDEN
@@ -142,30 +166,30 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 // El permiso se chequea acá y no solo en la interfaz: esconder la caja de
 // mensaje evita el error, no la acción. Sin este chequeo una trama armada a
 // mano escribe igual.
-func (h *MessageSendHandler) authorize(ctx context.Context, log *slog.Logger, channelID, userID string) (domain.Channel, string) {
-	channel, member, err := access.AuthorizeMember(ctx, h.auth, channelID, userID, domain.PermissionSendMessages)
+func (h *MessageSendHandler) authorize(ctx context.Context, log *slog.Logger, channelID, userID string) (domain.Channel, domain.MemberAccess, string) {
+	channel, member, err := access.AuthorizeChannelMember(ctx, h.auth, channelID, userID, domain.PermissionSendMessages)
 	switch {
 	case errors.Is(err, domain.ErrChannelNotFound):
-		return domain.Channel{}, realtime.ErrorCodeChannelNotFound
+		return domain.Channel{}, domain.MemberAccess{}, realtime.ErrorCodeChannelNotFound
 	case errors.Is(err, access.ErrForbidden):
-		return domain.Channel{}, realtime.ErrorCodeForbidden
+		return domain.Channel{}, domain.MemberAccess{}, realtime.ErrorCodeForbidden
 	case err != nil:
 		log.Error("authorize channel failed", "error", err)
-		return domain.Channel{}, realtime.ErrorCodeInternal
+		return domain.Channel{}, domain.MemberAccess{}, realtime.ErrorCodeInternal
 	}
 
 	suspended, err := h.auth.IsServerSuspended(ctx, channel.ServerID)
 	if err != nil {
 		log.Error("read server suspension failed", "error", err)
-		return domain.Channel{}, realtime.ErrorCodeInternal
+		return domain.Channel{}, domain.MemberAccess{}, realtime.ErrorCodeInternal
 	}
 	if suspended {
-		return domain.Channel{}, realtime.ErrorCodeForbidden
+		return domain.Channel{}, domain.MemberAccess{}, realtime.ErrorCodeForbidden
 	}
 	if member.IsMuted(time.Now()) {
-		return domain.Channel{}, realtime.ErrorCodeMuted
+		return domain.Channel{}, domain.MemberAccess{}, realtime.ErrorCodeMuted
 	}
-	return channel, ""
+	return channel, member, ""
 }
 
 // markAuthorRead deja leído el canal hasta el mensaje que el autor acaba de
@@ -191,14 +215,19 @@ func (h *MessageSendHandler) markAuthorRead(ctx context.Context, log *slog.Logge
 	}
 }
 
-func messageSentEvent(m domain.Message) bus.MessageSent {
+func messageSentEvent(m domain.Message, notify []string) bus.MessageSent {
+	if notify == nil {
+		notify = []string{}
+	}
 	return bus.MessageSent{
-		MessageID:       m.ID,
-		ChannelID:       m.ChannelID,
-		ServerID:        m.ServerID,
-		AuthorID:        m.AuthorID,
-		Content:         m.Content,
-		CreatedAt:       m.CreatedAt,
-		ClientMessageID: m.ClientMessageID,
+		MessageID:        m.ID,
+		ChannelID:        m.ChannelID,
+		ServerID:         m.ServerID,
+		AuthorID:         m.AuthorID,
+		Content:          m.Content,
+		CreatedAt:        m.CreatedAt,
+		ClientMessageID:  m.ClientMessageID,
+		Mentions:         toMentionsPayload(m.Mentions),
+		MentionedUserIDs: notify,
 	}
 }

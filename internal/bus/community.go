@@ -93,11 +93,20 @@ type PermissionsChanged struct {
 
 // MemberPermissions es una entrada de PermissionsChanged, con el permiso de
 // servidor ya resuelto por community: el OR de los roles del miembro, con el
-// owner y ADMINISTRATOR expandidos. chat no rehace ese cálculo ni conoce los
-// roles (ADR-0011).
+// owner y ADMINISTRATOR expandidos. chat no rehace ese cálculo ni sabe qué
+// permite cada rol (ADR-0011).
 type MemberPermissions struct {
 	UserID      string `json:"userId"`
 	Permissions int64  `json:"permissions"`
+	// RoleIDs son los ids de todos los roles que el miembro tiene, el por
+	// defecto incluido (SCRUM-47). chat los usa solo para resolver una mención
+	// a un rol (<@&roleId>) y nunca para decidir un permiso: eso sale de
+	// Permissions.
+	//
+	// Es un puntero para distinguir los dos casos que importan: nil es un
+	// evento publicado antes de SCRUM-47, sin el campo, y no toca los roles ya
+	// guardados; una lista vacía es un miembro sin roles, y sí los reemplaza.
+	RoleIDs *[]string `json:"roleIds,omitempty"`
 	// ChannelOverrides llevaría el permiso efectivo en los canales donde
 	// difiere del de servidor (ADR-0012). Todavía no se usa: SCRUM-66 quedó
 	// para el CP3 y community no lo manda. Se declara para que el payload
@@ -129,11 +138,24 @@ type AuthorizationProjection interface {
 	ApplyChannelCreated(ctx context.Context, ch domain.Channel, occurredAt time.Time) (applied bool, err error)
 	ApplyChannelDeleted(ctx context.Context, channelID string, occurredAt time.Time) (applied bool, err error)
 	ApplyMembership(ctx context.Context, m domain.Membership, occurredAt time.Time) (applied bool, err error)
-	ApplyMemberPermissions(ctx context.Context, serverID, userID string, permissions int64, occurredAt time.Time) (applied bool, err error)
+	// ApplyMemberAccess guarda los permisos del miembro y, si roleIDs no es
+	// nil, sus roles, en la misma escritura y con la misma marca de agua.
+	ApplyMemberAccess(ctx context.Context, serverID, userID string, permissions int64, roleIDs *[]string, occurredAt time.Time) (applied bool, err error)
 	ApplyMemberMute(ctx context.Context, serverID, userID string, mutedUntil *time.Time, occurredAt time.Time) (applied bool, err error)
 	ApplyServerDeleted(ctx context.Context, serverID string, occurredAt time.Time) (applied bool, err error)
 	ApplyServerSuspended(ctx context.Context, serverID string, occurredAt time.Time) (applied bool, err error)
 	ApplyServerReactivated(ctx context.Context, serverID string, occurredAt time.Time) (applied bool, err error)
+
+	// Los ajustes de notificación son de chat (SCRUM-78), pero se borran según
+	// lo que cuentan estos eventos. Se declaran acá y no en otra interfaz para
+	// que un implementador que se olvide de ellos no compile.
+	//
+	// ForgetMemberNotificationSettings borra los ajustes de userID en serverID,
+	// el del servidor y los de sus canales, solo si la membresía guardada no
+	// está activa. Los otros dos borran sin mirar nada: lo borrado no vuelve.
+	ForgetMemberNotificationSettings(ctx context.Context, serverID, userID string) error
+	ForgetServerNotificationSettings(ctx context.Context, serverID string) error
+	ForgetChannelNotificationSettings(ctx context.Context, channelID string) error
 }
 
 // SubscribeCommunityProjection registra el consumer de la proyección de
@@ -207,7 +229,14 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 		if err != nil {
 			return false, err
 		}
-		return proj.ApplyChannelDeleted(ctx, channelID, event.OccurredAt)
+		applied, err := proj.ApplyChannelDeleted(ctx, channelID, event.OccurredAt)
+		if err != nil {
+			return false, err
+		}
+		// Aunque el evento sea viejo o repetido (applied=false): borrar de nuevo
+		// no cambia nada, y atarlo a applied perdería el borrado si falló la
+		// primera vez y pubsub reintenta (ya no aplica nada en el reintento).
+		return applied, proj.ForgetChannelNotificationSettings(ctx, channelID)
 
 	case EventMemberJoined, EventMemberLeft:
 		var data MemberChanged
@@ -233,6 +262,17 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 		}, event.OccurredAt)
 		if err != nil {
 			return false, err
+		}
+
+		// Al dejar el servidor, sea por irse, por una expulsión o por un baneo,
+		// se borran los ajustes de notificación: si vuelve, arranca de cero.
+		// Mira la membresía guardada y no el evento, así un left viejo que llega
+		// después de un joined nuevo no borra lo que el usuario guardó al volver,
+		// y un fallo se reintenta aunque ApplyMembership ya no aplique nada.
+		if event.EventType == EventMemberLeft {
+			if err := proj.ForgetMemberNotificationSettings(ctx, serverID, userID); err != nil {
+				return applied, err
+			}
 		}
 
 		// Relevo a todas las instancias, para que la que tiene al usuario
@@ -266,7 +306,11 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 			if err != nil {
 				return anyApplied, err
 			}
-			applied, err := proj.ApplyMemberPermissions(ctx, serverID, userID, member.Permissions, event.OccurredAt)
+			roleIDs, err := canonicalRoleIDs(event, member.RoleIDs)
+			if err != nil {
+				return anyApplied, err
+			}
+			applied, err := proj.ApplyMemberAccess(ctx, serverID, userID, member.Permissions, roleIDs, event.OccurredAt)
 			if err != nil {
 				return anyApplied, err
 			}
@@ -300,7 +344,13 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 		if err != nil {
 			return false, err
 		}
-		return proj.ApplyServerDeleted(ctx, serverID, event.OccurredAt)
+		applied, err := proj.ApplyServerDeleted(ctx, serverID, event.OccurredAt)
+		if err != nil {
+			return false, err
+		}
+		// Sin mirar applied, por lo mismo que en channel.deleted. Un servidor
+		// suspendido, en cambio, no borra nada: se puede reactivar.
+		return applied, proj.ForgetServerNotificationSettings(ctx, serverID)
 
 	case EventServerSuspended:
 		var data ServerSuspended
@@ -369,4 +419,23 @@ func canonicalID(event pubsub.Envelope, field, value string) (string, error) {
 		return "", pubsub.Permanent(fmt.Errorf("event %s (%s): %s %q is not a uuid", event.EventID, event.EventType, field, value))
 	}
 	return id.String(), nil
+}
+
+// canonicalRoleIDs valida los roleIds de una entrada y los devuelve en su forma
+// canónica, o nil si el evento no traía el campo (uno publicado antes de
+// SCRUM-47). Un id que no es un UUID es un evento mal formado: no se arregla
+// reintentando.
+func canonicalRoleIDs(event pubsub.Envelope, roleIDs *[]string) (*[]string, error) {
+	if roleIDs == nil {
+		return nil, nil
+	}
+	out := make([]string, 0, len(*roleIDs))
+	for _, raw := range *roleIDs {
+		id, err := canonicalID(event, "members[].roleIds[]", raw)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return &out, nil
 }

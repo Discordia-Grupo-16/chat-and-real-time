@@ -42,6 +42,9 @@ const (
 func MembershipsIndexes() []mongo.IndexModel {
 	return []mongo.IndexModel{
 		{Keys: bson.D{{Key: "userId", Value: 1}, {Key: "status", Value: 1}}},
+		// Los miembros de un servidor con alguno de estos roles, para resolver
+		// una mención a un rol (SCRUM-47). roleIds es multikey.
+		{Keys: bson.D{{Key: "serverId", Value: 1}, {Key: "roleIds", Value: 1}}},
 	}
 }
 
@@ -67,6 +70,10 @@ type ProjectionStore struct {
 	messages         *mongo.Collection
 	deletedServers   *mongo.Collection
 	suspendedServers *mongo.Collection
+	// notificationSettings son las preferencias de notificación (SCRUM-78).
+	// No son proyección de community: son de chat. Se tienen acá porque borrarlas
+	// depende de lo que dicen los eventos de community, y de la membresía.
+	notificationSettings *mongo.Collection
 }
 
 // NewProjectionStore arma la proyección sobre db.
@@ -77,6 +84,8 @@ func NewProjectionStore(db *mongo.Database) *ProjectionStore {
 		messages:         db.Collection(MessagesCollection),
 		deletedServers:   db.Collection(DeletedServersCollection),
 		suspendedServers: db.Collection(SuspendedServersCollection),
+
+		notificationSettings: db.Collection(NotificationSettingsCollection),
 	}
 }
 
@@ -276,6 +285,12 @@ func (s *ProjectionStore) ApplyMembership(ctx context.Context, m domain.Membersh
 	if m.Status == domain.MembershipLeft {
 		fields = append(fields, bson.E{Key: "permissions", Value: int64(0)})
 	}
+	if m.Status == domain.MembershipActive {
+		// Desde cuándo es miembro: el mentionCount no cuenta lo anterior, así
+		// un @everyone viejo no le llega al que acaba de entrar (SCRUM-47).
+		// Volver a entrar lo pisa, y es lo correcto.
+		fields = append(fields, bson.E{Key: "joinedAt", Value: occurredAt})
+	}
 	return applyIfNewer(
 		ctx, s.memberships, membershipID(m.ServerID, m.UserID), eventWatermark, occurredAt, fields,
 	)
@@ -294,6 +309,20 @@ func (s *ProjectionStore) ApplyMembership(ctx context.Context, m domain.Membersh
 func (s *ProjectionStore) ApplyMemberPermissions(
 	ctx context.Context, serverID, userID string, permissions int64, occurredAt time.Time,
 ) (bool, error) {
+	return s.ApplyMemberAccess(ctx, serverID, userID, permissions, nil, occurredAt)
+}
+
+// ApplyMemberAccess es ApplyMemberPermissions con los roles del miembro
+// (SCRUM-47). roleIDs se guarda en la misma escritura y con la misma marca de
+// agua que los permisos: llegan juntos en el evento y un evento viejo no
+// puede pisar a uno nuevo con la mitad.
+//
+// roleIDs nil quiere decir que el evento no traía el campo (uno publicado
+// antes de SCRUM-47) y no toca los que había guardados. Una lista vacía es un
+// miembro sin roles, y sí los reemplaza.
+func (s *ProjectionStore) ApplyMemberAccess(
+	ctx context.Context, serverID, userID string, permissions int64, roleIDs *[]string, occurredAt time.Time,
+) (bool, error) {
 	deleted, err := s.serverDeleted(ctx, serverID)
 	if err != nil {
 		return false, err
@@ -301,11 +330,19 @@ func (s *ProjectionStore) ApplyMemberPermissions(
 	if deleted {
 		return false, nil
 	}
-	return applyIfNewer(ctx, s.memberships, membershipID(serverID, userID), permissionsWatermark, occurredAt, bson.D{
+	fields := bson.D{
 		{Key: "serverId", Value: serverID},
 		{Key: "userId", Value: userID},
 		{Key: "permissions", Value: permissions},
-	})
+	}
+	if roleIDs != nil {
+		stored := *roleIDs
+		if stored == nil {
+			stored = []string{}
+		}
+		fields = append(fields, bson.E{Key: "roleIds", Value: stored})
+	}
+	return applyIfNewer(ctx, s.memberships, membershipID(serverID, userID), permissionsWatermark, occurredAt, fields)
 }
 
 // ApplyMemberMute aplica community.member.muted (mutedUntil con valor) y
@@ -615,6 +652,144 @@ func (s *ProjectionStore) withoutDeletedServerChannels(ctx context.Context, chan
 		}
 	}
 	return activeChannels, nil
+}
+
+// MentionTargets resuelve las menciones de un mensaje contra la proyección con
+// una sola consulta (SCRUM-47).
+//
+// visible tiene, de los userIDs pedidos, los que son miembros activos con
+// VIEW_CHANNEL: a los demás no se los menciona. roleMembers son los miembros
+// activos con VIEW_CHANNEL que tienen alguno de roleIDs, sin repetidos. Un
+// miembro sin VIEW_CHANNEL no se avisa porque no vería el mensaje.
+//
+// Un servidor borrado no tiene a nadie.
+func (s *ProjectionStore) MentionTargets(
+	ctx context.Context, serverID string, userIDs, roleIDs []string,
+) (visible map[string]bool, roleMembers []string, err error) {
+	visible = map[string]bool{}
+	roleMembers = []string{}
+	if len(userIDs) == 0 && len(roleIDs) == 0 {
+		return visible, roleMembers, nil
+	}
+	deleted, err := s.serverDeleted(ctx, serverID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if deleted {
+		return visible, roleMembers, nil
+	}
+
+	// Los usuarios se buscan por _id, que es "serverId:userId": no recorre
+	// nada. Los roles, por el índice {serverId, roleIds}.
+	var branches bson.A
+	if len(userIDs) > 0 {
+		ids := make([]string, len(userIDs))
+		for i, id := range userIDs {
+			ids[i] = membershipID(serverID, id)
+		}
+		branches = append(branches, bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: ids}}}})
+	}
+	if len(roleIDs) > 0 {
+		branches = append(branches, bson.D{
+			{Key: "serverId", Value: serverID},
+			{Key: "roleIds", Value: bson.D{{Key: "$in", Value: roleIDs}}},
+		})
+	}
+	cur, err := s.memberships.Find(ctx, bson.D{
+		{Key: "status", Value: string(domain.MembershipActive)},
+		{Key: "$or", Value: branches},
+	}, options.Find().SetProjection(bson.D{{Key: "userId", Value: 1}, {Key: "permissions", Value: 1}, {Key: "roleIds", Value: 1}}))
+	if err != nil {
+		return nil, nil, fmt.Errorf("find mention targets of server %s: %w", serverID, err)
+	}
+	defer cur.Close(ctx)
+
+	var docs []struct {
+		UserID      string   `bson:"userId"`
+		Permissions int64    `bson:"permissions"`
+		RoleIDs     []string `bson:"roleIds"`
+	}
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, nil, fmt.Errorf("decode mention targets of server %s: %w", serverID, err)
+	}
+
+	asked := make(map[string]bool, len(userIDs))
+	for _, id := range userIDs {
+		asked[id] = true
+	}
+	wanted := make(map[string]bool, len(roleIDs))
+	for _, id := range roleIDs {
+		wanted[id] = true
+	}
+	for _, d := range docs {
+		if !domain.HasPermission(d.Permissions, domain.PermissionViewChannel) {
+			continue
+		}
+		if asked[d.UserID] {
+			visible[d.UserID] = true
+		}
+		for _, r := range d.RoleIDs {
+			if wanted[r] {
+				roleMembers = append(roleMembers, d.UserID)
+				break
+			}
+		}
+	}
+	return visible, roleMembers, nil
+}
+
+// MentionContext devuelve, por servidor, los roles y la fecha de ingreso de
+// userID en los servidores que ve (los mismos que ActiveServers), para contar
+// sus menciones al leer los no leídos (SCRUM-47).
+func (s *ProjectionStore) MentionContext(ctx context.Context, userID string) (map[string]domain.MentionContext, error) {
+	cur, err := s.memberships.Find(ctx, bson.D{
+		{Key: "userId", Value: userID},
+		{Key: "status", Value: string(domain.MembershipActive)},
+		{Key: "permissions", Value: bson.D{{Key: "$bitsAllSet", Value: domain.PermissionViewChannel}}},
+	}, options.Find().SetProjection(bson.D{{Key: "serverId", Value: 1}, {Key: "roleIds", Value: 1}, {Key: "joinedAt", Value: 1}}))
+	if err != nil {
+		return nil, fmt.Errorf("find mention context of the user: %w", err)
+	}
+	defer cur.Close(ctx)
+
+	var docs []struct {
+		ServerID string     `bson:"serverId"`
+		RoleIDs  []string   `bson:"roleIds"`
+		JoinedAt *time.Time `bson:"joinedAt"`
+	}
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, fmt.Errorf("decode mention context of the user: %w", err)
+	}
+
+	servers := make([]string, len(docs))
+	for i, d := range docs {
+		servers[i] = d.ServerID
+	}
+	live, err := s.withoutDeletedServers(ctx, servers)
+	if err != nil {
+		return nil, err
+	}
+	alive := make(map[string]bool, len(live))
+	for _, id := range live {
+		alive[id] = true
+	}
+
+	out := make(map[string]domain.MentionContext, len(live))
+	for _, d := range docs {
+		if !alive[d.ServerID] {
+			continue
+		}
+		mc := domain.MentionContext{RoleIDs: d.RoleIDs}
+		if mc.RoleIDs == nil {
+			mc.RoleIDs = []string{}
+		}
+		if d.JoinedAt != nil {
+			at := d.JoinedAt.UTC()
+			mc.JoinedAt = &at
+		}
+		out[d.ServerID] = mc
+	}
+	return out, nil
 }
 
 func membershipID(serverID, userID string) string {

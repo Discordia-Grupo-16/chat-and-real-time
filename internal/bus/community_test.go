@@ -44,7 +44,17 @@ type projectionRecorder struct {
 	occurred           []time.Time
 	failures           int
 	stale              bool
+
+	// Los borrados de ajustes de notificación (SCRUM-78). forgetFailures hace
+	// fallar los próximos N borrados, sin tocar los Apply.
+	forgottenMembers  []memberKey
+	forgottenServers  []string
+	forgottenChannels []string
+	forgetFailures    int
 }
+
+// memberKey es un usuario en un servidor.
+type memberKey struct{ serverID, userID string }
 
 var errMongoDown = errors.New("mongo down")
 
@@ -54,6 +64,44 @@ func (p *projectionRecorder) fail() bool {
 		return true
 	}
 	return false
+}
+
+func (p *projectionRecorder) forgetFails() bool {
+	if p.forgetFailures > 0 {
+		p.forgetFailures--
+		return true
+	}
+	return false
+}
+
+func (p *projectionRecorder) ForgetMemberNotificationSettings(_ context.Context, serverID, userID string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.forgetFails() {
+		return errMongoDown
+	}
+	p.forgottenMembers = append(p.forgottenMembers, memberKey{serverID, userID})
+	return nil
+}
+
+func (p *projectionRecorder) ForgetServerNotificationSettings(_ context.Context, serverID string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.forgetFails() {
+		return errMongoDown
+	}
+	p.forgottenServers = append(p.forgottenServers, serverID)
+	return nil
+}
+
+func (p *projectionRecorder) ForgetChannelNotificationSettings(_ context.Context, channelID string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.forgetFails() {
+		return errMongoDown
+	}
+	p.forgottenChannels = append(p.forgottenChannels, channelID)
+	return nil
 }
 
 func (p *projectionRecorder) ApplyChannelCreated(_ context.Context, ch domain.Channel, at time.Time) (bool, error) {
@@ -122,22 +170,24 @@ func (p *projectionRecorder) ApplyMembership(_ context.Context, m domain.Members
 	return !p.stale, nil
 }
 
-// memberPermissions es un ApplyMemberPermissions registrado.
+// memberPermissions es un ApplyMemberAccess registrado.
 type memberPermissions struct {
 	serverID    string
 	userID      string
 	permissions int64
+	// roleIDs es nil si el evento no traía roleIds.
+	roleIDs *[]string
 }
 
-func (p *projectionRecorder) ApplyMemberPermissions(
-	_ context.Context, serverID, userID string, permissions int64, at time.Time,
+func (p *projectionRecorder) ApplyMemberAccess(
+	_ context.Context, serverID, userID string, permissions int64, roleIDs *[]string, at time.Time,
 ) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.fail() {
 		return false, errMongoDown
 	}
-	p.permissions = append(p.permissions, memberPermissions{serverID, userID, permissions})
+	p.permissions = append(p.permissions, memberPermissions{serverID, userID, permissions, roleIDs})
 	p.occurred = append(p.occurred, at)
 	return !p.stale, nil
 }
@@ -307,6 +357,10 @@ func TestCommunityProjection_InvalidPayload_GoesToDeadLetterWithoutRetries(t *te
 			ServerID: serverID,
 			Members:  []bus.MemberPermissions{{UserID: "no-soy-un-uuid", Permissions: 1}},
 		}),
+		"permisos con un roleId que no es uuid": communityEvent(t, bus.EventPermissionsChanged, map[string]any{
+			"serverId": serverID,
+			"members":  []map[string]any{{"userId": userID, "permissions": 1, "roleIds": []string{"no-soy-un-uuid"}}},
+		}),
 	}
 	for name, event := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -385,8 +439,8 @@ func TestCommunityProjection_PermissionsChanged_AppliesEveryMember(t *testing.T)
 	})))
 
 	require.Len(t, proj.permissions, 2)
-	assert.Equal(t, memberPermissions{serverID, userID, domain.PermissionViewChannel | domain.PermissionSendMessages}, proj.permissions[0])
-	assert.Equal(t, memberPermissions{serverID, other, domain.PermissionViewChannel}, proj.permissions[1])
+	assert.Equal(t, memberPermissions{serverID, userID, domain.PermissionViewChannel | domain.PermissionSendMessages, nil}, proj.permissions[0])
+	assert.Equal(t, memberPermissions{serverID, other, domain.PermissionViewChannel, nil}, proj.permissions[1])
 }
 
 func TestCommunityProjection_PermissionsChanged_RelaysOnePerMember(t *testing.T) {

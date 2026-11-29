@@ -33,26 +33,27 @@ type Projection interface {
 // AuthorizeChannel devuelve el canal si userID es miembro activo del servidor
 // del canal y tiene todos los bits de required, y si no
 // domain.ErrChannelNotFound, ErrForbidden o un error de infraestructura.
-// Es AuthorizeMember sin la membresía, para quien no la necesita.
-func AuthorizeChannel(ctx context.Context, p Projection, channelID, userID string, required int64) (domain.Channel, error) {
-	channel, _, err := AuthorizeMember(ctx, p, channelID, userID, required)
-	return channel, err
-}
-
-// AuthorizeMember hace lo mismo que AuthorizeChannel y además devuelve la
-// membresía que leyó, para que quien tiene que mirar algo más de ella (por
-// ejemplo si está silenciada, SCRUM-71) no vuelva a leerla: sigue siendo una
-// sola lectura de la membresía.
-//
 // Primero el canal y después la membresía, así un canal inexistente da 404
-// antes que 403. Un required de cero solo pide ser miembro activo. Con un
-// error, la membresía devuelta es el valor cero.
+// antes que 403. Un required de cero solo pide ser miembro activo.
 //
 // Los permisos del CP2 son por servidor, así que la respuesta vale para todos
 // los canales del servidor. Los permisos por canal (ADR-0012, SCRUM-66)
 // cambiarían la lectura por channelOverrides[channelID] ?? permissions, sin
 // cambiar a los llamadores.
-func AuthorizeMember(ctx context.Context, p Projection, channelID, userID string, required int64) (domain.Channel, domain.MemberAccess, error) {
+func AuthorizeChannel(ctx context.Context, p Projection, channelID, userID string, required int64) (domain.Channel, error) {
+	channel, _, err := AuthorizeChannelMember(ctx, p, channelID, userID, required)
+	return channel, err
+}
+
+// AuthorizeChannelMember es AuthorizeChannel y además devuelve el acceso del
+// usuario que ya leyó, para no volver a leer la membresía. Lo necesitan dos
+// usos:
+//   - las menciones (SCRUM-47): quien envía o edita un mensaje tiene que tener
+//     MENTION_EVERYONE para mencionar a un rol o a todos, y ese bit viene en el
+//     mismo documento que la membresía que se acaba de autorizar.
+//   - el silencio (SCRUM-71): el envío, la edición y el token de voz miran si
+//     el miembro está silenciado (mutedUntil) en esa misma lectura.
+func AuthorizeChannelMember(ctx context.Context, p Projection, channelID, userID string, required int64) (domain.Channel, domain.MemberAccess, error) {
 	channel, err := p.Channel(ctx, channelID)
 	if errors.Is(err, domain.ErrChannelNotFound) {
 		return domain.Channel{}, domain.MemberAccess{}, err

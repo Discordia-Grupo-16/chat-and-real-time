@@ -39,6 +39,9 @@ emisora en su rol de suscriptora.
 | `MessageCreatedFrame` | servidor → todas las conexiones de los miembros del servidor del canal, incluido el emisor (ver "Quién recibe qué") | Cuando la instancia recibe `chat.message.sent` del bus (para el emisor, es el mismo camino que para cualquier otro cliente — sin eco local). |
 | `InvalidateFrame` | servidor → los suscriptos a un servidor, o todas las conexiones de un usuario (ver "Avisos de UI") | Cuando cambió algo de `community` o `identity` que el cliente tiene cargado. No lleva el dato: el cliente lo vuelve a pedir por HTTP. |
 | `ReadStateUpdatedFrame` | servidor → todas las conexiones del usuario (ver "Estado de lectura") | Cuando el usuario marcó algo como leído desde cualquiera de sus sesiones. Lleva el dato. |
+| `NotificationSettingsUpdatedFrame` | servidor → todas las conexiones del usuario (ver "Preferencias de notificación") | Cuando el usuario cambió o borró un ajuste de notificación desde cualquiera de sus sesiones. Lleva el dato. |
+| `MessageReactionsFrame` | servidor → todas las conexiones de los miembros del servidor del canal, incluido quien reaccionó (ver "Reacciones") | Cuando cambian las reacciones de un mensaje. Lleva la lista completa. |
+| `MentionFrame` | servidor → cada usuario mencionado, o los miembros del servidor con `@everyone` (ver "Menciones") | Cuando se guarda un mensaje que menciona al usuario. Sale después del `message.created`. No lleva contenido. |
 | `ErrorFrame` | servidor → emisor | Si `MessageSendFrame` no pasa validación. Siempre síncrono, nunca pasa por el bus. |
 
 **Por qué existen dos confirmaciones distintas para el emisor** (`ack` y
@@ -253,6 +256,141 @@ marca algo como leído (SCRUM-76).
   estado ya está guardado. Una sesión que no recibió el frame se pone al día al
   volver a pedir los no leídos cuando reconecta.
 
+## Preferencias de notificación
+
+Los ajustes se leen y se guardan por HTTP (`GET`, `PUT` y `DELETE` de
+`/users/me/notification-settings`, ver `openapi.yaml`). Este frame mantiene al
+día a las **otras sesiones** del mismo usuario cuando cambia uno (SCRUM-77 y
+SCRUM-78):
+
+```json
+{
+  "type": "notification-settings.updated",
+  "setting": {
+    "scopeType": "channel",
+    "scopeId": "c3d4…",
+    "serverId": "0f4e…",
+    "level": "all",
+    "muted": true,
+    "updatedAt": "2026-11-25T12:00:00.000Z"
+  }
+}
+```
+
+- **Lleva el dato.** Los ajustes son de `chat`, así que no hay otra fuente a la
+  que volver a pedirlos: no es un `invalidate` (ADR-0017). No repite el
+  `userId`: el cliente ya sabe quién es.
+- **Pasa por el bus**, igual que el estado de lectura. La instancia que atendió
+  el `PUT` o el `DELETE` publica `chat.notification-settings.updated` y cada una,
+  con su cola por instancia, se lo entrega a las conexiones que tiene del
+  usuario. También le llega a la sesión que hizo el pedido.
+- **Solo si cambió algo.** Un `PUT` igual a lo guardado o un `DELETE` sin nada
+  guardado responden bien y no publican.
+- **Un `DELETE` llega como un ajuste con `level: null` y `muted: false`**, que
+  equivale al valor por defecto. El cliente aplica los dos casos igual.
+- **El cliente aplica un ajuste solo si su `updatedAt` es más nuevo** que el que
+  tiene para ese alcance (`scopeType` y `scopeId`), así un frame repetido o dos
+  cambios desde dos dispositivos que llegan al revés no dejan fijo el viejo.
+- **Después de aplicarlo, vuelve a pedir `GET /users/me/unread`**, que trae el
+  `notificationLevel` de cada canal ya resuelto. La regla entre canal, servidor
+  y silencio vive solo en `chat`.
+- **No hay frame cuando los ajustes se borran solos**: al dejar un servidor y al
+  borrarse un servidor o un canal, `chat` borra los ajustes sin avisar. El
+  cliente los descarta cuando saca el servidor o el canal de su lista.
+- **No se repone.** Si el publish falla, el pedido responde igual, porque el
+  ajuste ya está guardado. Una sesión que no recibió el frame se pone al día al
+  volver a pedir los ajustes y los no leídos cuando reconecta.
+
+## Reacciones
+
+Reaccionar y quitar la reacción propia van por HTTP (`PUT` y `DELETE` de
+`/channels/{channelId}/messages/{messageId}/reactions/{emoji}`, ver
+`openapi.yaml`). Este frame les muestra el cambio en vivo a los demás (CA1 de
+SCRUM-49):
+
+```json
+{
+  "type": "message.reactions",
+  "messageId": "e5f6…",
+  "channelId": "c3d4…",
+  "serverId": "0f4e…",
+  "reactions": [{ "emoji": "👍", "userIds": ["a1b2…", "b2c3…"] }],
+  "reactionsVersion": 7
+}
+```
+
+- **Lleva el dato, y completo.** El mensaje es de `chat`, así que no es un
+  `invalidate` (ADR-0017). Trae todas las reacciones del mensaje después del
+  cambio, no el cambio: el cliente reemplaza las que tiene, sin calcular nada.
+- **Pasa por el bus, con cola por instancia.** La instancia que atendió el
+  pedido publica `chat.message.reactions-updated` y cada una hace
+  `Broadcast(serverId)`, como con `message.updated`. También le llega a quien
+  reaccionó, que además ya tiene el estado en la respuesta del `PUT` o el
+  `DELETE`.
+- **Lo ordena `reactionsVersion`, no la fecha.** Sube en 1 con cada cambio, en
+  la misma escritura de Mongo. El cliente aplica el frame solo si trae una
+  versión mayor que la que tiene para ese mensaje, así un frame repetido o que
+  llega cruzado con otro no deja una lista vieja. Dos reacciones en el mismo
+  milisegundo empatarían por fecha.
+- **Solo si cambió algo.** Reaccionar con un emoji que el usuario ya puso, o
+  quitar uno que no tenía, responde 200 y no publica.
+- **El toggle es del cliente.** Manda `PUT` si el usuario no reaccionó con ese
+  emoji y `DELETE` si ya lo hizo (CA2). El servidor no adivina la intención, y
+  un doble click no duplica nada.
+- **No se repone.** Si el publish falla, el pedido responde igual. Quien no
+  recibió el frame ve las reacciones al volver a pedir el historial, que trae
+  `reactions` y `reactionsVersion` en cada mensaje.
+
+## Menciones
+
+El cliente escribe las marcas dentro del `content` y `chat` las resuelve al
+guardar el mensaje (SCRUM-47):
+
+- `<@userId>`: un usuario. Cuenta si es miembro activo con `VIEW_CHANNEL`.
+- `<@&roleId>`: un rol. Cuenta solo si el autor tiene `MENTION_EVERYONE`.
+- `@everyone`: todo el canal. Cuenta solo si el autor tiene `MENTION_EVERYONE` y
+  no lo sigue una letra, un número o `_`.
+
+El resultado va en `mentions` (`{ userIds, roleIds, everyone }`), en el `message.ack`
+del emisor, en el `message.created` y en el historial. Las listas son `[]` y
+nunca `null`.
+
+```json
+{
+  "type": "mention",
+  "messageId": "e5f6…",
+  "channelId": "c3d4…",
+  "serverId": "0f4e…",
+  "authorId": "a1b2…",
+  "createdAt": "2026-11-22T15:04:05.123Z"
+}
+```
+
+- **Sin permiso no es un error (CA4).** `@everyone` y las menciones a roles de
+  quien no tiene `MENTION_EVERYONE` quedan como texto: el mensaje se envía, el
+  `content` queda como se escribió y no aparecen en `mentions`. Mencionar a
+  alguien que no ve el canal tampoco es un error.
+- **Topes.** Más de 20 usuarios o 5 roles distintos rechazan el envío con
+  `TOO_MANY_MENTIONS`. Se cuenta sobre el texto, antes de resolver nada: el
+  mismo mensaje da siempre el mismo resultado. Repetir una marca no suma.
+- **Quién resuelve.** La instancia que guarda el mensaje, una sola vez: resolver
+  un rol es una consulta a la proyección. Publica `chat.message.sent` con
+  `mentions` y `mentionedUserIds` (los usuarios a avisar, sin el autor), y cada
+  instancia solo los reparte.
+- **Quién recibe el `mention`.** Con mención directa o por un rol, cada usuario
+  de `mentionedUserIds` por `SendToUser`. Con `@everyone`, `Broadcast` del
+  servidor, para que el evento no crezca con el tamaño del servidor; el cliente
+  descarta el suyo si es el autor.
+- **Va después del `message.created`.** Los dos salen del mismo consumer, en ese
+  orden: cuando le llega el aviso, el cliente ya tiene el mensaje.
+- **Editar recalcula, pero no avisa.** `message.updated` trae `mentions` nuevos
+  para que los clientes vuelvan a resaltar, y no hay `mention`. Los permisos son
+  los que el autor tiene al editar.
+- **Idempotencia.** El cliente cuenta `messageId` distintos, así que un `mention`
+  repetido no suma dos veces.
+- **No se repone.** Una sesión desconectada no recibe el `mention`. Al reconectar,
+  `GET /users/me/unread` trae el `mentionCount` de cada canal.
+
 ## Ciclo de vida de un `MessageSendFrame`
 
 1. Llega por el socket del emisor.
@@ -318,6 +456,7 @@ que se lee de Mongo, son iguales.
 | `MUTED` | El emisor tiene `SEND_MESSAGES` pero un moderador lo silenció y todavía no venció (SCRUM-71). El permiso no cambió, por eso no es `FORBIDDEN`. | No reintentable hasta que venza el silencio o lo levanten. |
 | `EMPTY_MESSAGE` | `content` vacío o solo espacios (CA2). | Reintentable con contenido no vacío. |
 | `MESSAGE_TOO_LONG` | `content` excede `MAX_MESSAGE_LENGTH` (CA4). | Reintentable recortando a `details.maxLength`. |
+| `TOO_MANY_MENTIONS` | El `content` menciona a más de 20 usuarios o 5 roles distintos (SCRUM-47). No se guarda nada. | Reintentable con menos menciones. |
 | `INTERNAL_ERROR` | Falla leyendo la proyección o persistiendo en Mongo. | Reintentable (mismo `clientMessageId`, ver idempotencia). |
 
 ## Voz
