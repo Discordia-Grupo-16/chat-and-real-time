@@ -28,6 +28,11 @@ const (
 	// { userId }: por el bus no viaja ningún dato personal.
 	EventProfileUpdated = "identity.user.profile-updated"
 
+	// EventIncidentCreated y EventIncidentResolved los publica identity al
+	// crear y resolver incidentes.
+	EventIncidentCreated  = "identity.incident.created"
+	EventIncidentResolved = "identity.incident.resolved"
+
 	// EventOwnershipTransferred lo publica community al aceptarse una
 	// transferencia. Lleva { serverId, previousOwnerId, newOwnerId }.
 	EventOwnershipTransferred = "community.server.ownership-transferred"
@@ -54,6 +59,12 @@ type NoticeBroadcaster interface {
 type UIHub interface {
 	NoticeBroadcaster
 	UserSender
+	AllSender
+}
+
+// AllSender envía un aviso a todas las conexiones WebSocket de esta instancia.
+type AllSender interface {
+	BroadcastAll(payload []byte)
 }
 
 // UserServersReader da los servidores y miembros necesarios para enrutar los
@@ -93,6 +104,7 @@ func SubscribeUIEvents(ctx context.Context, bus pubsub.Bus, hub UIHub, servers U
 			EventPermissionsChanged,
 			EventMemberMuted, EventMemberUnmuted,
 			EventProfileUpdated,
+			EventIncidentCreated, EventIncidentResolved,
 			EventServerDeleted, EventServerSuspended, EventServerReactivated,
 			EventOwnershipTransferred, EventOwnershipTransferChanged,
 			EventRoleDeleted,
@@ -109,6 +121,7 @@ func SubscribeUIEvents(ctx context.Context, bus pubsub.Bus, hub UIHub, servers U
 type delivery struct {
 	serverID             string
 	userID               string
+	broadcastAll         bool
 	frame                realtime.InvalidateFrame
 	includeEmptyServerID bool
 }
@@ -153,6 +166,8 @@ func uiEventsHandler(hub UIHub, servers UserServersReader, logger *slog.Logger) 
 			}
 			if d.userID != "" {
 				hub.SendToUser(d.userID, payload)
+			} else if d.broadcastAll {
+				hub.BroadcastAll(payload)
 			} else {
 				hub.BroadcastNotice(d.serverID, payload)
 			}
@@ -340,6 +355,15 @@ func translate(event pubsub.Envelope) ([]delivery, error) {
 		}
 		// A las otras sesiones del dueño, que no crearon el servidor.
 		return []delivery{userNotice(ownerID, "", realtime.ResourceServers)}, nil
+
+	case EventIncidentCreated, EventIncidentResolved:
+		return []delivery{{
+			broadcastAll: true,
+			frame: realtime.InvalidateFrame{
+				Type:      realtime.FrameTypeInvalidate,
+				Resources: []string{realtime.ResourceIncidents},
+			},
+		}}, nil
 
 	case EventRoleDeleted:
 		var data struct {

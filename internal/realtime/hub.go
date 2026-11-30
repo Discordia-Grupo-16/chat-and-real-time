@@ -88,6 +88,7 @@ type broadcastMsg struct {
 	serverID string
 	payload  []byte
 	notices  bool
+	all      bool
 }
 
 type userCastMsg struct {
@@ -170,6 +171,16 @@ func (h *Hub) Run(ctx context.Context) {
 			}
 			req.resp <- closed
 		case msg := <-h.broadcastCh:
+			if msg.all {
+				for c := range h.conns {
+					select {
+					case c.send <- msg.payload:
+					default:
+						h.closeConn(c)
+					}
+				}
+				continue
+			}
 			index := h.servers
 			if msg.notices {
 				index = h.noticeServers
@@ -384,6 +395,12 @@ func (h *Hub) UnsubscribeUserNotices(userID, serverID string) {
 // serverID: todos los miembros activos, tengan o no VIEW_CHANNEL.
 func (h *Hub) BroadcastNotice(serverID string, payload []byte) {
 	h.broadcastCh <- broadcastMsg{serverID: serverID, payload: payload, notices: true}
+}
+
+// BroadcastAll encola payload para todas las conexiones abiertas en esta
+// instancia, sin depender de suscripciones a servidores.
+func (h *Hub) BroadcastAll(payload []byte) {
+	h.broadcastCh <- broadcastMsg{payload: payload, all: true}
 }
 
 // Shutdown cierra cada conexión abierta con un cierre WebSocket ordenado

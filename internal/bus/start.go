@@ -14,6 +14,7 @@ type Hub interface {
 	Broadcaster
 	NoticeBroadcaster
 	UserSender
+	AllSender
 	ConnectedUsers
 	UserCloser
 }
