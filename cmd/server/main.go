@@ -54,6 +54,7 @@ func main() {
 		repository.NotificationSettingsCollection: repository.NotificationSettingsIndexes(),
 		repository.VoiceSessionsCollection:        repository.VoiceSessionsIndexes(),
 		repository.VoiceRoomsCollection:           repository.VoiceRoomsIndexes(),
+		repository.BannedWordsCollection:          repository.BannedWordsIndexes(),
 	}); err != nil {
 		logger.Error("mongo ensure indexes failed", "error", err)
 		os.Exit(1)
@@ -61,6 +62,7 @@ func main() {
 	logger.Info("mongo ready", "database", cfg.MongoDB)
 
 	projection := repository.NewProjectionStore(db)
+	bannedWords := repository.NewBannedWordStore(db)
 
 	hub := realtime.NewHub()
 	go hub.Run(ctx)
@@ -96,8 +98,9 @@ func main() {
 	// Cada instancia consume chat.message.sent de su propia cola y se lo
 	// empuja a los clientes que tiene conectados; los eventos de community
 	// llegan por una cola compartida y alimentan la proyección de
-	// autorización.
-	busClient, err := bus.Start(ctx, hub, projection, voiceCutter, logger)
+	// autorización y la lista de palabras prohibidas, persistida en Mongo
+	// para que la compartan todas las instancias.
+	busClient, err := bus.Start(ctx, hub, projection, voiceCutter, logger, bannedWords)
 	if err != nil {
 		logger.Error("bus start failed", "error", err)
 		os.Exit(1)
@@ -125,6 +128,7 @@ func main() {
 		logger,
 		transport.WithReadStates(readStateStore),
 		transport.WithMentions(projection),
+		transport.WithBannedWords(bannedWords),
 	)
 	notificationStore := repository.NewNotificationSettingStore(db)
 	readStates := transport.NewReadStates(projection, messageStore, readStateStore, publisher, logger,
