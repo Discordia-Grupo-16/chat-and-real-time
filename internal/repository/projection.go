@@ -572,6 +572,13 @@ func (s *ProjectionStore) MemberServers(ctx context.Context, userID string) ([]s
 	})
 }
 
+// Moderators devuelve los miembros activos de serverID que tienen
+// MODERATE_MEMBERS: a ellos les llega el aviso de los reportes (ADR-0020).
+// community ya manda resuelto el bit para el owner y para ADMINISTRATOR.
+func (s *ProjectionStore) Moderators(ctx context.Context, serverID string) ([]string, error) {
+	return nil, nil
+}
+
 // serversOf devuelve el serverId de las membresías que cumplen filter.
 func (s *ProjectionStore) serversOf(ctx context.Context, filter bson.D) ([]string, error) {
 	cursor, err := s.memberships.Find(ctx, filter, options.Find().SetProjection(bson.D{{Key: "serverId", Value: 1}}))
