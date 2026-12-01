@@ -280,6 +280,48 @@ func subscribedProjection(t *testing.T, memBus *pubsubtest.Bus) *projectionRecor
 	return proj
 }
 
+type bannedWordProjectionRecorder struct {
+	serverID   string
+	wordID     string
+	word       string
+	prohibited bool
+	occurredAt time.Time
+	err        error
+}
+
+func (p *bannedWordProjectionRecorder) ApplyBannedWord(
+	_ context.Context, serverID, wordID, word string, prohibited bool, occurredAt time.Time,
+) (bool, error) {
+	p.serverID, p.wordID, p.word, p.prohibited, p.occurredAt = serverID, wordID, word, prohibited, occurredAt
+	return true, p.err
+}
+
+func TestCommunityProjection_BannedWordCreatedAndDeleted(t *testing.T) {
+	memBus := pubsubtest.New()
+	bannedWords := &bannedWordProjectionRecorder{}
+	require.NoError(t, bus.SubscribeCommunityProjection(
+		context.Background(), memBus, testProjectionQueue, &projectionRecorder{}, discardLogger, bannedWords,
+	))
+
+	for _, event := range []struct {
+		eventType  string
+		prohibited bool
+	}{
+		{bus.EventBannedWordCreated, true},
+		{bus.EventBannedWordDeleted, false},
+	} {
+		require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, event.eventType, bus.BannedWordChanged{
+			ServerID: strings.ToUpper(serverID), WordID: "word-123", Word: "  spam  ",
+		})))
+		assert.Equal(t, serverID, bannedWords.serverID)
+		assert.Equal(t, "word-123", bannedWords.wordID)
+		assert.Equal(t, "spam", bannedWords.word)
+		assert.Equal(t, event.prohibited, bannedWords.prohibited)
+		assert.True(t, occurredAt.Equal(bannedWords.occurredAt))
+	}
+	assert.Empty(t, memBus.DeadLettered())
+}
+
 func TestCommunityProjectionQueue_IsNamedAfterTheService(t *testing.T) {
 	assert.Equal(t, "chat.community-projection", bus.CommunityProjectionQueue("chat"))
 }

@@ -76,14 +76,17 @@ const (
 // Códigos de ErrorFrame.error.code, del contrato en openapi.yaml.
 // EMPTY_MESSAGE y MESSAGE_TOO_LONG los emite la validación de SCRUM-136;
 // CHANNEL_NOT_FOUND y FORBIDDEN, la proyección de autorización de
-// SCRUM-137; INTERNAL_ERROR, una falla leyendo o escribiendo en Mongo.
+// SCRUM-137; BANNED_WORD, la moderación del servidor; INTERNAL_ERROR, una
+// falla leyendo o escribiendo en Mongo.
 const (
 	ErrorCodeChannelNotFound = "CHANNEL_NOT_FOUND"
 	ErrorCodeForbidden       = "FORBIDDEN"
 	ErrorCodeMuted           = "MUTED" // silenciado por un moderador (SCRUM-71)
 	ErrorCodeEmptyMessage    = "EMPTY_MESSAGE"
 	ErrorCodeMessageTooLong  = "MESSAGE_TOO_LONG"
-	ErrorCodeInternal        = "INTERNAL_ERROR"
+	// ErrorCodeBannedWord indica contenido que la moderación del servidor prohíbe.
+	ErrorCodeBannedWord = "BANNED_WORD"
+	ErrorCodeInternal   = "INTERNAL_ERROR"
 	// ErrorCodeTooManyMentions es un mensaje con más de 20 usuarios o 5 roles
 	// distintos mencionados (SCRUM-47).
 	ErrorCodeTooManyMentions = "TOO_MANY_MENTIONS"
