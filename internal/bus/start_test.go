@@ -16,7 +16,7 @@ import (
 func TestStart_WithoutServiceName_FailsBeforeConnecting(t *testing.T) {
 	t.Setenv("SERVICE_NAME", "")
 
-	client, err := bus.Start(context.Background(), realtime.NewHub(), nil, nil, discardLogger)
+	client, err := bus.Start(context.Background(), realtime.NewHub(), nil, nil, nil, nil, discardLogger)
 
 	require.Error(t, err)
 	assert.Nil(t, client)
@@ -28,7 +28,7 @@ func TestStart_BrokerUnreachable_ReturnsError(t *testing.T) {
 	// Puerto 1: nadie escucha, la conexión se rechaza al instante.
 	t.Setenv("RABBITMQ_URL", "amqp://127.0.0.1:1/")
 
-	client, err := bus.Start(context.Background(), realtime.NewHub(), nil, nil, discardLogger)
+	client, err := bus.Start(context.Background(), realtime.NewHub(), nil, nil, nil, nil, discardLogger)
 
 	require.Error(t, err)
 	assert.Nil(t, client)

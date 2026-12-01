@@ -223,7 +223,7 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 	t.Cleanup(cancel)
 	go hub.Run(hubCtx)
 
-	busClient, err := bus.Start(ctx, hub, projection, nil, discardLogger)
+	busClient, err := bus.Start(ctx, hub, projection, nil, nil, nil, discardLogger)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = busClient.Close() })
 

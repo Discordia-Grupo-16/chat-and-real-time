@@ -2,8 +2,10 @@ package bus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/Discordia-Grupo-16/pubsub"
 
@@ -69,6 +71,89 @@ func SubscribeReportSnapshots(ctx context.Context, bus pubsub.Bus, queue string,
 
 func reportSnapshotHandler(messages SnapshotMessages, snapshots SnapshotWriter, logger *slog.Logger) pubsub.Handler {
 	return func(ctx context.Context, event pubsub.Envelope) error {
+		var data ReportCreated
+		if err := event.UnmarshalData(&data); err != nil {
+			return pubsub.Permanent(err)
+		}
+		if data.TargetType != ReportTargetMessage {
+			return nil
+		}
+		snapshot, err := takeSnapshot(ctx, messages, event, data)
+		if err != nil {
+			return err
+		}
+		if err := snapshots.Save(ctx, snapshot); err != nil {
+			return err
+		}
+		// Ni el contenido ni quién reportó van al log.
+		logger.DebugContext(ctx, "report snapshot saved",
+			"reportId", snapshot.ReportID,
+			"status", snapshot.Status,
+			"invalidReason", snapshot.InvalidReason,
+			"eventId", event.EventID,
+			"correlationId", event.CorrelationID,
+		)
 		return nil
 	}
+}
+
+// takeSnapshot copia el mensaje reportado tal como está ahora, también si está
+// borrado. Si no existe en ese canal o lo escribió quien reporta, la copia es
+// inválida: el reporte sigue pendiente y el moderador ve "Mensaje no
+// encontrado". Un error de Mongo no es un mensaje inexistente: se devuelve
+// para que se reintente.
+func takeSnapshot(ctx context.Context, messages SnapshotMessages, event pubsub.Envelope, data ReportCreated) (domain.ReportSnapshot, error) {
+	reportID, err := canonicalID(event, "reportId", data.ReportID)
+	if err != nil {
+		return domain.ReportSnapshot{}, err
+	}
+	serverID, err := canonicalID(event, "serverId", data.ServerID)
+	if err != nil {
+		return domain.ReportSnapshot{}, err
+	}
+	reporterID, err := canonicalID(event, "reporterId", data.ReporterID)
+	if err != nil {
+		return domain.ReportSnapshot{}, err
+	}
+	messageID, err := canonicalID(event, "targetId", data.TargetID)
+	if err != nil {
+		return domain.ReportSnapshot{}, err
+	}
+	if data.ChannelID == nil {
+		return domain.ReportSnapshot{}, pubsub.Permanent(fmt.Errorf("event %s (%s): a message report without channelId", event.EventID, event.EventType))
+	}
+	channelID, err := canonicalID(event, "channelId", *data.ChannelID)
+	if err != nil {
+		return domain.ReportSnapshot{}, err
+	}
+
+	snapshot := domain.ReportSnapshot{
+		ReportID:   reportID,
+		ServerID:   serverID,
+		ChannelID:  channelID,
+		MessageID:  messageID,
+		CapturedAt: time.Now().UTC().Truncate(time.Millisecond),
+	}
+	msg, err := messages.Find(ctx, channelID, messageID)
+	switch {
+	case errors.Is(err, domain.ErrMessageNotFound) || (err == nil && msg.ServerID != serverID):
+		snapshot.Status = domain.SnapshotInvalid
+		snapshot.InvalidReason = domain.SnapshotInvalidNotFound
+		return snapshot, nil
+	case err != nil:
+		return domain.ReportSnapshot{}, fmt.Errorf("find reported message %s: %w", messageID, err)
+	case msg.AuthorID == reporterID:
+		snapshot.Status = domain.SnapshotInvalid
+		snapshot.InvalidReason = domain.SnapshotInvalidOwnMessage
+		return snapshot, nil
+	}
+
+	createdAt := msg.CreatedAt
+	snapshot.Status = domain.SnapshotCaptured
+	snapshot.AuthorID = msg.AuthorID
+	snapshot.Content = msg.Content
+	snapshot.CreatedAt = &createdAt
+	snapshot.EditedAt = msg.EditedAt
+	snapshot.DeletedAt = msg.DeletedAt
+	return snapshot, nil
 }

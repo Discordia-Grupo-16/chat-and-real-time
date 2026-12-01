@@ -56,6 +56,9 @@ type Projection interface {
 //     a las conexiones del usuario en hub.
 //   - chat.notification-settings.updated, cola por instancia: lleva el ajuste
 //     de notificación a las conexiones del usuario en hub (SCRUM-78).
+//   - chat.report-snapshots, cola compartida: guarda en snapshots la copia de
+//     cada mensaje reportado, leído de messages (ADR-0020). Solo si snapshots
+//     no es nil.
 //
 // Falla si el broker no está disponible: un servicio de tiempo real que
 // arranca sin bus no entrega nada, y conviene enterarse al arrancar y no con
@@ -63,7 +66,7 @@ type Projection interface {
 //
 // Devuelve el cliente para que el caller lo cierre en el shutdown y para
 // armar el Publisher sobre él.
-func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAccessCutter, logger *slog.Logger) (*pubsub.Client, error) {
+func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAccessCutter, messages SnapshotMessages, snapshots SnapshotWriter, logger *slog.Logger) (*pubsub.Client, error) {
 	cfg, err := pubsub.LoadConfig()
 	if err != nil {
 		return nil, fmt.Errorf("load pubsub config: %w", err)
@@ -100,6 +103,12 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 	}
 	if voiceCutter != nil {
 		if err := SubscribeVoiceAccess(ctx, client, VoiceAccessQueue(cfg.ServiceName), voiceCutter, proj, logger); err != nil {
+			_ = client.Close()
+			return nil, err
+		}
+	}
+	if snapshots != nil {
+		if err := SubscribeReportSnapshots(ctx, client, ReportSnapshotsQueue(cfg.ServiceName), messages, snapshots, logger); err != nil {
 			_ = client.Close()
 			return nil, err
 		}

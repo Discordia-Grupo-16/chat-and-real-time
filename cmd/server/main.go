@@ -54,6 +54,7 @@ func main() {
 		repository.NotificationSettingsCollection: repository.NotificationSettingsIndexes(),
 		repository.VoiceSessionsCollection:        repository.VoiceSessionsIndexes(),
 		repository.VoiceRoomsCollection:           repository.VoiceRoomsIndexes(),
+		repository.ReportSnapshotsCollection:      repository.ReportSnapshotsIndexes(),
 	}); err != nil {
 		logger.Error("mongo ensure indexes failed", "error", err)
 		os.Exit(1)
@@ -97,7 +98,11 @@ func main() {
 	// empuja a los clientes que tiene conectados; los eventos de community
 	// llegan por una cola compartida y alimentan la proyección de
 	// autorización.
-	busClient, err := bus.Start(ctx, hub, projection, voiceCutter, logger)
+	// Los reportes de community: la copia de cada mensaje reportado se guarda
+	// acá, porque el mensaje es de chat (ADR-0020).
+	messageStore := repository.NewMessageStore(db)
+	reportSnapshots := repository.NewReportSnapshotStore(db)
+	busClient, err := bus.Start(ctx, hub, projection, voiceCutter, messageStore, reportSnapshots, logger)
 	if err != nil {
 		logger.Error("bus start failed", "error", err)
 		os.Exit(1)
@@ -116,7 +121,6 @@ func main() {
 	// El camino de envío: autoriza contra la proyección, persiste en Mongo,
 	// ackea al emisor y publica chat.message.sent, que vuelve a esta y a las
 	// demás instancias por el consumer de arriba.
-	messageStore := repository.NewMessageStore(db)
 	readStateStore := repository.NewReadStateStore(db)
 	messageSend := transport.NewMessageSendHandler(
 		projection,
