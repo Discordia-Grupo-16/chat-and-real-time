@@ -66,6 +66,9 @@ type UserServersReader interface {
 	ActiveServers(ctx context.Context, userID string) ([]string, error)
 	ServerMembers(ctx context.Context, serverID string) ([]string, error)
 	MemberServers(ctx context.Context, userID string) ([]string, error)
+	// Moderators devuelve los miembros activos con MODERATE_MEMBERS: los
+	// únicos que reciben el aviso de los reportes (ADR-0020).
+	Moderators(ctx context.Context, serverID string) ([]string, error)
 }
 
 // SubscribeUIEvents registra el consumer que traduce los eventos de community

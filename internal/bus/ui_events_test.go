@@ -83,6 +83,11 @@ type serversStub struct {
 	err           error
 	asked         []string
 	askedForUsers []string
+	moderators    []string
+}
+
+func (s *serversStub) Moderators(_ context.Context, _ string) ([]string, error) {
+	return s.moderators, s.err
 }
 
 func (s *serversStub) MemberServers(_ context.Context, userID string) ([]string, error) {

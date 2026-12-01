@@ -71,6 +71,10 @@ const (
 
 	// ResourceRoles es la lista de roles de un servidor (SCRUM-64).
 	ResourceRoles = "roles"
+
+	// ResourceReports son los reportes pendientes de un servidor y su
+	// contador. Solo les llega a sus moderadores (ADR-0020).
+	ResourceReports = "reports"
 )
 
 // Códigos de ErrorFrame.error.code, del contrato en openapi.yaml.
