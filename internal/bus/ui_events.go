@@ -99,6 +99,7 @@ func SubscribeUIEvents(ctx context.Context, bus pubsub.Bus, hub UIHub, servers U
 			EventServerDeleted, EventServerSuspended, EventServerReactivated,
 			EventOwnershipTransferred, EventOwnershipTransferChanged,
 			EventRoleDeleted,
+			EventReportCreated, EventReportReviewed,
 		},
 	}
 	if err := bus.Subscribe(ctx, spec, uiEventsHandler(hub, servers, logger)); err != nil {
@@ -131,6 +132,8 @@ func uiEventsHandler(hub UIHub, servers UserServersReader, logger *slog.Logger) 
 			deliveries, err = serverSuspendedDeliveries(ctx, servers, event)
 		case EventServerReactivated:
 			deliveries, err = serverReactivatedDeliveries(ctx, servers, event)
+		case EventReportCreated, EventReportReviewed:
+			deliveries, err = reportDeliveries(ctx, servers, event)
 		default:
 			deliveries, err = translate(event)
 		}
@@ -191,6 +194,31 @@ func serverDeletedDeliveries(ctx context.Context, servers UserServersReader, eve
 	deliveries := make([]delivery, 0, len(userIDs))
 	for _, userID := range userIDs {
 		deliveries = append(deliveries, userNotice(userID, serverID, realtime.ResourceServer, realtime.ResourceServers))
+	}
+	return deliveries, nil
+}
+
+// reportDeliveries avisa reports a cada moderador del servidor, uno por uno
+// con SendToUser (ADR-0020). Nunca por BroadcastNotice: los demás miembros no
+// tienen que enterarse ni de que hubo actividad de reportes.
+func reportDeliveries(ctx context.Context, servers UserServersReader, event pubsub.Envelope) ([]delivery, error) {
+	var data struct {
+		ServerID string `json:"serverId"`
+	}
+	if err := event.UnmarshalData(&data); err != nil {
+		return nil, pubsub.Permanent(err)
+	}
+	serverID, err := canonicalID(event, "serverId", data.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	moderators, err := servers.Moderators(ctx, serverID)
+	if err != nil {
+		return nil, fmt.Errorf("read moderators of server %s: %w", serverID, err)
+	}
+	deliveries := make([]delivery, 0, len(moderators))
+	for _, userID := range moderators {
+		deliveries = append(deliveries, userNotice(userID, serverID, realtime.ResourceReports))
 	}
 	return deliveries, nil
 }
