@@ -456,7 +456,7 @@ func lastMessagesPipeline(channelIDs []string) mongo.Pipeline {
 // content (special regex chars are escaped); authorId is matched exactly
 // against the stored authorId field; beforeID is a pagination cursor.
 // Returns hasMore=true when there are older results beyond the page.
-func (s *MessageStore) Search(ctx context.Context, channelIDs []string, query, authorId string, beforeID *string, limit int) ([]domain.Message, bool, error) {
+func (s *MessageStore) Search(ctx context.Context, channelIDs []string, query, authorID string, beforeID *string, limit int) ([]domain.Message, bool, error) {
 	if len(channelIDs) == 0 {
 		return nil, false, nil
 	}
@@ -471,8 +471,8 @@ func (s *MessageStore) Search(ctx context.Context, channelIDs []string, query, a
 			{Key: "$options", Value: "i"},
 		}})
 	}
-	if authorId != "" {
-		filter = append(filter, bson.E{Key: "authorId", Value: authorId})
+	if authorID != "" {
+		filter = append(filter, bson.E{Key: "authorId", Value: authorID})
 	}
 	if beforeID != nil {
 		var anchor messageDoc

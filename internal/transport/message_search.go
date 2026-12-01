@@ -30,7 +30,7 @@ type SearchChannelReader interface {
 
 // MessageSearchStore is what the search handler needs from persistence.
 type MessageSearchStore interface {
-	Search(ctx context.Context, channelIDs []string, query, authorId string, beforeID *string, limit int) ([]domain.Message, bool, error)
+	Search(ctx context.Context, channelIDs []string, query, authorID string, beforeID *string, limit int) ([]domain.Message, bool, error)
 }
 
 // SearchMessages handles GET /api/v1/servers/{serverId}/messages/search.

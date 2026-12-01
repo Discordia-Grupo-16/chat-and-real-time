@@ -30,10 +30,10 @@ type memSearchStore struct {
 	calledLimit      int
 }
 
-func (s *memSearchStore) Search(_ context.Context, channelIDs []string, query, authorId string, beforeID *string, limit int) ([]domain.Message, bool, error) {
+func (s *memSearchStore) Search(_ context.Context, channelIDs []string, query, authorID string, beforeID *string, limit int) ([]domain.Message, bool, error) {
 	s.calledChannelIDs = channelIDs
 	s.calledQuery = query
-	s.calledAuthorID = authorId
+	s.calledAuthorID = authorID
 	s.calledBeforeID = beforeID
 	s.calledLimit = limit
 	if s.missing {
