@@ -195,8 +195,11 @@ type serviceInstance struct {
 	busClient  *pubsub.Client
 	projection *repository.ProjectionStore
 	messages   *repository.MessageStore
-	wsURL      string
-	httpURL    string
+	// notifications guarda las preferencias de notificación (SCRUM-78): el test
+	// lo lee para ver qué borraron los eventos de community.
+	notifications *repository.NotificationSettingStore
+	wsURL         string
+	httpURL       string
 }
 
 // instanceOption suma algo a una instancia que no todos los tests quieren: la
@@ -214,11 +217,11 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config, op
 
 	db := mongoClient.Database(cfg.MongoDB)
 	require.NoError(t, repository.EnsureIndexes(ctx, db, repository.IndexSpecs{
-		repository.MessagesCollection:    repository.MessagesIndexes(),
-		repository.MembershipsCollection: repository.MembershipsIndexes(),
-		repository.ReadStatesCollection:  repository.ReadStatesIndexes(),
-
-		repository.PresenceInstancesCollection: repository.PresenceInstancesIndexes(),
+		repository.MessagesCollection:             repository.MessagesIndexes(),
+		repository.MembershipsCollection:          repository.MembershipsIndexes(),
+		repository.ReadStatesCollection:           repository.ReadStatesIndexes(),
+		repository.NotificationSettingsCollection: repository.NotificationSettingsIndexes(),
+		repository.PresenceInstancesCollection:    repository.PresenceInstancesIndexes(),
 	}))
 
 	projection := repository.NewProjectionStore(db)
@@ -254,8 +257,14 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config, op
 			<-done
 		})
 	}
-	sendHandler := transport.NewMessageSendHandler(projection, messages, publisher, discardLogger)
-	readStates := transport.NewReadStates(projection, messages, repository.NewReadStateStore(db), publisher, discardLogger)
+	sendHandler := transport.NewMessageSendHandler(projection, messages, publisher, discardLogger,
+		transport.WithMentions(projection))
+	// Las preferencias, cableadas igual que en main.go: sin la opción el GET de
+	// no leídos las ignora sin fallar, y el test no lo notaría.
+	notifications := repository.NewNotificationSettingStore(db)
+	readStates := transport.NewReadStates(projection, messages, repository.NewReadStateStore(db), publisher, discardLogger,
+		transport.WithNotificationSettings(notifications))
+	notificationSettings := transport.NewNotificationSettings(projection, notifications, publisher, discardLogger)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", transport.WebSocket(hub,
@@ -265,8 +274,14 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config, op
 		transport.Messages(projection, messages, discardLogger))
 	mux.HandleFunc("PUT /channels/{channelId}/read", readStates.MarkRead)
 	mux.HandleFunc("GET /users/me/unread", readStates.Unread)
+	mux.HandleFunc("GET /users/me/notification-settings", notificationSettings.List)
+	mux.HandleFunc("PUT /users/me/notification-settings/servers/{serverId}", notificationSettings.PutServer)
+	mux.HandleFunc("DELETE /users/me/notification-settings/servers/{serverId}", notificationSettings.DeleteServer)
+	mux.HandleFunc("PUT /users/me/notification-settings/channels/{channelId}", notificationSettings.PutChannel)
+	mux.HandleFunc("DELETE /users/me/notification-settings/channels/{channelId}", notificationSettings.DeleteChannel)
 	mux.HandleFunc("PATCH /channels/{channelId}/messages/{messageId}",
-		transport.EditMessage(projection, messages, publisher, cfg.MaxMessageLength, discardLogger))
+		transport.EditMessage(projection, messages, publisher, cfg.MaxMessageLength, discardLogger,
+			transport.WithEditMentions(projection)))
 	mux.HandleFunc("DELETE /channels/{channelId}/messages/{messageId}",
 		transport.DeleteMessage(projection, messages, publisher, discardLogger))
 	mux.HandleFunc("PUT /channels/{channelId}/messages/{messageId}/reactions/{emoji}",
@@ -285,8 +300,10 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config, op
 		busClient:  busClient,
 		projection: projection,
 		messages:   messages,
-		wsURL:      "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws",
-		httpURL:    srv.URL,
+
+		notifications: notifications,
+		wsURL:         "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws",
+		httpURL:       srv.URL,
 	}
 }
 

@@ -185,8 +185,13 @@ Para unirse hace falta ser miembro activo del servidor con `VIEW_CHANNEL` y
 `CONNECT` (si no, `403`). La cola compartida `chat.voice-access` corta la
 llamada de quien pierde el acceso: escucha `community.member.left`,
 `community.channel.deleted`, `community.server.deleted`,
-`community.member.permissions-changed` e `identity.user.suspended`. Al borrar
-un servidor elimina sus salas de LiveKit y sesiones de voz. Los cortes por
+`community.member.permissions-changed` e `identity.user.suspended`. Los
+silencios de moderación (`community.member.muted` y `.unmuted`, SCRUM-71) no
+cortan la llamada: el silenciado sigue en ella sin poder publicar, y
+`PUT /channels/{channelId}/voice-permissions` le vuelve a evaluar el permiso
+cuando vence (ver [Silencio de moderación](arquitectura/protocolo-tiempo-real.md#silencio-de-moderación)).
+Al borrar un
+servidor elimina sus salas de LiveKit y sesiones de voz. Los cortes por
 baja de miembro, permisos o suspensión solo afectan sesiones anteriores al
 `occurredAt` del evento (ver [eventos.md](https://github.com/Discordia-Grupo-16/discordia-docs/blob/develop/arquitectura/eventos.md)).
 

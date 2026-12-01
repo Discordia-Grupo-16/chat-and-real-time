@@ -190,6 +190,31 @@ func TestUIEvents_PermissionsChanged_NoticesEachAffectedUserNotTheServer(t *test
 	}, rec.snapshot())
 }
 
+// muted y unmuted producen los mismos dos avisos: members para que los
+// moderadores vean el estado, y permissions para el afectado, que relee el
+// servidor y recibe my_muted_until.
+func TestUIEvents_MemberMuteEvents_NoticeTheServerMembersAndTheAffectedUserPermissions(t *testing.T) {
+	events := map[string]pubsub.Envelope{
+		bus.EventMemberMuted: uiEvent(t, bus.EventMemberMuted, bus.MemberMuted{
+			ServerID: serverID, UserID: userID, MutedUntil: occurredAt.Add(time.Hour),
+		}),
+		bus.EventMemberUnmuted: uiEvent(t, bus.EventMemberUnmuted, bus.MemberUnmuted{
+			ServerID: serverID, UserID: userID,
+		}),
+	}
+	for name, event := range events {
+		t.Run(name, func(t *testing.T) {
+			rec, memBus := publishUI(t, &serversStub{}, event)
+
+			assert.Equal(t, []notice{
+				serverNotice(serverID, "members"),
+				userNotice(userID, serverID, "permissions"),
+			}, rec.snapshot())
+			assert.Empty(t, memBus.DeadLettered())
+		})
+	}
+}
+
 func TestUIEvents_ServerCreated_NoticesTheOwnersOtherSessions(t *testing.T) {
 	rec, _ := publishUI(t, &serversStub{}, uiEvent(t, bus.EventServerCreated,
 		map[string]string{"serverId": serverID, "name": "contrato", "ownerId": uiOwnerID}))
@@ -327,6 +352,9 @@ func TestUIEvents_InvalidPayload_IsDroppedWithoutRetriesAndSendsNothing(t *testi
 			ServerID: serverID,
 			Members:  []bus.MemberPermissions{{UserID: userID}, {UserID: "no-es-uuid"}},
 		}),
+		"muted sin mutedUntil":                    uiEvent(t, bus.EventMemberMuted, map[string]string{"serverId": serverID, "userId": userID}),
+		"muted con userId inválido":               uiEvent(t, bus.EventMemberMuted, bus.MemberMuted{ServerID: serverID, UserID: "no-es-uuid", MutedUntil: occurredAt}),
+		"unmuted sin serverId":                    uiEvent(t, bus.EventMemberUnmuted, map[string]string{"userId": userID}),
 		"servidor sin ownerId":                    uiEvent(t, bus.EventServerCreated, map[string]string{"serverId": serverID}),
 		"server.deleted sin serverId":             uiEvent(t, bus.EventServerDeleted, map[string]string{}),
 		"server.deleted con serverId no uuid":     uiEvent(t, bus.EventServerDeleted, map[string]string{"serverId": "no-es-uuid"}),

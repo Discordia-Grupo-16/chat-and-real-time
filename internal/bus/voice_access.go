@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/Discordia-Grupo-16/pubsub"
 
@@ -51,6 +52,12 @@ type PermissionsAccessCutter interface {
 	OnPermissionsChanged(ctx context.Context, e voice.PermissionsChanged) error
 }
 
+// MuteAccessCutter reevalúa el permiso de publicar de un miembro silenciado o
+// al que se le levantó el silencio (SCRUM-71). No corta la llamada.
+type MuteAccessCutter interface {
+	OnMuteChanged(ctx context.Context, e voice.MuteChanged) error
+}
+
 // VoiceAccessCutter es lo que necesita el consumidor de chat.voice-access.
 // *voice.Service lo implementa.
 type VoiceAccessCutter interface {
@@ -58,30 +65,42 @@ type VoiceAccessCutter interface {
 	ChannelAccessCutter
 	ServerAccessCutter
 	PermissionsAccessCutter
+	MuteAccessCutter
+}
+
+// MuteProjection es lo que la cola de voz necesita de la proyección para los
+// eventos de silencio: aplicarlos antes de reevaluar (N7).
+// *repository.ProjectionStore la implementa.
+type MuteProjection interface {
+	ApplyMemberMute(ctx context.Context, serverID, userID string, mutedUntil *time.Time, occurredAt time.Time) (applied bool, err error)
 }
 
 // SubscribeVoiceAccess registra el consumidor de cortes de voz sobre la cola
 // compartida queue (ver VoiceAccessQueue): community.member.left,
 // community.channel.deleted, community.server.deleted,
-// community.member.permissions-changed, community.server.suspended e
-// identity.user.suspended. No bloquea.
+// community.member.permissions-changed, community.server.suspended,
+// identity.user.suspended y, sin cortar nada, community.member.muted y
+// community.member.unmuted (SCRUM-71). No bloquea.
 //
 // Un payload inválido va directo a la DLQ; un error del cutter (por ejemplo,
 // LiveKit caído) se reintenta con el backoff de pubsub.
-func SubscribeVoiceAccess(ctx context.Context, bus pubsub.Bus, queue string, cutter VoiceAccessCutter, logger *slog.Logger) error {
+func SubscribeVoiceAccess(ctx context.Context, bus pubsub.Bus, queue string, cutter VoiceAccessCutter, proj MuteProjection, logger *slog.Logger) error {
 	spec := pubsub.Subscription{
-		Queue:       pubsub.SharedQueue(queue),
-		BindingKeys: []string{EventMemberLeft, EventChannelDeleted, EventServerDeleted, EventServerSuspended, EventPermissionsChanged, EventUserSuspended},
+		Queue: pubsub.SharedQueue(queue),
+		BindingKeys: []string{
+			EventMemberLeft, EventChannelDeleted, EventServerDeleted, EventServerSuspended,
+			EventPermissionsChanged, EventUserSuspended, EventMemberMuted, EventMemberUnmuted,
+		},
 	}
-	if err := bus.Subscribe(ctx, spec, voiceAccessHandler(cutter, logger)); err != nil {
+	if err := bus.Subscribe(ctx, spec, voiceAccessHandler(cutter, proj, logger)); err != nil {
 		return fmt.Errorf("subscribe to voice access events: %w", err)
 	}
 	return nil
 }
 
-func voiceAccessHandler(cutter VoiceAccessCutter, logger *slog.Logger) pubsub.Handler {
+func voiceAccessHandler(cutter VoiceAccessCutter, proj MuteProjection, logger *slog.Logger) pubsub.Handler {
 	return func(ctx context.Context, event pubsub.Envelope) error {
-		if err := cutVoiceAccess(ctx, cutter, event); err != nil {
+		if err := cutVoiceAccess(ctx, cutter, proj, event); err != nil {
 			return err
 		}
 		logger.DebugContext(ctx, "voice access event processed",
@@ -93,7 +112,7 @@ func voiceAccessHandler(cutter VoiceAccessCutter, logger *slog.Logger) pubsub.Ha
 	}
 }
 
-func cutVoiceAccess(ctx context.Context, cutter VoiceAccessCutter, event pubsub.Envelope) error {
+func cutVoiceAccess(ctx context.Context, cutter VoiceAccessCutter, proj MuteProjection, event pubsub.Envelope) error {
 	switch event.EventType {
 	case EventMemberLeft:
 		var data MemberLeft
@@ -167,6 +186,23 @@ func cutVoiceAccess(ctx context.Context, cutter VoiceAccessCutter, event pubsub.
 			return err
 		}
 		return cutter.OnUserSuspended(ctx, voice.UserSuspended{UserID: userID, OccurredAt: event.OccurredAt})
+
+	case EventMemberMuted, EventMemberUnmuted:
+		serverID, userID, mutedUntil, err := memberMuteFromEvent(event)
+		if err != nil {
+			return err
+		}
+		// Esta cola y chat.community-projection reciben el mismo evento sin
+		// orden entre ellas: la de voz puede llegar primero, y reevaluar sin
+		// haber aplicado el evento leería el estado viejo (N7). Se aplica acá
+		// también, con la misma función idempotente: si la otra cola ya lo
+		// aplicó, la marca de agua lo descarta y applied=false no importa.
+		// Recién después se relee la proyección, así el resultado no depende de
+		// cuál llegó antes.
+		if _, err := proj.ApplyMemberMute(ctx, serverID, userID, mutedUntil, event.OccurredAt); err != nil {
+			return err
+		}
+		return cutter.OnMuteChanged(ctx, voice.MuteChanged{ServerID: serverID, UserID: userID})
 
 	default:
 		// La cola solo está bindeada a los eventos de arriba.

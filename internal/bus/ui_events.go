@@ -91,6 +91,7 @@ func SubscribeUIEvents(ctx context.Context, bus pubsub.Bus, hub UIHub, servers U
 			EventChannelCreated, EventChannelUpdated, EventChannelDeleted,
 			EventMemberJoined, EventMemberLeft,
 			EventPermissionsChanged,
+			EventMemberMuted, EventMemberUnmuted,
 			EventProfileUpdated,
 			EventServerDeleted, EventServerSuspended, EventServerReactivated,
 			EventOwnershipTransferred, EventOwnershipTransferChanged,
@@ -311,6 +312,20 @@ func translate(event pubsub.Envelope) ([]delivery, error) {
 			out = append(out, userNotice(userID, serverID, realtime.ResourcePermissions, realtime.ResourceChannels))
 		}
 		return out, nil
+
+	case EventMemberMuted, EventMemberUnmuted:
+		// Mismo parseo que la proyección. members a todo el servidor para que
+		// los moderadores vean quién está silenciado; permissions al afectado,
+		// que relee GET /servers/{id} y recibe my_muted_until. El aviso no
+		// lleva el dato: es de community (ADR-0017).
+		serverID, userID, _, err := memberMuteFromEvent(event)
+		if err != nil {
+			return nil, err
+		}
+		return []delivery{
+			serverNotice(serverID, realtime.ResourceMembers),
+			userNotice(userID, serverID, realtime.ResourcePermissions),
+		}, nil
 
 	case EventServerCreated:
 		var data struct {
