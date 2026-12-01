@@ -107,10 +107,10 @@ func TestValidateAttachments(t *testing.T) {
 			wantCode:    ErrorCodeUnsupportedAttachmentFormat,
 		},
 		{
-			name:      "url check skipped when prefix is empty",
+			name:        "url check skipped when prefix is empty",
 			attachments: []AttachmentFrame{{ContentType: "image/jpeg", URL: "http://localhost/img.jpg"}},
-			urlPrefix: "",
-			wantOK:    true,
+			urlPrefix:   "",
+			wantOK:      true,
 		},
 		{
 			name: "over max attachments",

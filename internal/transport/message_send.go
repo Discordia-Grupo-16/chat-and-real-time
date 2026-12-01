@@ -111,7 +111,6 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 		return
 	}
 
-
 	msg := domain.NewMessage(domain.Message{
 		ChannelID:       frame.ChannelID,
 		ServerID:        channel.ServerID,
