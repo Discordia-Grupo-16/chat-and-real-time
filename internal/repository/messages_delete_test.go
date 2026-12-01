@@ -163,6 +163,8 @@ func TestMessageStore_Find_StillFindsADeletedMessage(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, msgs[0].ID, got.ID)
+	assert.Equal(t, msgs[0].Content, got.Content, "the content stays as evidence")
+	assert.NotNil(t, got.DeletedAt, "Find says the message is deleted")
 }
 
 func TestMessageStore_LastMessages_SkipsADeletedLastMessage(t *testing.T) {

@@ -42,7 +42,11 @@ type Message struct {
 	CreatedAt time.Time
 	// EditedAt es la última edición, en UTC y truncada a milisegundos como
 	// CreatedAt, o nil si nunca se editó. No hay historial: solo la última.
-	EditedAt        *time.Time
+	EditedAt *time.Time
+	// DeletedAt es el borrado lógico (SCRUM-45), en UTC, o nil si no está
+	// borrado. Solo lo llena MessageStore.Find: el resto de las lecturas no
+	// devuelve mensajes borrados.
+	DeletedAt       *time.Time
 	ClientMessageID string
 	// Reactions son las reacciones del mensaje (SCRUM-49), en el orden en que
 	// se agregó cada emoji por primera vez. Vacío si no tiene.

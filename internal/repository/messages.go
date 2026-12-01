@@ -454,8 +454,14 @@ func toMessage(d messageDoc) domain.Message {
 		utc := d.EditedAt.UTC()
 		editedAt = &utc
 	}
+	var deletedAt *time.Time
+	if d.DeletedAt != nil {
+		utc := d.DeletedAt.UTC()
+		deletedAt = &utc
+	}
 	return domain.Message{
 		EditedAt:         editedAt,
+		DeletedAt:        deletedAt,
 		ID:               d.ID,
 		ChannelID:        d.ChannelID,
 		ServerID:         d.ServerID,
