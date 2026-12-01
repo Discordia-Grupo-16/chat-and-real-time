@@ -112,6 +112,18 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
   (ADR-0019). También en una cola **por
   instancia** y propia: cada réplica tiene sus propias conexiones. No escribe en
   Mongo; solo el de perfil lee la proyección, para saber a qué servidores avisar.
+  `community.report.created` y `.reviewed` avisan `reports` solo a los
+  moderadores del servidor (miembros activos con `MODERATE_MEMBERS`), uno por
+  uno con `SendToUser`: los demás miembros no se enteran (ADR-0020).
+- **Copias de los mensajes reportados:** `community.report.created` llega
+  también por una cola **compartida** (`chat.report-snapshots`), porque escribe
+  en el Mongo de `chat`, que es uno solo: la copia la guarda una sola
+  instancia. Para un reporte de mensaje, busca el mensaje en ese canal, también
+  si está borrado, y guarda la copia en `reportSnapshots`: válida, con el autor
+  y el contenido, o inválida si el mensaje no existe, es de otro canal o es de
+  quien reporta. Un evento duplicado conserva la primera copia; un error de
+  Mongo se reintenta. Los moderadores las leen con
+  `GET /servers/{serverId}/report-snapshots`.
 - **Estado de lectura:** un `PUT` de lectura que cambió algo publica
   `chat.read-state.updated`, y cada instancia le entrega un frame
   `read-state.updated` con el dato a las conexiones que tiene del usuario. Cola
