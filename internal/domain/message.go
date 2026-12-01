@@ -30,6 +30,14 @@ func CanDelete(msg Message, userID string, member MemberAccess) bool {
 	return msg.AuthorID == userID || HasPermission(member.Permissions, PermissionManageMessages)
 }
 
+// Attachment es un archivo adjunto a un mensaje, ya subido a Cloudinary por
+// el cliente antes de enviar el frame (SCRUM-48).
+type Attachment struct {
+	URL         string
+	Filename    string
+	ContentType string
+}
+
 // Message es un mensaje ya aceptado en un canal: pasó CA2/CA4 (y CA3 cuando
 // exista la proyección de SCRUM-137). Es lo que se persiste en la colección
 // messages y lo que viaja en chat.message.sent.
@@ -44,6 +52,7 @@ type Message struct {
 	// CreatedAt, o nil si nunca se editó. No hay historial: solo la última.
 	EditedAt        *time.Time
 	ClientMessageID string
+	Attachments     []Attachment
 	// Reactions son las reacciones del mensaje (SCRUM-49), en el orden en que
 	// se agregó cada emoji por primera vez. Vacío si no tiene.
 	Reactions []Reaction

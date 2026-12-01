@@ -16,17 +16,25 @@ const (
 	Producer = "chat"
 )
 
+// Attachment es un adjunto en el payload de chat.message.sent (SCRUM-48).
+type Attachment struct {
+	URL         string `json:"url"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"contentType"`
+}
+
 // MessageSent es el `data` de chat.message.sent. Coincide campo a campo con
 // el catálogo de eventos y con MessageCreatedFrame, que es lo que ven los
 // clientes.
 type MessageSent struct {
-	MessageID       string    `json:"messageId"`
-	ChannelID       string    `json:"channelId"`
-	ServerID        string    `json:"serverId"`
-	AuthorID        string    `json:"authorId"`
-	Content         string    `json:"content"`
-	CreatedAt       time.Time `json:"createdAt"`
-	ClientMessageID string    `json:"clientMessageId"`
+	MessageID       string       `json:"messageId"`
+	ChannelID       string       `json:"channelId"`
+	ServerID        string       `json:"serverId"`
+	AuthorID        string       `json:"authorId"`
+	Content         string       `json:"content"`
+	CreatedAt       time.Time    `json:"createdAt"`
+	ClientMessageID string       `json:"clientMessageId"`
+	Attachments     []Attachment `json:"attachments,omitempty"`
 	// Mentions es lo que quedó guardado en el mensaje (SCRUM-47).
 	Mentions realtime.Mentions `json:"mentions"`
 	// MentionedUserIDs son los usuarios a los que hay que avisar, ya

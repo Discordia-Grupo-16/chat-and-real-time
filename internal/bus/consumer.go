@@ -68,6 +68,10 @@ func messageSentHandler(out MessageFanout, logger *slog.Logger) pubsub.Handler {
 			return pubsub.Permanent(fmt.Errorf("event %s has no channelId or serverId", event.EventID))
 		}
 
+		attachments := make([]realtime.AttachmentFrame, len(msg.Attachments))
+		for i, a := range msg.Attachments {
+			attachments[i] = realtime.AttachmentFrame{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
+		}
 		frame, err := json.Marshal(realtime.MessageCreatedFrame{
 			Type:            realtime.FrameTypeMessageCreated,
 			MessageID:       msg.MessageID,
@@ -77,6 +81,7 @@ func messageSentHandler(out MessageFanout, logger *slog.Logger) pubsub.Handler {
 			Content:         msg.Content,
 			CreatedAt:       msg.CreatedAt,
 			ClientMessageID: msg.ClientMessageID,
+			Attachments:     attachments,
 			Mentions:        normalizedMentions(msg.Mentions),
 		})
 		if err != nil {

@@ -26,6 +26,13 @@ func NewMessageStore(db *mongo.Database) *MessageStore {
 	return &MessageStore{coll: db.Collection(MessagesCollection)}
 }
 
+// attachmentDoc es la forma de un adjunto en Mongo (SCRUM-48).
+type attachmentDoc struct {
+	URL         string `bson:"url"`
+	Filename    string `bson:"filename"`
+	ContentType string `bson:"contentType"`
+}
+
 // messageDoc es la forma de un mensaje en Mongo. Va separado de
 // domain.Message para que las tags bson no se filtren al dominio.
 type messageDoc struct {
@@ -42,7 +49,8 @@ type messageDoc struct {
 	// contenido, pero la API no lo devuelve.
 	DeletedAt *time.Time `bson:"deletedAt,omitempty"`
 	// DeletedBy es quién lo borró: el autor o un moderador.
-	DeletedBy string `bson:"deletedBy,omitempty"`
+	DeletedBy   string          `bson:"deletedBy,omitempty"`
+	Attachments []attachmentDoc `bson:"attachments,omitempty"`
 	// Reactions falta del documento hasta la primera reacción (SCRUM-49).
 	Reactions []reactionDoc `bson:"reactions,omitempty"`
 	// ReactionsVersion sube en 1 con cada cambio de Reactions. Falta (vale 0)
@@ -90,6 +98,10 @@ type reactionDoc struct {
 // cómo se implementa la idempotencia del reenvío, y el caller le contesta
 // al cliente con el ack del original en vez de con un error.
 func (s *MessageStore) Create(ctx context.Context, msg domain.Message) (stored domain.Message, created bool, err error) {
+	docs := make([]attachmentDoc, len(msg.Attachments))
+	for i, a := range msg.Attachments {
+		docs[i] = attachmentDoc{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
+	}
 	doc := messageDoc{
 		ID:              msg.ID,
 		ChannelID:       msg.ChannelID,
@@ -98,6 +110,7 @@ func (s *MessageStore) Create(ctx context.Context, msg domain.Message) (stored d
 		Content:         msg.Content,
 		CreatedAt:       msg.CreatedAt,
 		ClientMessageID: msg.ClientMessageID,
+		Attachments:     docs,
 	}
 	if !isEmptyMentions(msg.Mentions) {
 		m := newMentionsDoc(msg.Mentions)
@@ -454,6 +467,13 @@ func toMessage(d messageDoc) domain.Message {
 		utc := d.EditedAt.UTC()
 		editedAt = &utc
 	}
+	var attachments []domain.Attachment
+	if len(d.Attachments) > 0 {
+		attachments = make([]domain.Attachment, len(d.Attachments))
+		for i, a := range d.Attachments {
+			attachments[i] = domain.Attachment{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
+		}
+	}
 	return domain.Message{
 		EditedAt:         editedAt,
 		ID:               d.ID,
@@ -463,6 +483,7 @@ func toMessage(d messageDoc) domain.Message {
 		Content:          d.Content,
 		CreatedAt:        d.CreatedAt.UTC(),
 		ClientMessageID:  d.ClientMessageID,
+		Attachments:      attachments,
 		Reactions:        toReactions(d.Reactions),
 		ReactionsVersion: d.ReactionsVersion,
 		Mentions:         toMentions(d.Mentions),

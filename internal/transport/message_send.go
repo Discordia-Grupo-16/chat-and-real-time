@@ -92,6 +92,11 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 		return
 	}
 
+	attachments := make([]domain.Attachment, len(frame.Attachments))
+	for i, a := range frame.Attachments {
+		attachments[i] = domain.Attachment{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
+	}
+
 	// Las menciones se resuelven antes de guardar: lo que queda en el mensaje
 	// es lo que el autor podía mencionar en este momento, y un mensaje con
 	// demasiadas no se guarda (SCRUM-47).
@@ -112,6 +117,7 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 		AuthorID:        userID,
 		Content:         frame.Content,
 		ClientMessageID: frame.ClientMessageID,
+		Attachments:     attachments,
 		Mentions:        mentions,
 	}, time.Now())
 
@@ -216,6 +222,10 @@ func (h *MessageSendHandler) markAuthorRead(ctx context.Context, log *slog.Logge
 }
 
 func messageSentEvent(m domain.Message, notify []string) bus.MessageSent {
+	attachments := make([]bus.Attachment, len(m.Attachments))
+	for i, a := range m.Attachments {
+		attachments[i] = bus.Attachment{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
+	}
 	if notify == nil {
 		notify = []string{}
 	}
@@ -227,6 +237,7 @@ func messageSentEvent(m domain.Message, notify []string) bus.MessageSent {
 		Content:          m.Content,
 		CreatedAt:        m.CreatedAt,
 		ClientMessageID:  m.ClientMessageID,
+		Attachments:      attachments,
 		Mentions:         toMentionsPayload(m.Mentions),
 		MentionedUserIDs: notify,
 	}
