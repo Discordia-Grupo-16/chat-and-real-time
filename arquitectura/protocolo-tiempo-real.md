@@ -414,6 +414,14 @@ nunca `null`.
      quien además no puede escribir se le contesta `FORBIDDEN`. No hay job
      que levante el silencio: al vencer, la misma comparación da otro
      resultado.
+   - El contenido no contiene una palabra prohibida de ese servidor
+     (`community.banned-word.created` / `.deleted`) → si no,
+     `BANNED_WORD`. La comparación no distingue mayúsculas y requiere límites
+     de palabra.
+   - La proyección consume ambos eventos con `data` formado por `serverId`,
+     `wordId` y `word`. `wordId` identifica la palabra dentro del servidor y
+     debe conservarse al borrarla para que `.deleted` quite la entrada
+     correspondiente creada por `.created`.
 3. Si todo pasa: persiste en Mongo (índice único
    `{channelId, clientMessageId}` — un reenvío con el mismo
    `clientMessageId` no duplica, ver idempotencia más abajo).
@@ -454,6 +462,7 @@ que se lee de Mongo, son iguales.
 | `CHANNEL_NOT_FOUND` | El canal no existe o está borrado en la proyección local. | No reintentable con el mismo `channelId`. |
 | `FORBIDDEN` | El emisor no es miembro activo del servidor dueño del canal, o no tiene `SEND_MESSAGES` ahí (CA3, ADR-0011). | No reintentable hasta que cambie la membresía o el permiso. |
 | `MUTED` | El emisor tiene `SEND_MESSAGES` pero un moderador lo silenció y todavía no venció (SCRUM-71). El permiso no cambió, por eso no es `FORBIDDEN`. | No reintentable hasta que venza el silencio o lo levanten. |
+| `BANNED_WORD` | El contenido contiene una palabra prohibida por la moderación del servidor. No se guarda ni se publica. | Reintentable al cambiar el contenido o al quitar la palabra de la lista. |
 | `EMPTY_MESSAGE` | `content` vacío o solo espacios (CA2). | Reintentable con contenido no vacío. |
 | `MESSAGE_TOO_LONG` | `content` excede `MAX_MESSAGE_LENGTH` (CA4). | Reintentable recortando a `details.maxLength`. |
 | `TOO_MANY_MENTIONS` | El `content` menciona a más de 20 usuarios o 5 roles distintos (SCRUM-47). No se guarda nada. | Reintentable con menos menciones. |
