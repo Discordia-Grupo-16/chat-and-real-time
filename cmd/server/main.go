@@ -142,6 +142,7 @@ func main() {
 		transport.NewSubscriptionsOnConnect(projection, logger),
 		messageSend, logger, cfg.MaxMessageLength, cloudinaryURLPrefix))
 	mux.HandleFunc("GET /channels/{channelId}/messages", transport.Messages(projection, messageStore, logger))
+	mux.HandleFunc("GET /servers/{serverId}/messages/search", transport.SearchMessages(projection, projection, messageStore, logger))
 	mux.HandleFunc("PATCH /channels/{channelId}/messages/{messageId}",
 		transport.EditMessage(projection, messageStore, publisher, cfg.MaxMessageLength, logger,
 			transport.WithEditMentions(projection)))
