@@ -63,7 +63,7 @@ type Projection interface {
 //
 // Devuelve el cliente para que el caller lo cierre en el shutdown y para
 // armar el Publisher sobre él.
-func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAccessCutter, logger *slog.Logger) (*pubsub.Client, error) {
+func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAccessCutter, logger *slog.Logger, bannedWords ...BannedWordProjection) (*pubsub.Client, error) {
 	cfg, err := pubsub.LoadConfig()
 	if err != nil {
 		return nil, fmt.Errorf("load pubsub config: %w", err)
@@ -90,7 +90,7 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 		_ = client.Close()
 		return nil, err
 	}
-	if err := SubscribeCommunityProjection(ctx, client, CommunityProjectionQueue(cfg.ServiceName), proj, logger); err != nil {
+	if err := SubscribeCommunityProjection(ctx, client, CommunityProjectionQueue(cfg.ServiceName), proj, logger, bannedWords...); err != nil {
 		_ = client.Close()
 		return nil, err
 	}

@@ -165,9 +165,58 @@ type orderedPublisher struct {
 	err   error
 }
 
+type bannedWordChecker struct {
+	contains bool
+	err      error
+	serverID string
+	content  string
+}
+
+func (c *bannedWordChecker) ContainsBannedWord(_ context.Context, serverID, content string) (bool, error) {
+	c.serverID, c.content = serverID, content
+	return c.contains, c.err
+}
+
 func (p *orderedPublisher) PublishMessageSent(context.Context, bus.MessageSent, string) error {
 	*p.steps = append(*p.steps, "publish")
 	return p.err
+}
+
+func TestMessageSendHandler_BannedWord_RejectsWithoutPersistingOrPublishing(t *testing.T) {
+	store := newMemStore()
+	memBus := pubsubtest.New()
+	checker := &bannedWordChecker{contains: true}
+	handler := transport.NewMessageSendHandler(
+		memberOfTestChannel(), store, bus.NewPublisher(memBus), discardLogger(),
+		transport.WithBannedWords(checker),
+	)
+	reply := &recordingReplier{}
+
+	handler.HandleMessageSend(context.Background(), reply, testUserID, sendFrame("nope"), testCorrelationID)
+
+	assert.Equal(t, []string{realtime.ErrorCodeBannedWord + "|" + testCorrelationID}, reply.errors)
+	assert.Empty(t, reply.acks)
+	assert.Empty(t, store.all())
+	assert.Empty(t, memBus.Published())
+	assert.Equal(t, testServerID, checker.serverID)
+	assert.Equal(t, "nope", checker.content)
+}
+
+func TestMessageSendHandler_BannedWordLookupFailure_RejectsWithoutPersisting(t *testing.T) {
+	store := newMemStore()
+	memBus := pubsubtest.New()
+	handler := transport.NewMessageSendHandler(
+		memberOfTestChannel(), store, bus.NewPublisher(memBus), discardLogger(),
+		transport.WithBannedWords(&bannedWordChecker{err: errors.New("mongo down")}),
+	)
+	reply := &recordingReplier{}
+
+	handler.HandleMessageSend(context.Background(), reply, testUserID, sendFrame("hola"), testCorrelationID)
+
+	assert.Equal(t, []string{realtime.ErrorCodeInternal + "|" + testCorrelationID}, reply.errors)
+	assert.Empty(t, reply.acks)
+	assert.Empty(t, store.all())
+	assert.Empty(t, memBus.Published())
 }
 
 func TestMessageSendHandler_NewMessage_PersistsAcksAndPublishes(t *testing.T) {

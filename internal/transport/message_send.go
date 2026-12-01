@@ -29,21 +29,28 @@ type MessagePublisher interface {
 	PublishMessageSent(ctx context.Context, msg bus.MessageSent, correlationID string) error
 }
 
+// BannedWordChecker checks the prohibited-word projection for a server.
+type BannedWordChecker interface {
+	ContainsBannedWord(ctx context.Context, serverID, content string) (bool, error)
+}
+
 // MessageSendHandler es el realtime.MessageSendHandler de producción. Para
 // cada MessageSendFrame que ya pasó CA2/CA4: autoriza (CA3, SCRUM-137),
-// persiste, ackea al emisor y publica chat.message.sent, en ese orden
+// comprueba la moderación del servidor, persiste, ackea al emisor y publica
+// chat.message.sent, en ese orden
 // (protocolo-tiempo-real.md, "Ciclo de vida de un MessageSendFrame").
 //
 // No lleva timeout propio: las lecturas y el insert en Mongo están acotados
 // por el CSOT del cliente (MONGO_OPERATION_TIMEOUT) y el publish por el
 // PublishTimeout del cliente de pubsub.
 type MessageSendHandler struct {
-	auth       Authorization
-	store      MessageStore
-	publisher  MessagePublisher
-	logger     *slog.Logger
-	readStates ReadAdvancer
-	mentions   MentionResolver
+	auth        Authorization
+	store       MessageStore
+	publisher   MessagePublisher
+	logger      *slog.Logger
+	readStates  ReadAdvancer
+	mentions    MentionResolver
+	bannedWords BannedWordChecker
 }
 
 // ReadAdvancer es lo que el envío necesita del estado de lectura: dejar leído
@@ -69,6 +76,11 @@ func WithMentions(resolver MentionResolver) MessageSendOption {
 	return func(h *MessageSendHandler) { h.mentions = resolver }
 }
 
+// WithBannedWords rejects sends containing a word prohibited for the server.
+func WithBannedWords(checker BannedWordChecker) MessageSendOption {
+	return func(h *MessageSendHandler) { h.bannedWords = checker }
+}
+
 // NewMessageSendHandler arma el handler.
 func NewMessageSendHandler(auth Authorization, store MessageStore, publisher MessagePublisher, logger *slog.Logger, opts ...MessageSendOption) *MessageSendHandler {
 	h := &MessageSendHandler{auth: auth, store: store, publisher: publisher, logger: logger}
@@ -90,6 +102,19 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 	if code != "" {
 		reply.Error(code, correlationID)
 		return
+	}
+
+	if h.bannedWords != nil {
+		contains, err := h.bannedWords.ContainsBannedWord(ctx, channel.ServerID, frame.Content)
+		if err != nil {
+			log.Error("check banned words failed", "error", err)
+			reply.Error(realtime.ErrorCodeInternal, correlationID)
+			return
+		}
+		if contains {
+			reply.Error(realtime.ErrorCodeBannedWord, correlationID)
+			return
+		}
 	}
 
 	// Las menciones se resuelven antes de guardar: lo que queda en el mensaje
