@@ -236,3 +236,13 @@ func TestSearchMessages_HasMore_ReturnsTrue(t *testing.T) {
 	assert.True(t, body.HasMore)
 	assert.Equal(t, 2, store.calledLimit)
 }
+
+func TestSearchMessages_InvalidAuthorId_IsBadRequest(t *testing.T) {
+	srv := searchServer(memberOfTestChannel(), serverChannels(), &memSearchStore{})
+	defer srv.Close()
+
+	resp := searchMessages(t, srv.URL+"/servers/"+testServerID+"/messages/search?authorId=not-a-uuid", testUserID)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}

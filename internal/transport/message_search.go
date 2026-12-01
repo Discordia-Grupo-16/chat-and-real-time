@@ -79,6 +79,15 @@ func SearchMessages(auth SearchAuth, channels SearchChannelReader, store Message
 			return
 		}
 
+		if authorID != "" {
+			parsed, err := uuid.Parse(authorID)
+			if err != nil {
+				problem.BadRequest(w, r, "authorId debe ser un UUID válido")
+				return
+			}
+			authorID = parsed.String()
+		}
+
 		limit := defaultSearchLimit
 		if rawLimit := q.Get("limit"); rawLimit != "" {
 			n, err := strconv.Atoi(rawLimit)
