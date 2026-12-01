@@ -160,6 +160,7 @@ func main() {
 		voiceRoster = voiceRooms
 	}
 	mux.HandleFunc("GET /servers/{serverId}/voice-participants", transport.VoiceParticipants(projection, voiceRoster, logger))
+	mux.HandleFunc("GET /servers/{serverId}/report-snapshots", transport.ReportSnapshots(projection, reportSnapshots, logger))
 	// Sin LiveKit no hay a quién escuchar. La autenticación es la firma de
 	// LiveKit, con las mismas claves con las que chat firma los tokens.
 	if cfg.VoiceEnabled() {
