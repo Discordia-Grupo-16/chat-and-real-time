@@ -20,6 +20,7 @@ func TestPermissionBits_MatchTheContract(t *testing.T) {
 	assert.Equal(t, int64(2048), domain.PermissionAddReactions, "ADD_REACTIONS is 1 << 11 in the community contract")
 	assert.Equal(t, int64(4096), domain.PermissionMentionEveryone, "MENTION_EVERYONE is 1 << 12 in the community contract")
 	assert.Equal(t, int64(8192), domain.PermissionAttachFiles, "ATTACH_FILES is 1 << 13 in the community contract")
+	assert.Equal(t, int64(16384), domain.PermissionModerateMembers, "MODERATE_MEMBERS is 1 << 14 in the community contract")
 }
 
 func TestCanDelete(t *testing.T) {
