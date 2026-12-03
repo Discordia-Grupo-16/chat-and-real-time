@@ -75,6 +75,10 @@ const (
 	// ResourceReports son los reportes pendientes de un servidor y su
 	// contador. Solo les llega a sus moderadores (ADR-0020).
 	ResourceReports = "reports"
+
+	// ResourceAuditLog es el registro de auditoría de moderación de un
+	// servidor. Solo les llega a quienes tienen VIEW_AUDIT_LOG.
+	ResourceAuditLog = "auditLog"
 )
 
 // Códigos de ErrorFrame.error.code, del contrato en openapi.yaml.

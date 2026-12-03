@@ -16,6 +16,11 @@ import (
 // (ADR-0017). Los demás (EventChannelCreated, EventMemberJoined, EventServerDeleted, etc.) se
 // declaran en community.go.
 const (
+	// EventAuditEntryRecorded lo publica community después de registrar una
+	// acción de moderación en el registro de auditoría. Lleva
+	// { serverId, entryId, action }, sin el motivo del baneo.
+	EventAuditEntryRecorded = "community.audit-entry.recorded"
+
 	// EventServerCreated lo publica community al crear un servidor. Lleva
 	// { serverId, name, ownerId }.
 	EventServerCreated = "community.server.created"
@@ -102,6 +107,7 @@ func SubscribeUIEvents(ctx context.Context, bus pubsub.Bus, hub UIHub, servers U
 			EventOwnershipTransferred, EventOwnershipTransferChanged,
 			EventRoleDeleted,
 			EventReportCreated, EventReportReviewed,
+			EventAuditEntryRecorded,
 		},
 	}
 	if err := bus.Subscribe(ctx, spec, uiEventsHandler(hub, servers, logger)); err != nil {
