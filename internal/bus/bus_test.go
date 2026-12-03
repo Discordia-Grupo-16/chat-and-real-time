@@ -45,10 +45,28 @@ func sampleMessage() bus.MessageSent {
 	}
 }
 
-// recorder es un Broadcaster que anota lo que le llega.
+// recorder es un Broadcaster y un UserSender que anota lo que le llega.
 type recorder struct {
 	mu    sync.Mutex
 	calls []call
+	users []userCall
+}
+
+type userCall struct {
+	userID  string
+	payload []byte
+}
+
+func (r *recorder) SendToUser(userID string, payload []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.users = append(r.users, userCall{userID: userID, payload: payload})
+}
+
+func (r *recorder) userSnapshot() []userCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]userCall(nil), r.users...)
 }
 
 type call struct {
@@ -132,7 +150,8 @@ func TestConsumer_ForwardsMessageCreatedFrameToChannel(t *testing.T) {
 		"content":         "hola",
 		"createdAt":       "2026-09-18T15:04:05Z",
 		"clientMessageId": "c1c2c3c4-d1d2-4e3e-8f4f-a5a6b7b8c9c0",
-	}, frame)
+		"mentions":        map[string]any{"userIds": []any{}, "roleIds": []any{}, "everyone": false},
+	}, frame, "an event from before SCRUM-47 has no mentions: the frame still carries [] and never null")
 	assert.Empty(t, memBus.DeadLettered())
 }
 

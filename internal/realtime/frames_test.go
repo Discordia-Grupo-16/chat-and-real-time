@@ -88,6 +88,7 @@ func TestMessageUpdatedFrame_MatchesTheContract(t *testing.T) {
 		AuthorID:  "a1b20000-0000-4000-8000-000000000002",
 		Content:   "corregido",
 		EditedAt:  time.Date(2026, 11, 9, 15, 30, 0, 123_000_000, time.UTC),
+		Mentions:  realtime.Mentions{UserIDs: []string{"b1000000-0000-4000-8000-000000000005"}, RoleIDs: []string{}, Everyone: true},
 	})
 
 	require.NoError(t, err)
@@ -98,7 +99,44 @@ func TestMessageUpdatedFrame_MatchesTheContract(t *testing.T) {
 		"serverId": "50000000-0000-4000-8000-000000000004",
 		"authorId": "a1b20000-0000-4000-8000-000000000002",
 		"content": "corregido",
-		"editedAt": "2026-11-09T15:30:00.123Z"
+		"editedAt": "2026-11-09T15:30:00.123Z",
+		"mentions": {"userIds": ["b1000000-0000-4000-8000-000000000005"], "roleIds": [], "everyone": true}
+	}`, string(raw))
+}
+
+// Es lo que lee el cliente para resaltar el mensaje (SCRUM-47). Los nombres de
+// campo del contrato son userIds, roleIds y everyone.
+func TestMessageCreatedFrame_CarriesTheMentions(t *testing.T) {
+	raw, err := json.Marshal(realtime.MessageCreatedFrame{
+		Type:      realtime.FrameTypeMessageCreated,
+		MessageID: "m0000000-0000-4000-8000-000000000001",
+		Mentions:  realtime.Mentions{UserIDs: []string{"b1"}, RoleIDs: []string{"r1"}},
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"mentions":{"userIds":["b1"],"roleIds":["r1"],"everyone":false}`)
+}
+
+// Es lo que lee el cliente como "notificación destacada" (SCRUM-47). No lleva
+// el contenido: el mensaje ya llegó por message.created.
+func TestMentionFrame_MatchesTheContract(t *testing.T) {
+	raw, err := json.Marshal(realtime.MentionFrame{
+		Type:      realtime.FrameTypeMention,
+		MessageID: "m0000000-0000-4000-8000-000000000001",
+		ChannelID: "c0000000-0000-4000-8000-000000000003",
+		ServerID:  "50000000-0000-4000-8000-000000000004",
+		AuthorID:  "a1b20000-0000-4000-8000-000000000002",
+		CreatedAt: time.Date(2026, 11, 9, 15, 30, 0, 123_000_000, time.UTC),
+	})
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"type": "mention",
+		"messageId": "m0000000-0000-4000-8000-000000000001",
+		"channelId": "c0000000-0000-4000-8000-000000000003",
+		"serverId": "50000000-0000-4000-8000-000000000004",
+		"authorId": "a1b20000-0000-4000-8000-000000000002",
+		"createdAt": "2026-11-09T15:30:00.123Z"
 	}`, string(raw))
 }
 
@@ -120,5 +158,37 @@ func TestMessageDeletedFrame_MatchesTheContract(t *testing.T) {
 		"channelId": "c0000000-0000-4000-8000-000000000003",
 		"serverId": "50000000-0000-4000-8000-000000000004",
 		"deletedAt": "2026-11-10T15:30:00.123Z"
+	}`, string(raw))
+}
+
+// Es lo que lee el cliente: un nombre de campo distinto deja de aplicar el
+// ajuste sin ningún error. El userId no viaja: el hub lo usa para elegir a quién
+// se lo manda.
+func TestNotificationSettingsUpdatedFrame_MatchesTheContract(t *testing.T) {
+	level := "none"
+	raw, err := json.Marshal(realtime.NotificationSettingsUpdatedFrame{
+		Type:   realtime.FrameTypeNotificationSettingsUpdated,
+		UserID: "a1b20000-0000-4000-8000-000000000002",
+		Setting: realtime.NotificationSettingEntry{
+			ScopeType: "channel",
+			ScopeID:   "c0000000-0000-4000-8000-000000000003",
+			ServerID:  "0f4e0000-0000-4000-8000-000000000001",
+			Level:     &level,
+			Muted:     true,
+			UpdatedAt: time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC),
+		},
+	})
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"type": "notification-settings.updated",
+		"setting": {
+			"scopeType": "channel",
+			"scopeId": "c0000000-0000-4000-8000-000000000003",
+			"serverId": "0f4e0000-0000-4000-8000-000000000001",
+			"level": "none",
+			"muted": true,
+			"updatedAt": "2026-11-25T12:00:00Z"
+		}
 	}`, string(raw))
 }

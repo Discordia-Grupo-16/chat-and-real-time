@@ -174,8 +174,9 @@ func (f *fakeParticipantsPublisher) PublishVoiceParticipantsChanged(_ context.Co
 
 // signCall es una llamada registrada a fakeSigner.Sign.
 type signCall struct {
-	userID   string
-	roomName string
+	userID     string
+	roomName   string
+	canPublish bool
 }
 
 // fakeSigner es un TokenSigner que devuelve un token predecible.
@@ -185,10 +186,10 @@ type fakeSigner struct {
 	err   error
 }
 
-func (f *fakeSigner) Sign(userID, roomName string) (domain.VoiceToken, error) {
+func (f *fakeSigner) Sign(userID, roomName string, canPublish bool) (domain.VoiceToken, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, signCall{userID: userID, roomName: roomName})
+	f.calls = append(f.calls, signCall{userID: userID, roomName: roomName, canPublish: canPublish})
 	if f.err != nil {
 		return domain.VoiceToken{}, f.err
 	}
@@ -213,6 +214,8 @@ type fakeRooms struct {
 	mu           sync.Mutex
 	evicts       []evictCall
 	deleted      []string
+	permissions  []permissionCall
+	permErr      error
 	evictErr     error
 	deleteErr    error
 	participants []domain.VoiceParticipant // lo que devuelve ListParticipants
@@ -243,6 +246,21 @@ func (f *fakeRooms) Evict(ctx context.Context, e Eviction) error {
 	deadline, ok := ctx.Deadline()
 	f.evicts = append(f.evicts, evictCall{eviction: e, deadline: deadline, hasDeadline: ok})
 	return f.evictErr
+}
+
+// permissionCall es una llamada registrada a fakeRooms.SetPublishPermission, con
+// el deadline del contexto que recibió.
+type permissionCall struct {
+	permission  PublishPermission
+	hasDeadline bool
+}
+
+func (f *fakeRooms) SetPublishPermission(ctx context.Context, p PublishPermission) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := ctx.Deadline()
+	f.permissions = append(f.permissions, permissionCall{permission: p, hasDeadline: ok})
+	return f.permErr
 }
 
 func (f *fakeRooms) DeleteRoom(_ context.Context, roomName string) error {

@@ -1,6 +1,9 @@
 package domain
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // Channel es un canal según la proyección local de autorización: la copia
 // de chat, alimentada por los eventos de community (SCRUM-137). chat no lee
@@ -36,9 +39,21 @@ type Membership struct {
 //
 // Un cero en Permissions es "sin permisos" y no "sin opinión", igual que en la
 // proyección: a ese miembro todavía no le llegó ningún permissions-changed.
+//
+// MutedUntil es el instante en que vence el silencio de moderación (SCRUM-71),
+// en UTC, o nil si no hay silencio. Se guarda el instante y no un flag: lo que
+// cambia al vencer es el resultado de compararlo con la hora, no un dato.
 type MemberAccess struct {
 	Active      bool
 	Permissions int64
+	MutedUntil  *time.Time
+}
+
+// IsMuted indica si el miembro está silenciado en now. Es el único lugar donde
+// se escribe la comparación: en el instante exacto del vencimiento ya no está
+// silenciado.
+func (m MemberAccess) IsMuted(now time.Time) bool {
+	return m.MutedUntil != nil && now.Before(*m.MutedUntil)
 }
 
 // ErrChannelNotFound es un canal que no existe en la proyección o que está

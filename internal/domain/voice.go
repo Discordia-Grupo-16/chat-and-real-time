@@ -35,6 +35,24 @@ const (
 // de LiveKit donde chat escribe el VoiceDisconnectReason.
 const VoiceDisconnectReasonAttribute = "disconnectReason"
 
+// VoiceMutedUntilAttribute es el nombre del atributo del participante de
+// LiveKit donde chat escribe hasta cuándo está silenciado (RFC 3339 en UTC), o
+// vacío si puede publicar (SCRUM-71). Volver a silenciar a alguien ya
+// silenciado cambia el atributo aunque el permiso siga en false, y eso es lo
+// que le avisa al cliente.
+const VoiceMutedUntilAttribute = "mutedUntil"
+
+// VoicePublishState es si un miembro puede publicar audio en la sala ahora,
+// según su silencio de moderación (SCRUM-71).
+type VoicePublishState struct {
+	CanPublish bool
+	// MutedUntil es hasta cuándo sigue silenciado, en UTC; nil si puede publicar.
+	MutedUntil *time.Time
+	// RemainingSeconds es el techo de lo que falta para poder publicar, 0 si
+	// ya puede. Lo calcula el servidor para que el cliente no use su reloj.
+	RemainingSeconds int
+}
+
 // VoiceSession es la última sala firmada para un usuario: una por usuario,
 // así unirse a otro canal o desde otro dispositivo lo saca de la anterior.
 type VoiceSession struct {

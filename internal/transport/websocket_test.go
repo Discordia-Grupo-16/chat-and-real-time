@@ -55,7 +55,7 @@ func TestWebSocket_MissingUserIDHeader_RejectsWithUnauthorized(t *testing.T) {
 	hub := realtime.NewHub()
 	go hub.Run(context.Background())
 
-	srv := httptest.NewServer(transport.WebSocket(hub, nil, nil, discardLogger(), testMaxMessageLength))
+	srv := httptest.NewServer(transport.WebSocket(hub, nil, nil, discardLogger(), testMaxMessageLength, ""))
 	t.Cleanup(srv.Close)
 
 	resp, err := http.Get(srv.URL) //nolint:noctx // test contra un httptest.Server local
@@ -69,7 +69,7 @@ func TestWebSocket_WithUserIDHeader_UpgradesSuccessfully(t *testing.T) {
 	hub := realtime.NewHub()
 	go hub.Run(context.Background())
 
-	srv := httptest.NewServer(transport.WebSocket(hub, nil, nil, discardLogger(), testMaxMessageLength))
+	srv := httptest.NewServer(transport.WebSocket(hub, nil, nil, discardLogger(), testMaxMessageLength, ""))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")
@@ -87,7 +87,7 @@ func TestWebSocket_EmptyMessage_RejectedWithErrorFrame(t *testing.T) {
 	hub := realtime.NewHub()
 	go hub.Run(context.Background())
 
-	srv := httptest.NewServer(transport.WebSocket(hub, nil, nil, discardLogger(), 5))
+	srv := httptest.NewServer(transport.WebSocket(hub, nil, nil, discardLogger(), 5, ""))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")
@@ -123,7 +123,7 @@ func TestWebSocket_ValidMessage_IsPersistedAndAcked(t *testing.T) {
 	memBus := pubsubtest.New()
 	handler := transport.NewMessageSendHandler(memberOfTestChannel(), store, bus.NewPublisher(memBus), discardLogger())
 
-	srv := httptest.NewServer(transport.WebSocket(hub, nil, handler, discardLogger(), testMaxMessageLength))
+	srv := httptest.NewServer(transport.WebSocket(hub, nil, handler, discardLogger(), testMaxMessageLength, ""))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")
@@ -161,7 +161,7 @@ func TestWebSocket_ContentOverConfiguredLimit_RejectedWithMaxLengthInDetails(t *
 	hub := realtime.NewHub()
 	go hub.Run(context.Background())
 
-	srv := httptest.NewServer(transport.WebSocket(hub, nil, nil, discardLogger(), 5))
+	srv := httptest.NewServer(transport.WebSocket(hub, nil, nil, discardLogger(), 5, ""))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")
@@ -197,7 +197,7 @@ func TestWebSocket_CorrelationIDHeader_IsLoggedOnConnect(t *testing.T) {
 
 	logs := &syncBuffer{}
 	srv := httptest.NewServer(transport.WebSocket(hub, nil, nil,
-		slog.New(slog.NewTextHandler(logs, nil)), testMaxMessageLength))
+		slog.New(slog.NewTextHandler(logs, nil)), testMaxMessageLength, ""))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")
@@ -225,7 +225,7 @@ func TestWebSocket_MissingCorrelationIDHeader_GeneratesOne(t *testing.T) {
 
 	logs := &syncBuffer{}
 	srv := httptest.NewServer(transport.WebSocket(hub, nil, nil,
-		slog.New(slog.NewTextHandler(logs, nil)), testMaxMessageLength))
+		slog.New(slog.NewTextHandler(logs, nil)), testMaxMessageLength, ""))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")
