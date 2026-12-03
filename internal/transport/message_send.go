@@ -129,6 +129,7 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 			reply.Error(realtime.ErrorCodeBannedWord, correlationID)
 			return
 		}
+	}
 	attachments := make([]domain.Attachment, len(frame.Attachments))
 	for i, a := range frame.Attachments {
 		attachments[i] = domain.Attachment{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}

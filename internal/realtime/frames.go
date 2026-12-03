@@ -84,7 +84,7 @@ const (
 	ErrorCodeMuted                       = "MUTED" // silenciado por un moderador (SCRUM-71)
 	ErrorCodeEmptyMessage                = "EMPTY_MESSAGE"
 	ErrorCodeMessageTooLong              = "MESSAGE_TOO_LONG"
-  ErrorCodeBannedWord = "BANNED_WORD"
+	ErrorCodeBannedWord                  = "BANNED_WORD"
 	ErrorCodeInternal                    = "INTERNAL_ERROR"
 	ErrorCodeUnsupportedAttachmentFormat = "UNSUPPORTED_ATTACHMENT_FORMAT"
 	// ErrorCodeTooManyMentions es un mensaje con más de 20 usuarios o 5 roles
