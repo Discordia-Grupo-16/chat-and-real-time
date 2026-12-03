@@ -276,7 +276,7 @@ func communityEvent(t *testing.T, eventType string, data any) pubsub.Envelope {
 func subscribedProjection(t *testing.T, memBus *pubsubtest.Bus) *projectionRecorder {
 	t.Helper()
 	proj := &projectionRecorder{}
-	require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, proj, discardLogger))
+	require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, proj, discardLogger, &bannedWordProjectionRecorder{}))
 	return proj
 }
 
@@ -457,10 +457,18 @@ func TestCommunityProjection_SharedQueue_EachEventIsAppliedByOneInstance(t *test
 }
 
 func TestSubscribeCommunityProjection_SubscribeFailureIsReturned(t *testing.T) {
-	err := bus.SubscribeCommunityProjection(context.Background(), failingBus{}, testProjectionQueue, &projectionRecorder{}, discardLogger)
+	err := bus.SubscribeCommunityProjection(context.Background(), failingBus{}, testProjectionQueue, &projectionRecorder{}, discardLogger, &bannedWordProjectionRecorder{})
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errBrokerDown)
+}
+
+func TestSubscribeCommunityProjection_RequiresBannedWordProjection(t *testing.T) {
+	memBus := pubsubtest.New()
+
+	err := bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, &projectionRecorder{}, discardLogger, nil)
+
+	require.ErrorContains(t, err, "banned word projection is not configured")
 }
 
 // --- community.member.permissions-changed (ADR-0011, SCRUM-61 paso 6) ---

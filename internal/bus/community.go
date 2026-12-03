@@ -177,13 +177,16 @@ type BannedWordProjection interface {
 
 // SubscribeCommunityProjection registra el consumer de la proyección de
 // autorización sobre la cola compartida queue (ver
-// CommunityProjectionQueue). No bloquea. bannedWords recibe los eventos de
-// prohibición de palabras en la misma cola compartida.
+// CommunityProjectionQueue). No bloquea. bannedWords recibe obligatoriamente
+// los eventos de prohibición de palabras en la misma cola compartida.
 //
 // Los reintentos con backoff, el ack después de procesar y la DLQ
 // (<queue>.dlq) los resuelve pubsub: un error de Mongo se reintenta; un
 // payload inválido va directo a la DLQ.
-func SubscribeCommunityProjection(ctx context.Context, bus pubsub.Bus, queue string, proj AuthorizationProjection, logger *slog.Logger, bannedWords ...BannedWordProjection) error {
+func SubscribeCommunityProjection(ctx context.Context, bus pubsub.Bus, queue string, proj AuthorizationProjection, logger *slog.Logger, bannedWords BannedWordProjection) error {
+	if bannedWords == nil {
+		return fmt.Errorf("banned word projection is not configured")
+	}
 	spec := pubsub.Subscription{
 		Queue: pubsub.SharedQueue(queue),
 		BindingKeys: []string{
@@ -195,15 +198,15 @@ func SubscribeCommunityProjection(ctx context.Context, bus pubsub.Bus, queue str
 			EventBannedWordCreated, EventBannedWordDeleted,
 		},
 	}
-	if err := bus.Subscribe(ctx, spec, communityProjectionHandler(bus, proj, logger, bannedWords...)); err != nil {
+	if err := bus.Subscribe(ctx, spec, communityProjectionHandler(bus, proj, logger, bannedWords)); err != nil {
 		return fmt.Errorf("subscribe to community events: %w", err)
 	}
 	return nil
 }
 
-func communityProjectionHandler(bus pubsub.Bus, proj AuthorizationProjection, logger *slog.Logger, bannedWords ...BannedWordProjection) pubsub.Handler {
+func communityProjectionHandler(bus pubsub.Bus, proj AuthorizationProjection, logger *slog.Logger, bannedWords BannedWordProjection) pubsub.Handler {
 	return func(ctx context.Context, event pubsub.Envelope) error {
-		applied, err := applyCommunityEvent(ctx, bus, proj, event, bannedWords...)
+		applied, err := applyCommunityEvent(ctx, bus, proj, event, bannedWords)
 		if err != nil {
 			return err
 		}
@@ -217,7 +220,7 @@ func communityProjectionHandler(bus pubsub.Bus, proj AuthorizationProjection, lo
 	}
 }
 
-func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj AuthorizationProjection, event pubsub.Envelope, bannedWords ...BannedWordProjection) (bool, error) {
+func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj AuthorizationProjection, event pubsub.Envelope, bannedWords BannedWordProjection) (bool, error) {
 	switch event.EventType {
 	case EventChannelCreated:
 		var data ChannelCreated
@@ -410,10 +413,10 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 		if word == "" {
 			return false, pubsub.Permanent(fmt.Errorf("event %s (%s): word is empty", event.EventID, event.EventType))
 		}
-		if len(bannedWords) == 0 || bannedWords[0] == nil {
+		if bannedWords == nil {
 			return false, fmt.Errorf("banned word projection is not configured")
 		}
-		return bannedWords[0].ApplyBannedWord(ctx, serverID, wordID, word, event.EventType == EventBannedWordCreated, event.OccurredAt)
+		return bannedWords.ApplyBannedWord(ctx, serverID, wordID, word, event.EventType == EventBannedWordCreated, event.OccurredAt)
 
 	default:
 		// No debería llegar nada más: la cola solo está bindeada a los

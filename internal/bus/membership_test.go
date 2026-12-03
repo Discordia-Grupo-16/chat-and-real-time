@@ -90,7 +90,7 @@ func TestCommunityProjection_RelayPublishFailure_IsRetried(t *testing.T) {
 	inner := pubsubtest.New()
 	inner.MaxRetries = 2
 	flaky := &relayFailingBus{Bus: inner, relayFailures: 1}
-	require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), flaky, testProjectionQueue, &projectionRecorder{}, discardLogger))
+	require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), flaky, testProjectionQueue, &projectionRecorder{}, discardLogger, &bannedWordProjectionRecorder{}))
 
 	require.NoError(t, flaky.Publish(context.Background(), communityEvent(t, bus.EventMemberJoined, bus.MemberChanged{ServerID: serverID, UserID: userID})))
 
@@ -297,7 +297,7 @@ func TestRelay_JoinAndLeaveUpdateLiveSubscriptions(t *testing.T) {
 	instanceA := newInstance(t, memBus)
 	instanceB := newInstance(t, memBus)
 	for _, inst := range []*instance{instanceA, instanceB} {
-		require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, proj, discardLogger))
+		require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, proj, discardLogger, &bannedWordProjectionRecorder{}))
 		require.NoError(t, bus.SubscribeMembershipChanged(context.Background(), memBus, inst.hub, proj, discardLogger))
 	}
 
@@ -354,7 +354,7 @@ func TestRelay_LosingViewChannelUnsubscribesAConnectedUser(t *testing.T) {
 	memBus := pubsubtest.New()
 	proj := &projectionRecorder{}
 	instance := newInstance(t, memBus)
-	require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, proj, discardLogger))
+	require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, proj, discardLogger, &bannedWordProjectionRecorder{}))
 	require.NoError(t, bus.SubscribeMembershipChanged(context.Background(), memBus, instance.hub, proj, discardLogger))
 
 	client := instance.connectAs(t, userID)
@@ -387,7 +387,7 @@ func TestRelay_RegainingViewChannelResubscribes(t *testing.T) {
 	memBus := pubsubtest.New()
 	proj := &projectionRecorder{}
 	instance := newInstance(t, memBus)
-	require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, proj, discardLogger))
+	require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, proj, discardLogger, &bannedWordProjectionRecorder{}))
 	require.NoError(t, bus.SubscribeMembershipChanged(context.Background(), memBus, instance.hub, proj, discardLogger))
 
 	client := instance.connectAs(t, userID)

@@ -213,9 +213,11 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 		repository.ReadStatesCollection:  repository.ReadStatesIndexes(),
 
 		repository.NotificationSettingsCollection: repository.NotificationSettingsIndexes(),
+		repository.BannedWordsCollection:          repository.BannedWordsIndexes(),
 	}))
 
 	projection := repository.NewProjectionStore(db)
+	bannedWords := repository.NewBannedWordStore(db)
 	messages := repository.NewMessageStore(db)
 
 	hub := realtime.NewHub()
@@ -223,7 +225,7 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 	t.Cleanup(cancel)
 	go hub.Run(hubCtx)
 
-	busClient, err := bus.Start(ctx, hub, projection, nil, discardLogger)
+	busClient, err := bus.Start(ctx, hub, projection, nil, discardLogger, bannedWords)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = busClient.Close() })
 
