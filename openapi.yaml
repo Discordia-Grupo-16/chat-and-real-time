@@ -485,8 +485,8 @@ paths:
         el usuario sea miembro activo del servidor con `VIEW_CHANNEL` y
         `CONNECT` en el servidor, y que el canal sea de voz, en ese orden
         (404, 403, 422). Si pasa, firma un token de LiveKit de
-        vida corta que solo permite publicar el micrófono en la sala del
-        canal (ADR-0005). Sin body. Si el usuario tenía otra sala firmada,
+        vida corta que permite publicar el micrófono y la cámara (SCRUM-59) en
+        la sala del canal (ADR-0005). Sin body. Si el usuario tenía otra sala firmada,
         `chat` lo saca de ella con el motivo `other_device`
         (ver VoiceDisconnectReason).
 
@@ -1636,7 +1636,7 @@ components:
       properties:
         token:
           type: string
-          description: JWT de acceso firmado para LiveKit. Solo permite publicar el micrófono.
+          description: JWT de acceso firmado para LiveKit. Permite publicar el micrófono y la cámara, o nada si el miembro está silenciado por un moderador (SCRUM-71).
         url:
           type: string
           description: URL `wss://` de LiveKit a la que se conecta el cliente.
@@ -1683,7 +1683,7 @@ components:
     VoicePublishState:
       type: object
       description: >
-        Si el usuario puede publicar audio en la sala ahora, según su
+        Si el usuario puede publicar en la sala (micrófono y cámara) ahora, según su
         silencio de moderación (SCRUM-71).
       required: [canPublish, mutedUntil, remainingSeconds]
       properties:
