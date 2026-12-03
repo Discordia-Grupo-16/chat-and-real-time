@@ -74,6 +74,15 @@ func (s *BannedWordStore) ApplyBannedWord(
 	return result.UpsertedCount > 0 || result.ModifiedCount > 0, nil
 }
 
+// ForgetServerBannedWords removes all prohibited-word projection rows for a
+// permanently deleted server.
+func (s *BannedWordStore) ForgetServerBannedWords(ctx context.Context, serverID string) error {
+	if _, err := s.coll.DeleteMany(ctx, bson.M{"serverId": serverID}); err != nil {
+		return fmt.Errorf("forget banned words for server: %w", err)
+	}
+	return nil
+}
+
 // ContainsBannedWord reports whether content contains any prohibited word
 // belonging to serverID. Matching is case-insensitive and requires a
 // non-letter/non-number boundary around the configured word.

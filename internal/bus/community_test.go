@@ -286,6 +286,7 @@ type bannedWordProjectionRecorder struct {
 	word       string
 	prohibited bool
 	occurredAt time.Time
+	forgotten  []string
 	err        error
 }
 
@@ -294,6 +295,11 @@ func (p *bannedWordProjectionRecorder) ApplyBannedWord(
 ) (bool, error) {
 	p.serverID, p.wordID, p.word, p.prohibited, p.occurredAt = serverID, wordID, word, prohibited, occurredAt
 	return true, p.err
+}
+
+func (p *bannedWordProjectionRecorder) ForgetServerBannedWords(_ context.Context, serverID string) error {
+	p.forgotten = append(p.forgotten, serverID)
+	return p.err
 }
 
 func TestCommunityProjection_BannedWordCreatedAndDeleted(t *testing.T) {
@@ -319,6 +325,20 @@ func TestCommunityProjection_BannedWordCreatedAndDeleted(t *testing.T) {
 		assert.Equal(t, event.prohibited, bannedWords.prohibited)
 		assert.True(t, occurredAt.Equal(bannedWords.occurredAt))
 	}
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+func TestCommunityProjection_ServerDeletedForgetsBannedWords(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := &projectionRecorder{}
+	bannedWords := &bannedWordProjectionRecorder{}
+	require.NoError(t, bus.SubscribeCommunityProjection(
+		context.Background(), memBus, testProjectionQueue, proj, discardLogger, bannedWords,
+	))
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventServerDeleted, bus.ServerDeleted{ServerID: serverID})))
+
+	assert.Equal(t, []string{serverID}, bannedWords.forgotten)
 	assert.Empty(t, memBus.DeadLettered())
 }
 

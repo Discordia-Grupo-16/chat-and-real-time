@@ -173,12 +173,14 @@ type AuthorizationProjection interface {
 // events. *repository.BannedWordStore implements it.
 type BannedWordProjection interface {
 	ApplyBannedWord(ctx context.Context, serverID, wordID, word string, prohibited bool, occurredAt time.Time) (applied bool, err error)
+	ForgetServerBannedWords(ctx context.Context, serverID string) error
 }
 
 // SubscribeCommunityProjection registra el consumer de la proyección de
 // autorización sobre la cola compartida queue (ver
 // CommunityProjectionQueue). No bloquea. bannedWords recibe obligatoriamente
-// los eventos de prohibición de palabras en la misma cola compartida.
+// los eventos de prohibición de palabras en la misma cola compartida y elimina
+// las palabras del servidor cuando recibe community.server.deleted.
 //
 // Los reintentos con backoff, el ack después de procesar y la DLQ
 // (<queue>.dlq) los resuelve pubsub: un error de Mongo se reintenta; un
@@ -372,7 +374,13 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 		}
 		// Sin mirar applied, por lo mismo que en channel.deleted. Un servidor
 		// suspendido, en cambio, no borra nada: se puede reactivar.
-		return applied, proj.ForgetServerNotificationSettings(ctx, serverID)
+		if err := proj.ForgetServerNotificationSettings(ctx, serverID); err != nil {
+			return applied, err
+		}
+		if err := bannedWords.ForgetServerBannedWords(ctx, serverID); err != nil {
+			return applied, err
+		}
+		return applied, nil
 
 	case EventServerSuspended:
 		var data ServerSuspended

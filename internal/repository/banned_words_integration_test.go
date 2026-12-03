@@ -127,6 +127,37 @@ func TestBannedWordStore_ApplyBannedWord_NormalizesAccentsWhenStoringAndMatching
 	}
 }
 
+func TestBannedWordStore_ForgetServerBannedWords_DeletesOnlyThatServer(t *testing.T) {
+	store, db := bannedWordStoreForTest(t)
+	ctx := context.Background()
+	occurredAt := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
+
+	for _, entry := range []struct {
+		serverID string
+		wordID   string
+		word     string
+	}{
+		{"server-1", "word-1", "spam"},
+		{"server-1", "word-2", "scam"},
+		{"server-2", "word-1", "spam"},
+	} {
+		_, err := store.ApplyBannedWord(ctx, entry.serverID, entry.wordID, entry.word, true, occurredAt)
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, store.ForgetServerBannedWords(ctx, "server-1"))
+
+	count, err := db.Collection(repository.BannedWordsCollection).CountDocuments(ctx, bson.M{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), count)
+	contains, err := store.ContainsBannedWord(ctx, "server-1", "spam scam")
+	require.NoError(t, err)
+	assert.False(t, contains)
+	contains, err = store.ContainsBannedWord(ctx, "server-2", "spam")
+	require.NoError(t, err)
+	assert.True(t, contains)
+}
+
 func assertBannedWordDocument(t *testing.T, db *mongo.Database, serverID, wordID, word string, prohibited bool, eventAt time.Time) {
 	t.Helper()
 
