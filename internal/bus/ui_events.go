@@ -39,6 +39,10 @@ const (
 	// EventRoleDeleted lo publica community al eliminar un rol. Lleva
 	// { serverId, roleId }.
 	EventRoleDeleted = "community.role.deleted"
+
+	// EventRolesReordered lo publica community al reordenar la jerarquía de
+	// roles de un servidor. Lleva { serverId }.
+	EventRolesReordered = "community.server.roles-reordered"
 )
 
 // NoticeBroadcaster entrega un aviso a los suscriptos a los avisos de un
@@ -95,7 +99,7 @@ func SubscribeUIEvents(ctx context.Context, bus pubsub.Bus, hub UIHub, servers U
 			EventProfileUpdated,
 			EventServerDeleted, EventServerSuspended, EventServerReactivated,
 			EventOwnershipTransferred, EventOwnershipTransferChanged,
-			EventRoleDeleted,
+			EventRoleDeleted, EventRolesReordered,
 		},
 	}
 	if err := bus.Subscribe(ctx, spec, uiEventsHandler(hub, servers, logger)); err != nil {
@@ -355,6 +359,22 @@ func translate(event pubsub.Envelope) ([]delivery, error) {
 		// El rol desaparece de la lista de roles y de los roles de cada
 		// miembro. Los permisos de quienes lo tenían llegan aparte, por
 		// permissions-changed y por usuario.
+		return []delivery{serverNotice(serverID, realtime.ResourceRoles, realtime.ResourceMembers)}, nil
+
+	case EventRolesReordered:
+		var data struct {
+			ServerID string `json:"serverId"`
+		}
+		if err := event.UnmarshalData(&data); err != nil {
+			return nil, pubsub.Permanent(err)
+		}
+		serverID, err := canonicalID(event, "serverId", data.ServerID)
+		if err != nil {
+			return nil, err
+		}
+		// Cambia el orden de la lista de roles y el de los roles de cada
+		// miembro, y con él quién puede actuar sobre quién. Los permisos de
+		// nadie cambian, así que no hay aviso por usuario.
 		return []delivery{serverNotice(serverID, realtime.ResourceRoles, realtime.ResourceMembers)}, nil
 
 	case EventOwnershipTransferred:
