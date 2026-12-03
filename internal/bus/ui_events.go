@@ -8,6 +8,7 @@ import (
 
 	"github.com/Discordia-Grupo-16/pubsub"
 
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 )
 
@@ -66,9 +67,10 @@ type UserServersReader interface {
 	ActiveServers(ctx context.Context, userID string) ([]string, error)
 	ServerMembers(ctx context.Context, serverID string) ([]string, error)
 	MemberServers(ctx context.Context, userID string) ([]string, error)
-	// Moderators devuelve los miembros activos con MODERATE_MEMBERS: los
-	// únicos que reciben el aviso de los reportes (ADR-0020).
-	Moderators(ctx context.Context, serverID string) ([]string, error)
+	// MembersWithPermission devuelve los miembros activos de serverID cuyo
+	// bitmask tiene todos los bits de permission. community ya lo manda
+	// expandido para el owner y para ADMINISTRATOR.
+	MembersWithPermission(ctx context.Context, serverID string, permission int64) ([]string, error)
 }
 
 // SubscribeUIEvents registra el consumer que traduce los eventos de community
@@ -212,7 +214,7 @@ func reportDeliveries(ctx context.Context, servers UserServersReader, event pubs
 	if err != nil {
 		return nil, err
 	}
-	moderators, err := servers.Moderators(ctx, serverID)
+	moderators, err := servers.MembersWithPermission(ctx, serverID, domain.PermissionModerateMembers)
 	if err != nil {
 		return nil, fmt.Errorf("read moderators of server %s: %w", serverID, err)
 	}

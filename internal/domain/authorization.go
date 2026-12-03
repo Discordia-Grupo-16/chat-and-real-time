@@ -88,6 +88,10 @@ const (
 	// chat lo chequea al servir las copias de los mensajes reportados y para
 	// saber a quién avisar (ADR-0020).
 	PermissionModerateMembers int64 = 1 << 14
+	// PermissionViewAuditLog deja ver el registro de auditoría de moderación.
+	// chat solo lo usa para saber a quién avisar cuando se registra una
+	// entrada nueva.
+	PermissionViewAuditLog int64 = 1 << 15
 )
 
 // HasPermission indica si el bitmask permissions concede required.
