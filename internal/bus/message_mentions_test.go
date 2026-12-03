@@ -1,8 +1,11 @@
 package bus_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -180,4 +183,26 @@ func TestMentionConsumer_OldEventWithoutMentionFields_StillWorks(t *testing.T) {
 	require.Len(t, out.snapshot(), 1)
 	assert.Empty(t, memBus.DeadLettered())
 	assert.Empty(t, out.userSnapshot())
+}
+
+func TestMentionConsumer_MentionThatCannotBeEncoded_StillSendsTheMessage(t *testing.T) {
+	// Un aviso que no se puede armar no puede llevarse puesto el mensaje, que
+	// ya está guardado: antes se armaba primero y un error cortaba los dos.
+	memBus := pubsubtest.New()
+	out := &recorder{}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	failing := func(bus.MessageSent) ([]byte, error) { return []byte(`{"type":"mention"`), errors.New("boom") }
+	require.NoError(t, bus.SubscribeMessageSentWithMentionEncoder(context.Background(), memBus, out, logger, failing))
+	msg := mentioningMessage(realtime.Mentions{UserIDs: []string{mentionedB}, RoleIDs: []string{}}, []string{mentionedB})
+
+	require.NoError(t, bus.NewPublisher(memBus).PublishMessageSent(context.Background(), msg, testCorrelationID))
+
+	calls := out.snapshot()
+	require.Len(t, calls, 1, "the message.created goes out even if its mention cannot")
+	assert.Equal(t, "message.created", decode(t, calls[0].payload)["type"])
+	assert.Empty(t, out.userSnapshot(), "a mention that failed is not sent half built")
+	assert.Empty(t, memBus.DeadLettered(), "retrying would send the message again")
+	assert.Contains(t, logs.String(), "mention notification dropped")
+	assert.Contains(t, logs.String(), msg.MessageID, "the log says which message lost its mention")
 }

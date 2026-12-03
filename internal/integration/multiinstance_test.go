@@ -242,7 +242,7 @@ func newServiceInstance(ctx context.Context, t *testing.T, cfg config.Config) *s
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", transport.WebSocket(hub,
 		transport.NewSubscriptionsOnConnect(projection, discardLogger),
-		sendHandler, discardLogger, cfg.MaxMessageLength))
+		sendHandler, discardLogger, cfg.MaxMessageLength, ""))
 	mux.HandleFunc("GET /api/v1/channels/{channelId}/messages",
 		transport.Messages(projection, messages, discardLogger))
 	mux.HandleFunc("PUT /channels/{channelId}/read", readStates.MarkRead)

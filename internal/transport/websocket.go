@@ -37,7 +37,7 @@ var upgrader = websocket.Upgrader{
 // se valida contra CA2 (vacío) y CA4 antes de llegar a handler (SCRUM-136).
 // En producción handler es un *MessageSendHandler, que autoriza contra la
 // proyección (SCRUM-137), persiste, ackea y publica (SCRUM-135).
-func WebSocket(hub *realtime.Hub, onConnect realtime.ConnectHandler, handler realtime.MessageSendHandler, logger *slog.Logger, maxMessageLength int) http.HandlerFunc {
+func WebSocket(hub *realtime.Hub, onConnect realtime.ConnectHandler, handler realtime.MessageSendHandler, logger *slog.Logger, maxMessageLength int, cloudinaryURLPrefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		raw := r.Header.Get("X-User-Id")
 		if raw == "" {
@@ -69,6 +69,7 @@ func WebSocket(hub *realtime.Hub, onConnect realtime.ConnectHandler, handler rea
 		conn := realtime.NewConn(hub, ws,
 			realtime.WithUserID(userID),
 			realtime.WithMaxMessageLength(maxMessageLength),
+			realtime.WithCloudinaryURLPrefix(cloudinaryURLPrefix),
 			realtime.WithMessageSendHandler(handler),
 			realtime.WithConnectHandler(onConnect),
 		)

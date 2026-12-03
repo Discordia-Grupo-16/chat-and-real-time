@@ -51,13 +51,18 @@ func SubscribeMessageSent(ctx context.Context, bus pubsub.Bus, out MessageFanout
 		Queue:       pubsub.PerInstanceQueue(),
 		BindingKeys: []string{EventMessageSent},
 	}
-	if err := bus.Subscribe(ctx, spec, messageSentHandler(out, logger)); err != nil {
+	if err := bus.Subscribe(ctx, spec, messageSentHandler(out, logger, mentionFrame)); err != nil {
 		return fmt.Errorf("subscribe to %s: %w", EventMessageSent, err)
 	}
 	return nil
 }
 
-func messageSentHandler(out MessageFanout, logger *slog.Logger) pubsub.Handler {
+// mentionEncoder arma el aviso de mención de un mensaje. Es un parámetro del
+// handler para que un test pueda hacerlo fallar: con mentionFrame no pasa,
+// porque sus campos son los del message.created, que ya se codificó.
+type mentionEncoder func(MessageSent) ([]byte, error)
+
+func messageSentHandler(out MessageFanout, logger *slog.Logger, encodeMention mentionEncoder) pubsub.Handler {
 	return func(_ context.Context, event pubsub.Envelope) error {
 		var msg MessageSent
 		if err := event.UnmarshalData(&msg); err != nil {
@@ -68,6 +73,10 @@ func messageSentHandler(out MessageFanout, logger *slog.Logger) pubsub.Handler {
 			return pubsub.Permanent(fmt.Errorf("event %s has no channelId or serverId", event.EventID))
 		}
 
+		attachments := make([]realtime.AttachmentFrame, len(msg.Attachments))
+		for i, a := range msg.Attachments {
+			attachments[i] = realtime.AttachmentFrame{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
+		}
 		frame, err := json.Marshal(realtime.MessageCreatedFrame{
 			Type:            realtime.FrameTypeMessageCreated,
 			MessageID:       msg.MessageID,
@@ -77,20 +86,33 @@ func messageSentHandler(out MessageFanout, logger *slog.Logger) pubsub.Handler {
 			Content:         msg.Content,
 			CreatedAt:       msg.CreatedAt,
 			ClientMessageID: msg.ClientMessageID,
+			Attachments:     attachments,
 			Mentions:        normalizedMentions(msg.Mentions),
 		})
 		if err != nil {
 			return pubsub.Permanent(fmt.Errorf("encode message.created frame: %w", err))
-		}
-		mention, err := mentionFrame(msg)
-		if err != nil {
-			return pubsub.Permanent(err)
 		}
 
 		// Las conexiones se suscriben por servidor (ver realtime.Hub): el
 		// frame le llega a todos los miembros conectados del servidor y
 		// cada cliente filtra por channelId.
 		out.Broadcast(msg.ServerID, frame)
+
+		// El aviso se arma recién después de mandar el mensaje: si fallara,
+		// se pierde solo el aviso y no el mensaje. Tampoco se devuelve el
+		// error: el mensaje ya salió, y reintentar lo mandaría de nuevo. El
+		// contador de menciones no depende de este aviso: el cliente lo vuelve
+		// a pedir al recargar (GET /users/me/unread).
+		mention, err := encodeMention(msg)
+		if err != nil {
+			logger.Error("mention notification dropped",
+				"eventId", event.EventID,
+				"correlationId", event.CorrelationID,
+				"messageId", msg.MessageID,
+				"error", err,
+			)
+			mention = nil
+		}
 		// El aviso sale después del mensaje, para que el cliente ya lo tenga
 		// cuando le llega (SCRUM-47). Con @everyone va por servidor, que ya
 		// llega solo a quienes tienen VIEW_CHANNEL, y el cliente descarta el
