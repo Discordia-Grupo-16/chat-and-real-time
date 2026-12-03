@@ -588,7 +588,27 @@ func (s *ProjectionStore) MemberServers(ctx context.Context, userID string) ([]s
 // el registro de auditoría a VIEW_AUDIT_LOG. community ya manda resueltos los
 // bits para el owner y para ADMINISTRATOR.
 func (s *ProjectionStore) MembersWithPermission(ctx context.Context, serverID string, permission int64) ([]string, error) {
-	return nil, nil
+	cursor, err := s.memberships.Find(ctx, bson.D{
+		{Key: "serverId", Value: serverID},
+		{Key: "status", Value: string(domain.MembershipActive)},
+		{Key: "permissions", Value: bson.D{
+			{Key: "$bitsAllSet", Value: permission},
+		}},
+	}, options.Find().SetProjection(bson.D{{Key: "userId", Value: 1}}))
+	if err != nil {
+		return nil, fmt.Errorf("find members of server %s with permission %d: %w", serverID, permission, err)
+	}
+	var docs []struct {
+		UserID string `bson:"userId"`
+	}
+	if err := cursor.All(ctx, &docs); err != nil {
+		return nil, fmt.Errorf("decode members of server %s with permission %d: %w", serverID, permission, err)
+	}
+	userIDs := make([]string, 0, len(docs))
+	for _, doc := range docs {
+		userIDs = append(userIDs, doc.UserID)
+	}
+	return userIDs, nil
 }
 
 // serversOf devuelve el serverId de las membresías que cumplen filter.
