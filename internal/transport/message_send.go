@@ -61,31 +61,45 @@ type ReadAdvancer interface {
 }
 
 // MessageSendOption configura un MessageSendHandler.
-type MessageSendOption func(*MessageSendHandler)
+type MessageSendOption interface {
+	applyMessageSend(*MessageSendHandler)
+}
+
+type messageSendOptionFunc func(*MessageSendHandler)
+
+func (f messageSendOptionFunc) applyMessageSend(h *MessageSendHandler) { f(h) }
+
+type bannedWordsOption struct {
+	checker BannedWordChecker
+}
+
+func (o bannedWordsOption) applyMessageSend(h *MessageSendHandler) { h.bannedWords = o.checker }
+func (o bannedWordsOption) applyEdit(c *editConfig)                { c.bannedWords = o.checker }
 
 // WithReadStates hace que cada mensaje enviado deje leído el canal para su
 // autor (SCRUM-75). Sin esta opción el envío no toca el estado de lectura.
 func WithReadStates(advancer ReadAdvancer) MessageSendOption {
-	return func(h *MessageSendHandler) { h.readStates = advancer }
+	return messageSendOptionFunc(func(h *MessageSendHandler) { h.readStates = advancer })
 }
 
 // WithMentions hace que el envío resuelva las menciones del mensaje contra la
 // proyección (SCRUM-47). Sin esta opción las menciones están apagadas: el
 // mensaje se guarda sin ninguna y no se avisa a nadie.
 func WithMentions(resolver MentionResolver) MessageSendOption {
-	return func(h *MessageSendHandler) { h.mentions = resolver }
+	return messageSendOptionFunc(func(h *MessageSendHandler) { h.mentions = resolver })
 }
 
-// WithBannedWords rejects sends containing a word prohibited for the server.
-func WithBannedWords(checker BannedWordChecker) MessageSendOption {
-	return func(h *MessageSendHandler) { h.bannedWords = checker }
+// WithBannedWords rejects messages containing a word prohibited for the server,
+// both when sending and when editing.
+func WithBannedWords(checker BannedWordChecker) bannedWordsOption {
+	return bannedWordsOption{checker: checker}
 }
 
 // NewMessageSendHandler arma el handler.
 func NewMessageSendHandler(auth Authorization, store MessageStore, publisher MessagePublisher, logger *slog.Logger, opts ...MessageSendOption) *MessageSendHandler {
 	h := &MessageSendHandler{auth: auth, store: store, publisher: publisher, logger: logger}
 	for _, opt := range opts {
-		opt(h)
+		opt.applyMessageSend(h)
 	}
 	return h
 }

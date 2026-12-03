@@ -137,6 +137,43 @@ func TestEditMessage_AuthorEdits_ReturnsTheMessageAndPublishesOnce(t *testing.T)
 	assert.Equal(t, []string{testCorrelationID}, pub.corr, "the correlation id follows the request to the other instances")
 }
 
+func TestEditMessage_BannedWord_RejectsWithProblemAndDoesNotWriteOrPublish(t *testing.T) {
+	store, pub := ownMessage(), &recordingEditPublisher{}
+	checker := &bannedWordChecker{contains: true}
+
+	resp := patchMessage(t, memberOfTestChannel(), store, pub, testUserID, testChannelID, editMessageID,
+		`{"content":"texto prohibido"}`, transport.WithBannedWords(checker))
+	defer func() { _ = resp.Body.Close() }()
+
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	assert.Equal(t, "application/problem+json", resp.Header.Get("Content-Type"))
+	var body struct {
+		Detail string `json:"detail"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	assert.Equal(t, "el mensaje contiene una palabra prohibida en este servidor", body.Detail)
+	assert.Equal(t, testServerID, checker.serverID)
+	assert.Equal(t, "texto prohibido", checker.content)
+	assert.Zero(t, store.calls)
+	assert.Equal(t, "original", store.msg.Content)
+	assert.Empty(t, pub.events)
+}
+
+func TestEditMessage_BannedWordLookupFailure_IsInternalAndDoesNotWriteOrPublish(t *testing.T) {
+	store, pub := ownMessage(), &recordingEditPublisher{}
+	checker := &bannedWordChecker{err: errors.New("mongo down")}
+
+	resp := patchMessage(t, memberOfTestChannel(), store, pub, testUserID, testChannelID, editMessageID,
+		`{"content":"texto"}`, transport.WithBannedWords(checker))
+	defer func() { _ = resp.Body.Close() }()
+
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	assert.Equal(t, "application/problem+json", resp.Header.Get("Content-Type"))
+	assert.Zero(t, store.calls)
+	assert.Equal(t, "original", store.msg.Content)
+	assert.Empty(t, pub.events)
+}
+
 func TestEditMessage_SameContent_ReturnsOKWithoutPublishing(t *testing.T) {
 	store, pub := ownMessage(), &recordingEditPublisher{}
 
