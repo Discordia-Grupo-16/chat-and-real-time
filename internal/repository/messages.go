@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -26,6 +27,13 @@ func NewMessageStore(db *mongo.Database) *MessageStore {
 	return &MessageStore{coll: db.Collection(MessagesCollection)}
 }
 
+// attachmentDoc es la forma de un adjunto en Mongo (SCRUM-48).
+type attachmentDoc struct {
+	URL         string `bson:"url"`
+	Filename    string `bson:"filename"`
+	ContentType string `bson:"contentType"`
+}
+
 // messageDoc es la forma de un mensaje en Mongo. Va separado de
 // domain.Message para que las tags bson no se filtren al dominio.
 type messageDoc struct {
@@ -33,6 +41,7 @@ type messageDoc struct {
 	ChannelID       string    `bson:"channelId"`
 	ServerID        string    `bson:"serverId"`
 	AuthorID        string    `bson:"authorId"`
+	AuthorName      string    `bson:"authorName,omitempty"`
 	Content         string    `bson:"content"`
 	CreatedAt       time.Time `bson:"createdAt"`
 	ClientMessageID string    `bson:"clientMessageId"`
@@ -42,7 +51,8 @@ type messageDoc struct {
 	// contenido, pero la API no lo devuelve.
 	DeletedAt *time.Time `bson:"deletedAt,omitempty"`
 	// DeletedBy es quién lo borró: el autor o un moderador.
-	DeletedBy string `bson:"deletedBy,omitempty"`
+	DeletedBy   string          `bson:"deletedBy,omitempty"`
+	Attachments []attachmentDoc `bson:"attachments,omitempty"`
 	// Reactions falta del documento hasta la primera reacción (SCRUM-49).
 	Reactions []reactionDoc `bson:"reactions,omitempty"`
 	// ReactionsVersion sube en 1 con cada cambio de Reactions. Falta (vale 0)
@@ -90,14 +100,20 @@ type reactionDoc struct {
 // cómo se implementa la idempotencia del reenvío, y el caller le contesta
 // al cliente con el ack del original en vez de con un error.
 func (s *MessageStore) Create(ctx context.Context, msg domain.Message) (stored domain.Message, created bool, err error) {
+	docs := make([]attachmentDoc, len(msg.Attachments))
+	for i, a := range msg.Attachments {
+		docs[i] = attachmentDoc{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
+	}
 	doc := messageDoc{
 		ID:              msg.ID,
 		ChannelID:       msg.ChannelID,
 		ServerID:        msg.ServerID,
 		AuthorID:        msg.AuthorID,
+		AuthorName:      msg.AuthorName,
 		Content:         msg.Content,
 		CreatedAt:       msg.CreatedAt,
 		ClientMessageID: msg.ClientMessageID,
+		Attachments:     docs,
 	}
 	if !isEmptyMentions(msg.Mentions) {
 		m := newMentionsDoc(msg.Mentions)
@@ -448,6 +464,76 @@ func lastMessagesPipeline(channelIDs []string) mongo.Pipeline {
 	}
 }
 
+// Search returns up to limit+1 messages from channelIDs matching the given
+// filters, sorted newest-first. query is matched case-insensitively against
+// content (special regex chars are escaped); authorId is matched exactly
+// against the stored authorId field; beforeID is a pagination cursor.
+// Returns hasMore=true when there are older results beyond the page.
+func (s *MessageStore) Search(ctx context.Context, channelIDs []string, query, authorID string, beforeID *string, limit int) ([]domain.Message, bool, error) {
+	if len(channelIDs) == 0 {
+		return nil, false, nil
+	}
+
+	filter := bson.D{
+		{Key: "channelId", Value: bson.D{{Key: "$in", Value: channelIDs}}},
+		notDeleted,
+	}
+	if query != "" {
+		filter = append(filter, bson.E{Key: "content", Value: bson.D{
+			{Key: "$regex", Value: regexp.QuoteMeta(query)},
+			{Key: "$options", Value: "i"},
+		}})
+	}
+	if authorID != "" {
+		filter = append(filter, bson.E{Key: "authorId", Value: authorID})
+	}
+	if beforeID != nil {
+		var anchor messageDoc
+		if err := s.coll.FindOne(ctx, bson.D{
+			{Key: "_id", Value: *beforeID},
+			{Key: "channelId", Value: bson.D{{Key: "$in", Value: channelIDs}}},
+		}).Decode(&anchor); err != nil {
+			if errors.Is(err, mongo.ErrNoDocuments) {
+				return nil, false, domain.ErrBeforeAnchorNotFound
+			}
+			return nil, false, fmt.Errorf("find search anchor: %w", err)
+		}
+		filter = append(filter, bson.E{Key: "$or", Value: bson.A{
+			bson.D{{Key: "createdAt", Value: bson.D{{Key: "$lt", Value: anchor.CreatedAt}}}},
+			bson.D{
+				{Key: "createdAt", Value: anchor.CreatedAt},
+				{Key: "_id", Value: bson.D{{Key: "$lt", Value: anchor.ID}}},
+			},
+		}})
+	}
+
+	opts := options.Find().
+		SetSort(bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}).
+		SetLimit(int64(limit + 1))
+
+	cur, err := s.coll.Find(ctx, filter, opts)
+	if err != nil {
+		return nil, false, fmt.Errorf("search messages: %w", err)
+	}
+	defer cur.Close(ctx)
+
+	var docs []messageDoc
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, false, fmt.Errorf("decode search results: %w", err)
+	}
+
+	hasMore := len(docs) > limit
+	if hasMore {
+		docs = docs[:limit]
+	}
+
+	msgs := make([]domain.Message, len(docs))
+	for i, d := range docs {
+		msgs[i] = toMessage(d)
+	}
+	return msgs, hasMore, nil
+}
+
 func toMessage(d messageDoc) domain.Message {
 	var editedAt *time.Time
 	if d.EditedAt != nil {
@@ -459,6 +545,13 @@ func toMessage(d messageDoc) domain.Message {
 		utc := d.DeletedAt.UTC()
 		deletedAt = &utc
 	}
+	var attachments []domain.Attachment
+	if len(d.Attachments) > 0 {
+		attachments = make([]domain.Attachment, len(d.Attachments))
+		for i, a := range d.Attachments {
+			attachments[i] = domain.Attachment{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
+		}
+	}
 	return domain.Message{
 		EditedAt:         editedAt,
 		DeletedAt:        deletedAt,
@@ -466,9 +559,11 @@ func toMessage(d messageDoc) domain.Message {
 		ChannelID:        d.ChannelID,
 		ServerID:         d.ServerID,
 		AuthorID:         d.AuthorID,
+		AuthorName:       d.AuthorName,
 		Content:          d.Content,
 		CreatedAt:        d.CreatedAt.UTC(),
 		ClientMessageID:  d.ClientMessageID,
+		Attachments:      attachments,
 		Reactions:        toReactions(d.Reactions),
 		ReactionsVersion: d.ReactionsVersion,
 		Mentions:         toMentions(d.Mentions),

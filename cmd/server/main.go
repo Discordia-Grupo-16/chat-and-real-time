@@ -138,10 +138,15 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", transport.Livez)
 	mux.HandleFunc("/readyz", transport.Readyz(repository.MongoChecker{Client: client}, busClient))
+	cloudinaryURLPrefix := ""
+	if cfg.CloudinaryCloudName != "" {
+		cloudinaryURLPrefix = "https://res.cloudinary.com/" + cfg.CloudinaryCloudName + "/"
+	}
 	mux.HandleFunc("/ws", transport.WebSocket(hub,
 		transport.NewSubscriptionsOnConnect(projection, logger),
-		messageSend, logger, cfg.MaxMessageLength))
+		messageSend, logger, cfg.MaxMessageLength, cloudinaryURLPrefix))
 	mux.HandleFunc("GET /channels/{channelId}/messages", transport.Messages(projection, messageStore, logger))
+	mux.HandleFunc("GET /servers/{serverId}/messages/search", transport.SearchMessages(projection, projection, messageStore, logger))
 	mux.HandleFunc("PATCH /channels/{channelId}/messages/{messageId}",
 		transport.EditMessage(projection, messageStore, publisher, cfg.MaxMessageLength, logger,
 			transport.WithEditMentions(projection)))

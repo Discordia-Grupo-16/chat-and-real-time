@@ -157,6 +157,12 @@ func Messages(auth Authorization, store MessageHistoryStore, logger *slog.Logger
 	}
 }
 
+type attachmentResponse struct {
+	URL         string `json:"url"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"contentType"`
+}
+
 type messageResponse struct {
 	MessageID string    `json:"messageId"`
 	ChannelID string    `json:"channelId"`
@@ -165,8 +171,9 @@ type messageResponse struct {
 	Content   string    `json:"content"`
 	CreatedAt time.Time `json:"createdAt"`
 	// EditedAt es null mientras el mensaje nunca se editó (SCRUM-44).
-	EditedAt        *time.Time `json:"editedAt"`
-	ClientMessageID string     `json:"clientMessageId"`
+	EditedAt        *time.Time           `json:"editedAt"`
+	ClientMessageID string               `json:"clientMessageId"`
+	Attachments     []attachmentResponse `json:"attachments,omitempty"`
 	// Reactions es [] y no null para un mensaje sin reacciones (SCRUM-49).
 	Reactions        []realtime.Reaction `json:"reactions"`
 	ReactionsVersion int64               `json:"reactionsVersion"`
@@ -189,6 +196,10 @@ func toResponseSlice(msgs []domain.Message) []messageResponse {
 }
 
 func toMessageResponse(m domain.Message) messageResponse {
+	attachments := make([]attachmentResponse, len(m.Attachments))
+	for i, a := range m.Attachments {
+		attachments[i] = attachmentResponse{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
+	}
 	return messageResponse{
 		MessageID:        m.ID,
 		ChannelID:        m.ChannelID,
@@ -198,6 +209,7 @@ func toMessageResponse(m domain.Message) messageResponse {
 		CreatedAt:        m.CreatedAt,
 		EditedAt:         m.EditedAt,
 		ClientMessageID:  m.ClientMessageID,
+		Attachments:      attachments,
 		Reactions:        toReactionPayload(m.Reactions),
 		ReactionsVersion: m.ReactionsVersion,
 		Mentions:         toMentionsPayload(m.Mentions),

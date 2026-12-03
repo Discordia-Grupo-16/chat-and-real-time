@@ -338,6 +338,14 @@ func TestUIEvents_RoleDeleted_NoticesTheServerToRefetchRolesAndMembers(t *testin
 	assert.Empty(t, memBus.DeadLettered())
 }
 
+func TestUIEvents_RolesReordered_NoticesTheServerToRefetchRolesAndMembers(t *testing.T) {
+	rec, memBus := publishUI(t, &serversStub{}, uiEvent(t, bus.EventRolesReordered,
+		map[string]string{"serverId": serverID}))
+
+	assert.Equal(t, []notice{serverNotice(serverID, realtime.ResourceRoles, realtime.ResourceMembers)}, rec.snapshot())
+	assert.Empty(t, memBus.DeadLettered())
+}
+
 func TestUIEvents_ProfileUpdated_UserWithoutServers_OnlyNoticesTheUser(t *testing.T) {
 	rec, _ := publishUI(t, &serversStub{}, uiEvent(t, bus.EventProfileUpdated, map[string]string{"userId": userID}))
 
@@ -387,7 +395,9 @@ func TestUIEvents_InvalidPayload_IsDroppedWithoutRetriesAndSendsNothing(t *testi
 			map[string]string{"serverId": serverID, "fromUserId": uiOwnerID, "toUserId": "no-es-uuid"}),
 		"transferencia cambiada con un fromUserId inválido": uiEvent(t, bus.EventOwnershipTransferChanged,
 			map[string]string{"serverId": serverID, "fromUserId": "no-es-uuid", "toUserId": uiMemberID}),
-		"rol eliminado sin serverId": uiEvent(t, bus.EventRoleDeleted, map[string]string{"roleId": channelID}),
+		"rol eliminado sin serverId":             uiEvent(t, bus.EventRoleDeleted, map[string]string{"roleId": channelID}),
+		"roles reordenados sin serverId":         uiEvent(t, bus.EventRolesReordered, map[string]string{}),
+		"roles reordenados con serverId no uuid": uiEvent(t, bus.EventRolesReordered, map[string]string{"serverId": "no-es-uuid"}),
 	}
 	for name, event := range cases {
 		t.Run(name, func(t *testing.T) {

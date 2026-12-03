@@ -149,7 +149,7 @@ func TestWebSocket_OnConnect_SubscribesTheUserToTheirServers(t *testing.T) {
 		done:  make(chan struct{}),
 	}
 
-	srv := httptest.NewServer(transport.WebSocket(hub, onConnect, nil, discardLogger(), testMaxMessageLength))
+	srv := httptest.NewServer(transport.WebSocket(hub, onConnect, nil, discardLogger(), testMaxMessageLength, ""))
 	t.Cleanup(srv.Close)
 
 	conn, _, err := dialAs(t, srv, testUserID)
@@ -173,7 +173,7 @@ func TestWebSocket_UppercaseUserID_IsCanonicalized(t *testing.T) {
 	go hub.Run(context.Background())
 	servers := &serversStub{}
 
-	srv := httptest.NewServer(transport.WebSocket(hub, transport.NewSubscriptionsOnConnect(servers, discardLogger()), nil, discardLogger(), testMaxMessageLength))
+	srv := httptest.NewServer(transport.WebSocket(hub, transport.NewSubscriptionsOnConnect(servers, discardLogger()), nil, discardLogger(), testMaxMessageLength, ""))
 	t.Cleanup(srv.Close)
 
 	_, _, err := dialAs(t, srv, strings.ToUpper(testUserID))
@@ -188,7 +188,7 @@ func TestWebSocket_InvalidUserID_RejectsWithUnauthorized(t *testing.T) {
 	hub := realtime.NewHub()
 	go hub.Run(context.Background())
 
-	srv := httptest.NewServer(transport.WebSocket(hub, nil, nil, discardLogger(), testMaxMessageLength))
+	srv := httptest.NewServer(transport.WebSocket(hub, nil, nil, discardLogger(), testMaxMessageLength, ""))
 	t.Cleanup(srv.Close)
 
 	_, status, err := dialAs(t, srv, "no-es-un-uuid")
