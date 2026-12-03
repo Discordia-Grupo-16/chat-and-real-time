@@ -69,12 +69,12 @@ type messageSendOptionFunc func(*MessageSendHandler)
 
 func (f messageSendOptionFunc) applyMessageSend(h *MessageSendHandler) { f(h) }
 
-type bannedWordsOption struct {
+type BannedWordsOption struct {
 	checker BannedWordChecker
 }
 
-func (o bannedWordsOption) applyMessageSend(h *MessageSendHandler) { h.bannedWords = o.checker }
-func (o bannedWordsOption) applyEdit(c *editConfig)                { c.bannedWords = o.checker }
+func (o BannedWordsOption) applyMessageSend(h *MessageSendHandler) { h.bannedWords = o.checker }
+func (o BannedWordsOption) applyEdit(c *editConfig)                { c.bannedWords = o.checker }
 
 // WithReadStates hace que cada mensaje enviado deje leído el canal para su
 // autor (SCRUM-75). Sin esta opción el envío no toca el estado de lectura.
@@ -91,8 +91,8 @@ func WithMentions(resolver MentionResolver) MessageSendOption {
 
 // WithBannedWords rejects messages containing a word prohibited for the server,
 // both when sending and when editing.
-func WithBannedWords(checker BannedWordChecker) bannedWordsOption {
-	return bannedWordsOption{checker: checker}
+func WithBannedWords(checker BannedWordChecker) BannedWordsOption {
+	return BannedWordsOption{checker: checker}
 }
 
 // NewMessageSendHandler arma el handler.
