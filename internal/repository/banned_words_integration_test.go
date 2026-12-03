@@ -109,6 +109,24 @@ func TestBannedWordStore_ApplyBannedWord_EqualOccurredAtKeepsFirstEvent(t *testi
 	assertBannedWordDocument(t, db, "server-1", "word-1", "spam", true, occurredAt)
 }
 
+func TestBannedWordStore_ApplyBannedWord_NormalizesAccentsWhenStoringAndMatching(t *testing.T) {
+	store, db := bannedWordStoreForTest(t)
+	ctx := context.Background()
+	occurredAt := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
+
+	applied, err := store.ApplyBannedWord(ctx, "server-1", "word-1", "  Canción  ", true, occurredAt)
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	assertBannedWordDocument(t, db, "server-1", "word-1", "cancion", true, occurredAt)
+
+	for _, content := range []string{"canción!", "cancion!", "cancio\u0301n!"} {
+		contains, err := store.ContainsBannedWord(ctx, "server-1", content)
+		require.NoError(t, err)
+		assert.True(t, contains, "content %q should match the stored normalized word", content)
+	}
+}
+
 func assertBannedWordDocument(t *testing.T, db *mongo.Database, serverID, wordID, word string, prohibited bool, eventAt time.Time) {
 	t.Helper()
 

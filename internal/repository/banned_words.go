@@ -11,6 +11,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"golang.org/x/text/unicode/norm"
 )
 
 // BannedWordsCollection stores server-scoped prohibited words.
@@ -84,7 +85,7 @@ func (s *BannedWordStore) ContainsBannedWord(ctx context.Context, serverID, cont
 	}
 	defer cursor.Close(ctx)
 
-	content = strings.ToLower(content)
+	content = normalizeBannedWord(content)
 	for cursor.Next(ctx) {
 		var doc struct {
 			Word string `bson:"word"`
@@ -92,7 +93,7 @@ func (s *BannedWordStore) ContainsBannedWord(ctx context.Context, serverID, cont
 		if err := cursor.Decode(&doc); err != nil {
 			return false, fmt.Errorf("decode banned word: %w", err)
 		}
-		if containsBannedWord(content, doc.Word) {
+		if containsNormalizedBannedWord(content, normalizeBannedWord(doc.Word)) {
 			return true, nil
 		}
 	}
@@ -103,12 +104,22 @@ func (s *BannedWordStore) ContainsBannedWord(ctx context.Context, serverID, cont
 }
 
 func normalizeBannedWord(word string) string {
-	return strings.ToLower(strings.TrimSpace(word))
+	decomposed := norm.NFD.String(strings.ToLower(strings.TrimSpace(word)))
+	var normalized strings.Builder
+	normalized.Grow(len(decomposed))
+	for _, r := range decomposed {
+		if !unicode.Is(unicode.Mn, r) {
+			normalized.WriteRune(r)
+		}
+	}
+	return normalized.String()
 }
 
 func containsBannedWord(content, word string) bool {
-	content = strings.ToLower(content)
-	word = normalizeBannedWord(word)
+	return containsNormalizedBannedWord(normalizeBannedWord(content), normalizeBannedWord(word))
+}
+
+func containsNormalizedBannedWord(content, word string) bool {
 	if word == "" {
 		return false
 	}
