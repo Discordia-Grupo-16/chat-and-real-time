@@ -142,6 +142,8 @@ func uiEventsHandler(hub UIHub, servers UserServersReader, logger *slog.Logger) 
 			deliveries, err = serverReactivatedDeliveries(ctx, servers, event)
 		case EventReportCreated, EventReportReviewed:
 			deliveries, err = reportDeliveries(ctx, servers, event)
+		case EventAuditEntryRecorded:
+			deliveries, err = auditEntryDeliveries(ctx, servers, event)
 		default:
 			deliveries, err = translate(event)
 		}
@@ -227,6 +229,33 @@ func reportDeliveries(ctx context.Context, servers UserServersReader, event pubs
 	deliveries := make([]delivery, 0, len(moderators))
 	for _, userID := range moderators {
 		deliveries = append(deliveries, userNotice(userID, serverID, realtime.ResourceReports))
+	}
+	return deliveries, nil
+}
+
+// auditEntryDeliveries avisa auditLog a cada miembro con VIEW_AUDIT_LOG, uno
+// por uno con SendToUser. Nunca por BroadcastNotice: el afectado y los demás
+// miembros no tienen que enterarse de que la sanción quedó registrada. Si no
+// hay nadie con el bit no manda nada: la entrada queda guardada igual, y un
+// duplicado solo provoca una relectura.
+func auditEntryDeliveries(ctx context.Context, servers UserServersReader, event pubsub.Envelope) ([]delivery, error) {
+	var data struct {
+		ServerID string `json:"serverId"`
+	}
+	if err := event.UnmarshalData(&data); err != nil {
+		return nil, pubsub.Permanent(err)
+	}
+	serverID, err := canonicalID(event, "serverId", data.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	viewers, err := servers.MembersWithPermission(ctx, serverID, domain.PermissionViewAuditLog)
+	if err != nil {
+		return nil, fmt.Errorf("read audit log viewers of server %s: %w", serverID, err)
+	}
+	deliveries := make([]delivery, 0, len(viewers))
+	for _, userID := range viewers {
+		deliveries = append(deliveries, userNotice(userID, serverID, realtime.ResourceAuditLog))
 	}
 	return deliveries, nil
 }
