@@ -33,6 +33,11 @@ type Config struct {
 	MongoServerSelectionTimeout time.Duration
 	MongoOperationTimeout       time.Duration
 
+	// CloudinaryCloudName es el cloud name de Cloudinary. Las URLs de los
+	// adjuntos deben empezar con https://res.cloudinary.com/<CloudinaryCloudName>/.
+	// Si está vacío (desarrollo local) la validación de URL se omite.
+	CloudinaryCloudName string
+
 	// MaxMessageLength es CA4: el largo máximo de un mensaje, en runes, no
 	// en bytes (un emoji o una tilde no puede costarle al usuario más de un
 	// caracter de su límite). El servidor es la única autoridad sobre este
@@ -73,6 +78,8 @@ func Load() Config {
 		MongoConnectTimeout:         getEnvDuration("MONGO_CONNECT_TIMEOUT", 5*time.Second),
 		MongoServerSelectionTimeout: getEnvDuration("MONGO_SERVER_SELECTION_TIMEOUT", 5*time.Second),
 		MongoOperationTimeout:       getEnvDuration("MONGO_OPERATION_TIMEOUT", 10*time.Second),
+
+		CloudinaryCloudName: getEnv("CLOUDINARY_CLOUD_NAME", ""),
 
 		MaxMessageLength: getEnvInt("MAX_MESSAGE_LENGTH", 2000),
 

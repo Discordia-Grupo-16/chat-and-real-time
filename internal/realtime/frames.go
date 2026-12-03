@@ -82,16 +82,25 @@ const (
 // CHANNEL_NOT_FOUND y FORBIDDEN, la proyección de autorización de
 // SCRUM-137; INTERNAL_ERROR, una falla leyendo o escribiendo en Mongo.
 const (
-	ErrorCodeChannelNotFound = "CHANNEL_NOT_FOUND"
-	ErrorCodeForbidden       = "FORBIDDEN"
-	ErrorCodeMuted           = "MUTED" // silenciado por un moderador (SCRUM-71)
-	ErrorCodeEmptyMessage    = "EMPTY_MESSAGE"
-	ErrorCodeMessageTooLong  = "MESSAGE_TOO_LONG"
-	ErrorCodeInternal        = "INTERNAL_ERROR"
+	ErrorCodeChannelNotFound             = "CHANNEL_NOT_FOUND"
+	ErrorCodeForbidden                   = "FORBIDDEN"
+	ErrorCodeMuted                       = "MUTED" // silenciado por un moderador (SCRUM-71)
+	ErrorCodeEmptyMessage                = "EMPTY_MESSAGE"
+	ErrorCodeMessageTooLong              = "MESSAGE_TOO_LONG"
+	ErrorCodeInternal                    = "INTERNAL_ERROR"
+	ErrorCodeUnsupportedAttachmentFormat = "UNSUPPORTED_ATTACHMENT_FORMAT"
 	// ErrorCodeTooManyMentions es un mensaje con más de 20 usuarios o 5 roles
 	// distintos mencionados (SCRUM-47).
 	ErrorCodeTooManyMentions = "TOO_MANY_MENTIONS"
 )
+
+// AttachmentFrame es un archivo adjunto en un frame WebSocket. El cliente lo
+// construye con la URL devuelta por POST /files/upload en community (SCRUM-48).
+type AttachmentFrame struct {
+	URL         string `json:"url"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"contentType"`
+}
 
 // Mentions son las menciones ya resueltas de un mensaje (SCRUM-47), en la forma
 // de `components/schemas/Mentions` del contrato. Las dos listas viajan siempre,
@@ -106,10 +115,11 @@ type Mentions struct {
 // mensaje a un canal. Su forma es la de
 // `components/schemas/MessageSendFrame` en openapi.yaml.
 type MessageSendFrame struct {
-	Type            string `json:"type"`
-	ChannelID       string `json:"channelId"`
-	Content         string `json:"content"`
-	ClientMessageID string `json:"clientMessageId"`
+	Type            string            `json:"type"`
+	ChannelID       string            `json:"channelId"`
+	Content         string            `json:"content"`
+	ClientMessageID string            `json:"clientMessageId"`
+	Attachments     []AttachmentFrame `json:"attachments,omitempty"`
 }
 
 // MessageAckFrame le confirma al emisor, y solo a él, que su mensaje ya está
@@ -131,14 +141,15 @@ type MessageAckFrame struct {
 // es la de `components/schemas/MessageCreatedFrame` en openapi.yaml: el
 // payload del evento más el discriminador `type`.
 type MessageCreatedFrame struct {
-	Type            string    `json:"type"`
-	MessageID       string    `json:"messageId"`
-	ChannelID       string    `json:"channelId"`
-	ServerID        string    `json:"serverId"`
-	AuthorID        string    `json:"authorId"`
-	Content         string    `json:"content"`
-	CreatedAt       time.Time `json:"createdAt"`
-	ClientMessageID string    `json:"clientMessageId"`
+	Type            string            `json:"type"`
+	MessageID       string            `json:"messageId"`
+	ChannelID       string            `json:"channelId"`
+	ServerID        string            `json:"serverId"`
+	AuthorID        string            `json:"authorId"`
+	Content         string            `json:"content"`
+	CreatedAt       time.Time         `json:"createdAt"`
+	ClientMessageID string            `json:"clientMessageId"`
+	Attachments     []AttachmentFrame `json:"attachments,omitempty"`
 	// Mentions son las menciones que quedaron guardadas (SCRUM-47). El cliente
 	// resalta con ellas el mensaje; el aviso es el MentionFrame, aparte.
 	Mentions Mentions `json:"mentions"`

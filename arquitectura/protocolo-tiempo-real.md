@@ -34,9 +34,9 @@ emisora en su rol de suscriptora.
 
 | Frame | Dirección | Cuándo |
 | --- | --- | --- |
-| `MessageSendFrame` | cliente → servidor | El usuario manda un mensaje. |
+| `MessageSendFrame` | cliente → servidor | El usuario manda un mensaje. Incluye `attachments?: AttachmentFrame[]` con los archivos adjuntos (SCRUM-48): cada objeto lleva `url` (devuelta por `POST /api/v1/files/upload`), `filename` y `contentType`. |
 | `MessageAckFrame` | servidor → emisor | Justo después de persistir en Mongo, antes del round-trip por el bus. Confirma `clientMessageId` → `messageId`. |
-| `MessageCreatedFrame` | servidor → todas las conexiones de los miembros del servidor del canal, incluido el emisor (ver "Quién recibe qué") | Cuando la instancia recibe `chat.message.sent` del bus (para el emisor, es el mismo camino que para cualquier otro cliente — sin eco local). |
+| `MessageCreatedFrame` | servidor → todas las conexiones de los miembros del servidor del canal, incluido el emisor (ver "Quién recibe qué") | Cuando la instancia recibe `chat.message.sent` del bus (para el emisor, es el mismo camino que para cualquier otro cliente — sin eco local). Incluye `attachments?: AttachmentFrame[]` si el mensaje tenía adjuntos. |
 | `InvalidateFrame` | servidor → los suscriptos a un servidor, o todas las conexiones de un usuario (ver "Avisos de UI") | Cuando cambió algo de `community` o `identity` que el cliente tiene cargado. No lleva el dato: el cliente lo vuelve a pedir por HTTP. |
 | `ReadStateUpdatedFrame` | servidor → todas las conexiones del usuario (ver "Estado de lectura") | Cuando el usuario marcó algo como leído desde cualquiera de sus sesiones. Lleva el dato. |
 | `NotificationSettingsUpdatedFrame` | servidor → todas las conexiones del usuario (ver "Preferencias de notificación") | Cuando el usuario cambió o borró un ajuste de notificación desde cualquiera de sus sesiones. Lleva el dato. |
@@ -186,6 +186,9 @@ cliente vuelve a pedirlo por HTTP.
   los eventos del bus, con una cola por instancia, a avisos. La tabla de qué
   evento produce qué aviso está en el ADR-0017, y cada caso del archivo
   explica por qué va por el servidor o por el usuario. Un evento que no existe todavía no produce nada.
+  Por ejemplo, eliminar un rol (`community.role.deleted`) y reordenar la
+  jerarquía (`community.server.roles-reordered`) avisan `roles` y `members` a
+  todo el servidor.
 - **El frame no lleva el dato.** Si el dato es de `community` o `identity`,
   esos servicios siguen siendo la única fuente y por el bus no viaja nada
   personal. Los frames con datos (mensajes, lectura, voz) son los que tienen
@@ -400,6 +403,10 @@ nunca `null`.
    - `content` no vacío (CA2) → si no, `EMPTY_MESSAGE`.
    - `content` no excede `MAX_MESSAGE_LENGTH` (CA4) → si no,
      `MESSAGE_TOO_LONG` con `details.maxLength`.
+   - Cada adjunto en `attachments` tiene `contentType` en la lista permitida
+     (`image/jpeg`, `image/png`, `image/gif`, `image/webp`, `application/pdf`,
+     `text/plain`) → si no, `UNSUPPORTED_ATTACHMENT_FORMAT` (CA2 de SCRUM-48).
+     El tamaño se rechaza antes de llegar acá: lo valida `POST /api/v1/files/upload`.
    - `channelId` existe y no está borrado en la proyección local →
      si no, `CHANNEL_NOT_FOUND`.
    - El emisor es miembro activo del servidor dueño del canal (proyección
@@ -456,6 +463,7 @@ que se lee de Mongo, son iguales.
 | `MUTED` | El emisor tiene `SEND_MESSAGES` pero un moderador lo silenció y todavía no venció (SCRUM-71). El permiso no cambió, por eso no es `FORBIDDEN`. | No reintentable hasta que venza el silencio o lo levanten. |
 | `EMPTY_MESSAGE` | `content` vacío o solo espacios (CA2). | Reintentable con contenido no vacío. |
 | `MESSAGE_TOO_LONG` | `content` excede `MAX_MESSAGE_LENGTH` (CA4). | Reintentable recortando a `details.maxLength`. |
+| `UNSUPPORTED_ATTACHMENT_FORMAT` | Algún adjunto tiene `contentType` fuera de la lista permitida (CA2 de SCRUM-48). | Reintentable subiendo el archivo con un formato soportado. |
 | `TOO_MANY_MENTIONS` | El `content` menciona a más de 20 usuarios o 5 roles distintos (SCRUM-47). No se guarda nada. | Reintentable con menos menciones. |
 | `INTERNAL_ERROR` | Falla leyendo la proyección o persistiendo en Mongo. | Reintentable (mismo `clientMessageId`, ver idempotencia). |
 
