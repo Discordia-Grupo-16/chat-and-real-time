@@ -1120,7 +1120,7 @@ paths:
     get:
       summary: Leer las copias de los mensajes reportados
       description: >
-        "Reportar mensaje o usuario" (ADR-0020). Los reportes viven en
+        "Reportar mensaje o usuario" (ADR-0021). Los reportes viven en
         `community`; la copia del mensaje reportado la guarda `chat` al
         consumir `community.report.created`, porque el mensaje es suyo. La
         vista de pendientes de los moderadores pide primero los grupos a
@@ -1583,7 +1583,7 @@ components:
               Hoy: `servers`, `server`, `channels`, `permissions`, `members`,
               `bans`, `roles`, `profile`, `ownershipTransfers` y `reports`.
               `reports` les llega solo a los moderadores del servidor
-              (ADR-0020).
+              (ADR-0021).
         serverId:
           type: string
           description: >

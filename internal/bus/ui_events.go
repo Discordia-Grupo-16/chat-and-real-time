@@ -71,7 +71,7 @@ type UserServersReader interface {
 	ServerMembers(ctx context.Context, serverID string) ([]string, error)
 	MemberServers(ctx context.Context, userID string) ([]string, error)
 	// Moderators devuelve los miembros activos con MODERATE_MEMBERS: los
-	// únicos que reciben el aviso de los reportes (ADR-0020).
+	// únicos que reciben el aviso de los reportes (ADR-0021).
 	Moderators(ctx context.Context, serverID string) ([]string, error)
 }
 
@@ -203,7 +203,7 @@ func serverDeletedDeliveries(ctx context.Context, servers UserServersReader, eve
 }
 
 // reportDeliveries avisa reports a cada moderador del servidor, uno por uno
-// con SendToUser (ADR-0020). Nunca por BroadcastNotice: los demás miembros no
+// con SendToUser (ADR-0021). Nunca por BroadcastNotice: los demás miembros no
 // tienen que enterarse ni de que hubo actividad de reportes.
 func reportDeliveries(ctx context.Context, servers UserServersReader, event pubsub.Envelope) ([]delivery, error) {
 	var data struct {

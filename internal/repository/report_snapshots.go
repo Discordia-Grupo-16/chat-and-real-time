@@ -13,7 +13,7 @@ import (
 )
 
 // ReportSnapshotsCollection guarda la copia de cada mensaje reportado, una por
-// reporte, con el id del reporte de community como _id (ADR-0020).
+// reporte, con el id del reporte de community como _id (ADR-0021).
 const ReportSnapshotsCollection = "reportSnapshots"
 
 // ReportSnapshotsIndexes son los índices de la colección: {serverId,
