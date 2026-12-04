@@ -76,6 +76,9 @@ const (
 	// contador. Solo les llega a sus moderadores (ADR-0021).
 	ResourceReports = "reports"
 
+	// ResourceAuditLog es el registro de auditoría de moderación de un
+	// servidor. Solo les llega a quienes tienen VIEW_AUDIT_LOG.
+	ResourceAuditLog = "auditLog"
 	// ResourceIncidents es la lista de incidentes de identity.
 	ResourceIncidents = "incidents"
 )

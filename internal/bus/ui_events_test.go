@@ -18,6 +18,7 @@ import (
 	"github.com/Discordia-Grupo-16/pubsub/pubsubtest"
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 )
 
@@ -89,10 +90,20 @@ type serversStub struct {
 	asked         []string
 	askedForUsers []string
 	moderators    []string
+	auditViewers  []string
 }
 
-func (s *serversStub) Moderators(_ context.Context, _ string) ([]string, error) {
-	return s.moderators, s.err
+// MembersWithPermission devuelve moderators para MODERATE_MEMBERS y
+// auditViewers para VIEW_AUDIT_LOG, así cada test fija quién tiene qué bit.
+func (s *serversStub) MembersWithPermission(_ context.Context, _ string, permission int64) ([]string, error) {
+	switch permission {
+	case domain.PermissionModerateMembers:
+		return s.moderators, s.err
+	case domain.PermissionViewAuditLog:
+		return s.auditViewers, s.err
+	default:
+		return nil, s.err
+	}
 }
 
 func (s *serversStub) MemberServers(_ context.Context, userID string) ([]string, error) {

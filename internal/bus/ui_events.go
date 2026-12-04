@@ -8,6 +8,7 @@ import (
 
 	"github.com/Discordia-Grupo-16/pubsub"
 
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 )
 
@@ -15,6 +16,11 @@ import (
 // (ADR-0017). Los demás (EventChannelCreated, EventMemberJoined, EventServerDeleted, etc.) se
 // declaran en community.go.
 const (
+	// EventAuditEntryRecorded lo publica community después de registrar una
+	// acción de moderación en el registro de auditoría. Lleva
+	// { serverId, entryId, action }, sin el motivo del baneo.
+	EventAuditEntryRecorded = "community.audit-entry.recorded"
+
 	// EventServerCreated lo publica community al crear un servidor. Lleva
 	// { serverId, name, ownerId }.
 	EventServerCreated = "community.server.created"
@@ -81,9 +87,10 @@ type UserServersReader interface {
 	ActiveServers(ctx context.Context, userID string) ([]string, error)
 	ServerMembers(ctx context.Context, serverID string) ([]string, error)
 	MemberServers(ctx context.Context, userID string) ([]string, error)
-	// Moderators devuelve los miembros activos con MODERATE_MEMBERS: los
-	// únicos que reciben el aviso de los reportes (ADR-0021).
-	Moderators(ctx context.Context, serverID string) ([]string, error)
+	// MembersWithPermission devuelve los miembros activos de serverID cuyo
+	// bitmask tiene todos los bits de permission. community ya lo manda
+	// expandido para el owner y para ADMINISTRATOR.
+	MembersWithPermission(ctx context.Context, serverID string, permission int64) ([]string, error)
 }
 
 // SubscribeUIEvents registra el consumer que traduce los eventos de community
@@ -116,6 +123,7 @@ func SubscribeUIEvents(ctx context.Context, bus pubsub.Bus, hub UIHub, servers U
 			EventOwnershipTransferred, EventOwnershipTransferChanged,
 			EventRoleDeleted, EventRolesReordered,
 			EventReportCreated, EventReportReviewed,
+			EventAuditEntryRecorded,
 		},
 	}
 	if err := bus.Subscribe(ctx, spec, uiEventsHandler(hub, servers, logger)); err != nil {
@@ -151,6 +159,8 @@ func uiEventsHandler(hub UIHub, servers UserServersReader, logger *slog.Logger) 
 			deliveries, err = serverReactivatedDeliveries(ctx, servers, event)
 		case EventReportCreated, EventReportReviewed:
 			deliveries, err = reportDeliveries(ctx, servers, event)
+		case EventAuditEntryRecorded:
+			deliveries, err = auditEntryDeliveries(ctx, servers, event)
 		default:
 			deliveries, err = translate(event)
 		}
@@ -231,13 +241,40 @@ func reportDeliveries(ctx context.Context, servers UserServersReader, event pubs
 	if err != nil {
 		return nil, err
 	}
-	moderators, err := servers.Moderators(ctx, serverID)
+	moderators, err := servers.MembersWithPermission(ctx, serverID, domain.PermissionModerateMembers)
 	if err != nil {
 		return nil, fmt.Errorf("read moderators of server %s: %w", serverID, err)
 	}
 	deliveries := make([]delivery, 0, len(moderators))
 	for _, userID := range moderators {
 		deliveries = append(deliveries, userNotice(userID, serverID, realtime.ResourceReports))
+	}
+	return deliveries, nil
+}
+
+// auditEntryDeliveries avisa auditLog a cada miembro con VIEW_AUDIT_LOG, uno
+// por uno con SendToUser. Nunca por BroadcastNotice: el afectado y los demás
+// miembros no tienen que enterarse de que la sanción quedó registrada. Si no
+// hay nadie con el bit no manda nada: la entrada queda guardada igual, y un
+// duplicado solo provoca una relectura.
+func auditEntryDeliveries(ctx context.Context, servers UserServersReader, event pubsub.Envelope) ([]delivery, error) {
+	var data struct {
+		ServerID string `json:"serverId"`
+	}
+	if err := event.UnmarshalData(&data); err != nil {
+		return nil, pubsub.Permanent(err)
+	}
+	serverID, err := canonicalID(event, "serverId", data.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	viewers, err := servers.MembersWithPermission(ctx, serverID, domain.PermissionViewAuditLog)
+	if err != nil {
+		return nil, fmt.Errorf("read audit log viewers of server %s: %w", serverID, err)
+	}
+	deliveries := make([]delivery, 0, len(viewers))
+	for _, userID := range viewers {
+		deliveries = append(deliveries, userNotice(userID, serverID, realtime.ResourceAuditLog))
 	}
 	return deliveries, nil
 }

@@ -582,25 +582,27 @@ func (s *ProjectionStore) MemberServers(ctx context.Context, userID string) ([]s
 	})
 }
 
-// Moderators devuelve los miembros activos de serverID que tienen
-// MODERATE_MEMBERS: a ellos les llega el aviso de los reportes (ADR-0021).
-// community ya manda resuelto el bit para el owner y para ADMINISTRATOR.
-func (s *ProjectionStore) Moderators(ctx context.Context, serverID string) ([]string, error) {
+// MembersWithPermission devuelve los miembros activos de serverID cuyo
+// bitmask tiene todos los bits de permission. Los avisos que no son para todo
+// el servidor salen de acá: los reportes van a MODERATE_MEMBERS (ADR-0021) y
+// el registro de auditoría a VIEW_AUDIT_LOG. community ya manda resueltos los
+// bits para el owner y para ADMINISTRATOR.
+func (s *ProjectionStore) MembersWithPermission(ctx context.Context, serverID string, permission int64) ([]string, error) {
 	cursor, err := s.memberships.Find(ctx, bson.D{
 		{Key: "serverId", Value: serverID},
 		{Key: "status", Value: string(domain.MembershipActive)},
 		{Key: "permissions", Value: bson.D{
-			{Key: "$bitsAllSet", Value: domain.PermissionModerateMembers},
+			{Key: "$bitsAllSet", Value: permission},
 		}},
 	}, options.Find().SetProjection(bson.D{{Key: "userId", Value: 1}}))
 	if err != nil {
-		return nil, fmt.Errorf("find moderators of server %s: %w", serverID, err)
+		return nil, fmt.Errorf("find members of server %s with permission %d: %w", serverID, permission, err)
 	}
 	var docs []struct {
 		UserID string `bson:"userId"`
 	}
 	if err := cursor.All(ctx, &docs); err != nil {
-		return nil, fmt.Errorf("decode moderators of server %s: %w", serverID, err)
+		return nil, fmt.Errorf("decode members of server %s with permission %d: %w", serverID, permission, err)
 	}
 	userIDs := make([]string, 0, len(docs))
 	for _, doc := range docs {

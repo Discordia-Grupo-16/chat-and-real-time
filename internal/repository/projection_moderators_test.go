@@ -31,19 +31,19 @@ func activeWith(t *testing.T, store *repository.ProjectionStore, serverID string
 	return userID
 }
 
-func TestModeratorsIncludesOwnerAndAdministrator(t *testing.T) {
+func TestMembersWithPermissionIncludesOwnerAndAdministrator(t *testing.T) {
 	store := projectionForTest(t)
 	serverID := uuid.NewString()
 	owner := activeWith(t, store, serverID, allPermissions)
 	moderator := activeWith(t, store, serverID, viewChannel|moderateMembers)
 
-	got, err := store.Moderators(context.Background(), serverID)
+	got, err := store.MembersWithPermission(context.Background(), serverID, moderateMembers)
 
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{owner, moderator}, got)
 }
 
-func TestModeratorsExcludesMembersWithoutBitAndLeft(t *testing.T) {
+func TestMembersWithPermissionExcludesMembersWithoutBitAndLeft(t *testing.T) {
 	store := projectionForTest(t)
 	ctx := context.Background()
 	serverID := uuid.NewString()
@@ -53,10 +53,27 @@ func TestModeratorsExcludesMembersWithoutBitAndLeft(t *testing.T) {
 	require.NoError(t, err)
 	activeWith(t, store, uuid.NewString(), moderateMembers)
 
-	got, err := store.Moderators(ctx, serverID)
+	got, err := store.MembersWithPermission(ctx, serverID, moderateMembers)
 
 	require.NoError(t, err)
 	assert.Empty(t, got)
+}
+
+func TestMembersWithPermissionFiltersByTheGivenBit(t *testing.T) {
+	store := projectionForTest(t)
+	ctx := context.Background()
+	serverID := uuid.NewString()
+	owner := activeWith(t, store, serverID, allPermissions)
+	viewer := activeWith(t, store, serverID, viewChannel|domain.PermissionViewAuditLog)
+	activeWith(t, store, serverID, viewChannel|moderateMembers)
+	gone := activeWith(t, store, serverID, domain.PermissionViewAuditLog)
+	_, err := store.ApplyMembership(ctx, membership(serverID, gone, domain.MembershipLeft), t2)
+	require.NoError(t, err)
+
+	got, err := store.MembersWithPermission(ctx, serverID, domain.PermissionViewAuditLog)
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{owner, viewer}, got)
 }
 
 func TestServerDeletedRemovesReportSnapshots(t *testing.T) {

@@ -242,7 +242,7 @@ func (p *projectionRecorder) MemberServers(context.Context, string) ([]string, e
 	return nil, nil
 }
 
-func (p *projectionRecorder) Moderators(context.Context, string) ([]string, error) {
+func (p *projectionRecorder) MembersWithPermission(context.Context, string, int64) ([]string, error) {
 	return nil, nil
 }
 
