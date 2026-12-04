@@ -17,10 +17,10 @@ import (
 // publishableSources es la lista de fuentes que un miembro puede publicar.
 // Es la única: la usan el token (Sign) y el permiso que se devuelve en caliente
 // (SetPublishPermission), así agregar una fuente acá la agrega en los dos.
-var publishableSources = []string{"microphone"}
+var publishableSources = []string{"microphone", "camera"}
 
 // Signer firma tokens de LiveKit que solo permiten unirse a una sala y
-// publicar el micrófono.
+// publicar el micrófono y la cámara.
 type Signer struct {
 	apiKey    string
 	apiSecret string

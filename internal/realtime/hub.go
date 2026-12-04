@@ -38,12 +38,20 @@ import (
 //
 // Además de broadcast y suscripciones, el hub cierra las conexiones de un
 // usuario a pedido del bus (CloseUser), con el código de cierre que le pasen.
+//
+// Para la presencia (SCRUM-27) avisa cuándo cambian las conexiones de un
+// usuario (OnConnectionsChanged) y cuenta cuántas tiene cada uno
+// (ConnectionCounts, UserConnections). También guarda qué conexiones avisaron
+// inactividad (SetIdle, IdleUsers).
 type Hub struct {
 	registerCh   chan *Conn
 	unregisterCh chan *Conn
 	subscribeCh  chan subscription
 	userSubCh    chan userSubscription
 	hasUserCh    chan hasUserQuery
+	countsCh     chan countsQuery
+	idleCh       chan idleRequest
+	idleUsersCh  chan chan map[string]bool
 	closeUserCh  chan closeUserRequest
 	broadcastCh  chan broadcastMsg
 	userCastCh   chan userCastMsg
@@ -51,6 +59,9 @@ type Hub struct {
 	shutdownCh   chan chan struct{}
 
 	wg sync.WaitGroup
+
+	// onChange se fija antes de Run y no cambia: se lee sin lock.
+	onChange func(userID string)
 
 	conns         map[*Conn]struct{}
 	servers       map[string]map[*Conn]struct{}
@@ -76,6 +87,17 @@ type hasUserQuery struct {
 	resp   chan bool
 }
 
+type countsQuery struct {
+	userID string // vacío: todos los usuarios conectados
+	resp   chan map[string]int
+}
+
+type idleRequest struct {
+	conn *Conn
+	idle bool
+	resp chan bool // si el valor cambió
+}
+
 type closeUserRequest struct {
 	userID       string
 	openedBefore time.Time
@@ -88,6 +110,7 @@ type broadcastMsg struct {
 	serverID string
 	payload  []byte
 	notices  bool
+	all      bool
 }
 
 type userCastMsg struct {
@@ -109,6 +132,9 @@ func NewHub() *Hub {
 		subscribeCh:   make(chan subscription),
 		userSubCh:     make(chan userSubscription),
 		hasUserCh:     make(chan hasUserQuery),
+		countsCh:      make(chan countsQuery),
+		idleCh:        make(chan idleRequest),
+		idleUsersCh:   make(chan chan map[string]bool),
 		closeUserCh:   make(chan closeUserRequest),
 		broadcastCh:   make(chan broadcastMsg),
 		userCastCh:    make(chan userCastMsg),
@@ -156,6 +182,17 @@ func (h *Hub) Run(ctx context.Context) {
 			}
 		case q := <-h.hasUserCh:
 			q.resp <- len(h.users[q.userID]) > 0
+		case q := <-h.countsCh:
+			q.resp <- h.countConnections(q.userID)
+		case req := <-h.idleCh:
+			_, open := h.conns[req.conn]
+			changed := open && req.conn.idle != req.idle
+			if changed {
+				req.conn.idle = req.idle
+			}
+			req.resp <- changed
+		case resp := <-h.idleUsersCh:
+			resp <- h.idleUsers()
 		case req := <-h.closeUserCh:
 			closed := 0
 			for c := range h.users[req.userID] {
@@ -170,6 +207,16 @@ func (h *Hub) Run(ctx context.Context) {
 			}
 			req.resp <- closed
 		case msg := <-h.broadcastCh:
+			if msg.all {
+				for c := range h.conns {
+					select {
+					case c.send <- msg.payload:
+					default:
+						h.closeConn(c)
+					}
+				}
+				continue
+			}
 			index := h.servers
 			if msg.notices {
 				index = h.noticeServers
@@ -215,6 +262,31 @@ func (h *Hub) Run(ctx context.Context) {
 			close(ack)
 		}
 	}
+}
+
+func (h *Hub) countConnections(userID string) map[string]int {
+	if userID != "" {
+		return map[string]int{userID: len(h.users[userID])}
+	}
+	counts := make(map[string]int, len(h.users))
+	for id, conns := range h.users {
+		counts[id] = len(conns)
+	}
+	return counts
+}
+
+func (h *Hub) idleUsers() map[string]bool {
+	idle := make(map[string]bool)
+	for userID, conns := range h.users {
+		all := true
+		for c := range conns {
+			all = all && c.idle
+		}
+		if all {
+			idle[userID] = true
+		}
+	}
+	return idle
 }
 
 func (h *Hub) subscribe(serverID string, c *Conn, notices bool) {
@@ -283,6 +355,7 @@ func removeFrom(index map[string]map[*Conn]struct{}, key string, c *Conn) {
 func (h *Hub) Register(c *Conn) {
 	h.wg.Add(1)
 	h.registerCh <- c
+	h.notifyChange(c.userID)
 }
 
 // Unregister saca a c del hub. La llama el read pump de la conexión una
@@ -291,6 +364,65 @@ func (h *Hub) Register(c *Conn) {
 func (h *Hub) Unregister(c *Conn) {
 	defer h.wg.Done()
 	h.unregisterCh <- c
+	h.notifyChange(c.userID)
+}
+
+// OnConnectionsChanged fija la función a la que se avisa cada vez que se
+// registra o se desregistra una conexión de un usuario, o una cambia su
+// inactividad (SetIdle). Hay que llamarla antes
+// de Run. fn corre en la goroutine de la conexión, no en la del hub, así que
+// puede consultarle al hub, pero no tiene que bloquear.
+//
+// Las conexiones que cierra el hub por su cuenta (cliente lento, CloseUser,
+// Shutdown) también avisan: su read pump termina y llama a Unregister.
+func (h *Hub) OnConnectionsChanged(fn func(userID string)) {
+	h.onChange = fn
+}
+
+func (h *Hub) notifyChange(userID string) {
+	if h.onChange != nil && userID != "" {
+		h.onChange(userID)
+	}
+}
+
+// ConnectionCounts devuelve cuántas conexiones abiertas tiene en esta
+// instancia cada usuario conectado.
+func (h *Hub) ConnectionCounts() map[string]int {
+	return h.queryCounts("")
+}
+
+// UserConnections devuelve cuántas conexiones abiertas tiene userID en esta
+// instancia.
+func (h *Hub) UserConnections(userID string) int {
+	if userID == "" {
+		return 0
+	}
+	return h.queryCounts(userID)[userID]
+}
+
+func (h *Hub) queryCounts(userID string) map[string]int {
+	resp := make(chan map[string]int, 1)
+	h.countsCh <- countsQuery{userID: userID, resp: resp}
+	return <-resp
+}
+
+// SetIdle anota si el cliente de c está inactivo (frame presence.activity) y,
+// si el valor cambió, avisa igual que cuando cambian las conexiones. Una
+// conexión nueva arranca activa. Si el hub ya cerró c, no hace nada.
+func (h *Hub) SetIdle(c *Conn, idle bool) {
+	resp := make(chan bool, 1)
+	h.idleCh <- idleRequest{conn: c, idle: idle, resp: resp}
+	if <-resp {
+		h.notifyChange(c.userID)
+	}
+}
+
+// IdleUsers devuelve los usuarios que tienen todas sus conexiones en esta
+// instancia inactivas.
+func (h *Hub) IdleUsers() map[string]bool {
+	resp := make(chan map[string]bool, 1)
+	h.idleUsersCh <- resp
+	return <-resp
 }
 
 // Subscribe agrega a c al conjunto de conexiones que reciben los Broadcast
@@ -384,6 +516,12 @@ func (h *Hub) UnsubscribeUserNotices(userID, serverID string) {
 // serverID: todos los miembros activos, tengan o no VIEW_CHANNEL.
 func (h *Hub) BroadcastNotice(serverID string, payload []byte) {
 	h.broadcastCh <- broadcastMsg{serverID: serverID, payload: payload, notices: true}
+}
+
+// BroadcastAll encola payload para todas las conexiones abiertas en esta
+// instancia, sin depender de suscripciones a servidores.
+func (h *Hub) BroadcastAll(payload []byte) {
+	h.broadcastCh <- broadcastMsg{payload: payload, all: true}
 }
 
 // Shutdown cierra cada conexión abierta con un cierre WebSocket ordenado

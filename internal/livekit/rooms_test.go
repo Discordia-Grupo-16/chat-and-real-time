@@ -252,7 +252,7 @@ func TestRoomAdmin_SetPublishPermission(t *testing.T) {
 			permission: voice.PublishPermission{RoomName: testRoomName, Identity: testUserID, CanPublish: true},
 			expectedPermission: &livekit.ParticipantPermission{
 				CanSubscribe: true, CanPublish: true, CanPublishData: false,
-				CanPublishSources: []livekit.TrackSource{livekit.TrackSource_MICROPHONE},
+				CanPublishSources: []livekit.TrackSource{livekit.TrackSource_MICROPHONE, livekit.TrackSource_CAMERA},
 			},
 			expectedAttributes: map[string]string{domain.VoiceMutedUntilAttribute: ""},
 		},
@@ -263,7 +263,7 @@ func TestRoomAdmin_SetPublishPermission(t *testing.T) {
 			},
 			expectedPermission: &livekit.ParticipantPermission{
 				CanSubscribe: true, CanPublish: true,
-				CanPublishSources: []livekit.TrackSource{livekit.TrackSource_MICROPHONE},
+				CanPublishSources: []livekit.TrackSource{livekit.TrackSource_MICROPHONE, livekit.TrackSource_CAMERA},
 			},
 			expectedAttributes: map[string]string{domain.VoiceMutedUntilAttribute: ""},
 		},
@@ -282,7 +282,7 @@ func TestRoomAdmin_SetPublishPermission(t *testing.T) {
 			errors:     map[string]twirp.ErrorCode{"UpdateParticipant": twirp.Unavailable},
 			expectedPermission: &livekit.ParticipantPermission{
 				CanSubscribe: true, CanPublish: true,
-				CanPublishSources: []livekit.TrackSource{livekit.TrackSource_MICROPHONE},
+				CanPublishSources: []livekit.TrackSource{livekit.TrackSource_MICROPHONE, livekit.TrackSource_CAMERA},
 			},
 			expectedAttributes: map[string]string{domain.VoiceMutedUntilAttribute: ""},
 			expectErr:          true,
