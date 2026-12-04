@@ -433,7 +433,7 @@ paths:
         este proxy). El gateway no interpreta el contenido de los frames.
 
         Una vez abierto el socket, los frames que viajan por él son
-        `MessageSendFrame` (cliente → servidor) y
+        `MessageSendFrame` y `PresenceActivityFrame` (cliente → servidor) y
         `MessageAckFrame` / `MessageCreatedFrame` / `MessageUpdatedFrame` /
         `MessageDeletedFrame` / `MentionFrame` / `InvalidateFrame` / `ReadStateUpdatedFrame` / `NotificationSettingsUpdatedFrame` / `ErrorFrame` (servidor → cliente). Un cliente ignora los frames de
         un `type` que no conoce, así que sumar frames no rompe a los viejos. Ver
@@ -442,10 +442,12 @@ paths:
 
         Frames que `chat` envía por esta conexión además de los mensajes:
         `VoiceParticipantsUpdatedFrame` (`voice-participants.updated`,
-        SCRUM-54), cuando cambia quién está conectado a un canal de voz; y
+        SCRUM-54), cuando cambia quién está conectado a un canal de voz;
         `NotificationSettingsUpdatedFrame` (`notification-settings.updated`,
         SCRUM-78), a las sesiones del propio usuario cuando cambia una de sus
-        preferencias de notificación.
+        preferencias de notificación; y `PresenceFrame` (`presence`,
+        SCRUM-27), cuando cambia el estado de actividad de alguien con quien se
+        comparte un servidor.
 
         Menciones (SCRUM-47): el cliente escribe las marcas dentro del
         `content` (`<@userId>`, `<@&roleId>` y `@everyone`, ver `Mentions`) y
@@ -846,6 +848,96 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
+  /servers/{serverId}/presence:
+    get:
+      summary: Estado de actividad de los miembros de un servidor
+      description: >
+        SCRUM-27. Foto inicial al abrir un servidor y relectura al reconectar:
+        los frames `presence` perdidos no se reenvían. Alcanza con ser miembro
+        activo (no pide `VIEW_CHANNEL`). Devuelve solo los miembros que no
+        están desconectados, incluido el propio usuario: uno ausente de la
+        lista está `offline`, y un invisible no aparece.
+      operationId: getServerPresence
+      parameters:
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/ServerId"
+      responses:
+        "200":
+          description: Miembros del servidor que no están desconectados.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/MemberPresence"
+        "400":
+          description: "`serverId` no es un UUID."
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: El usuario no es miembro activo del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /users/me/presence:
+    put:
+      summary: Fijar o quitar el estado manual del usuario
+      description: >
+        SCRUM-27, CA3. Fija "No molestar" (`dnd`) o "Invisible" (`invisible`),
+        o vuelve al automático con `null`. El manual no se pisa con lo
+        automático y sobrevive a la desconexión. Es idempotente: se publica
+        `chat.presence.changed` solo si el estado derivado cambia.
+      operationId: setMyPresence
+      parameters:
+        - $ref: "#/components/parameters/XUserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetPresenceRequest"
+      responses:
+        "204":
+          description: Estado manual guardado.
+        "400":
+          description: El body no es JSON, falta `manual` o su valor no es `dnd`, `invisible` ni `null`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /users/me/read-all:
     put:
@@ -1786,6 +1878,68 @@ components:
         deletedAt:
           type: string
           format: date-time
+
+    PresenceFrame:
+      type: object
+      description: >
+        Servidor → todo miembro activo que comparte un servidor con el usuario,
+        cuando cambia su estado derivado (SCRUM-27). Puede llegar repetido si
+        comparten varios. El cliente aplica un estado solo si su `updatedAt` es
+        más nuevo que el que ya tiene para ese usuario.
+      required: [type, userId, status, updatedAt]
+      properties:
+        type:
+          type: string
+          enum: [presence]
+        userId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          description: Un usuario invisible se informa como `offline`.
+          enum: [online, idle, dnd, offline]
+        updatedAt:
+          type: string
+          format: date-time
+
+    PresenceActivityFrame:
+      type: object
+      description: >
+        Cliente → servidor (SCRUM-27, CA2). `idle: true` al quedar inactivo o
+        pasar a segundo plano, `idle: false` al volver. Vale para la conexión
+        que lo manda: el usuario está ausente solo si lo están todas. Una
+        conexión nueva arranca activa. No tiene respuesta.
+      required: [type, idle]
+      properties:
+        type:
+          type: string
+          enum: [presence.activity]
+        idle:
+          type: boolean
+
+    MemberPresence:
+      type: object
+      required: [userId, status, updatedAt]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          description: Un usuario invisible se informa como `offline`.
+          enum: [online, idle, dnd, offline]
+        updatedAt:
+          type: string
+          format: date-time
+
+    SetPresenceRequest:
+      type: object
+      required: [manual]
+      properties:
+        manual:
+          type: string
+          enum: [dnd, invisible]
+          nullable: true
 
     MessageReactionsFrame:
       type: object

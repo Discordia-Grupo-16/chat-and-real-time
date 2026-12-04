@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -131,4 +132,12 @@ func TestConfig_VoiceEnabled(t *testing.T) {
 			assert.Equal(t, tt.want, tt.cfg().VoiceEnabled())
 		})
 	}
+}
+
+func TestLoad_GeneratesADistinctInstanceIDPerStart(t *testing.T) {
+	first, second := Load(), Load()
+
+	_, err := uuid.Parse(first.InstanceID)
+	assert.NoError(t, err)
+	assert.NotEqual(t, first.InstanceID, second.InstanceID)
 }
