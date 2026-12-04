@@ -59,7 +59,7 @@ func TestSigner_Sign(t *testing.T) {
 			assert.True(t, *video.CanSubscribe)
 			require.NotNil(t, video.CanPublish)
 			assert.True(t, *video.CanPublish)
-			assert.Equal(t, []string{"microphone"}, video.CanPublishSources)
+			assert.Equal(t, []string{"microphone", "camera"}, video.CanPublishSources)
 			require.NotNil(t, video.CanPublishData, "canPublishData tiene que ir en false explícito")
 			assert.False(t, *video.CanPublishData)
 			assert.Nil(t, video.CanUpdateOwnMetadata)
@@ -71,6 +71,7 @@ func TestSigner_Sign(t *testing.T) {
 
 // Un miembro silenciado (SCRUM-71) recibe un token que deja unirse y escuchar y
 // nada más: CanPublish en false explícito y CanPublishSources vacío (N9).
+// Tampoco le deja publicar la cámara (SCRUM-59, C1): la lista vacía las cubre todas.
 func TestSigner_SignWithoutPublishing(t *testing.T) {
 	t.Parallel()
 	signer := NewSigner(testAPIKey, testAPISecret, testPublicURL, time.Minute)

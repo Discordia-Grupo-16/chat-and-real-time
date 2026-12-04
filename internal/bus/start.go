@@ -14,6 +14,7 @@ type Hub interface {
 	Broadcaster
 	NoticeBroadcaster
 	UserSender
+	AllSender
 	ConnectedUsers
 	UserCloser
 }
@@ -59,6 +60,8 @@ type Projection interface {
 //   - chat.report-snapshots, cola compartida: guarda en snapshots la copia de
 //     cada mensaje reportado, leído de messages (ADR-0021). Solo si snapshots
 //     no es nil.
+//   - chat.presence.changed, cola por instancia: lleva el estado de actividad
+//     a los miembros de hub que comparten un servidor con el usuario.
 //
 // Falla si el broker no está disponible: un servicio de tiempo real que
 // arranca sin bus no entrega nada, y conviene enterarse al arrancar y no con
@@ -66,7 +69,11 @@ type Projection interface {
 //
 // Devuelve el cliente para que el caller lo cierre en el shutdown y para
 // armar el Publisher sobre él.
-func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAccessCutter, messages SnapshotMessages, snapshots SnapshotWriter, logger *slog.Logger) (*pubsub.Client, error) {
+func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAccessCutter, messages SnapshotMessages, snapshots SnapshotWriter, logger *slog.Logger, bannedWords BannedWordProjection) (*pubsub.Client, error) {
+	if bannedWords == nil {
+		return nil, fmt.Errorf("banned word projection is not configured")
+	}
+
 	cfg, err := pubsub.LoadConfig()
 	if err != nil {
 		return nil, fmt.Errorf("load pubsub config: %w", err)
@@ -93,7 +100,7 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 		_ = client.Close()
 		return nil, err
 	}
-	if err := SubscribeCommunityProjection(ctx, client, CommunityProjectionQueue(cfg.ServiceName), proj, logger); err != nil {
+	if err := SubscribeCommunityProjection(ctx, client, CommunityProjectionQueue(cfg.ServiceName), proj, logger, bannedWords); err != nil {
 		_ = client.Close()
 		return nil, err
 	}
@@ -133,6 +140,11 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 	}
 
 	if err := SubscribeNotificationSettings(ctx, client, hub, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+
+	if err := SubscribePresence(ctx, client, hub, proj, logger); err != nil {
 		_ = client.Close()
 		return nil, err
 	}

@@ -1,6 +1,7 @@
 package realtime
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -79,6 +80,16 @@ func ValidateContent(content string, maxLength int) (reason string, ok bool) {
 	return errorMessage(code, details), false
 }
 
+// parsePresenceActivity lee un PresenceActivityFrame. ok=false si no es JSON
+// válido o `idle` falta o no es booleano: el frame se ignora.
+func parsePresenceActivity(payload []byte) (idle, ok bool) {
+	var frame PresenceActivityFrame
+	if err := json.Unmarshal(payload, &frame); err != nil || frame.Idle == nil {
+		return false, false
+	}
+	return *frame.Idle, true
+}
+
 // errorMessage arma el mensaje humano de ErrorFrame.error.message para un
 // código de error.
 func errorMessage(code string, details *ErrorDetails) string {
@@ -93,6 +104,8 @@ func errorMessage(code string, details *ErrorDetails) string {
 		return "no sos miembro del servidor de este canal"
 	case ErrorCodeMuted:
 		return "estás silenciado en este servidor"
+	case ErrorCodeBannedWord:
+		return "el mensaje contiene una palabra prohibida en este servidor"
 	case ErrorCodeTooManyMentions:
 		return "un mensaje puede mencionar como máximo a 20 usuarios y 5 roles distintos"
 	case ErrorCodeInternal:

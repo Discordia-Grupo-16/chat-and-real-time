@@ -3,8 +3,8 @@ package realtime
 import "time"
 
 const (
-	// FrameTypeMessageSend es el discriminador de MessageSendFrame, el
-	// único frame que manda un cliente (protocolo-tiempo-real.md).
+	// FrameTypeMessageSend es el discriminador de MessageSendFrame
+	// (protocolo-tiempo-real.md).
 	FrameTypeMessageSend = "message.send"
 
 	// FrameTypeMessageAck es el discriminador de MessageAckFrame.
@@ -79,18 +79,22 @@ const (
 	// ResourceAuditLog es el registro de auditoría de moderación de un
 	// servidor. Solo les llega a quienes tienen VIEW_AUDIT_LOG.
 	ResourceAuditLog = "auditLog"
+	// ResourceIncidents es la lista de incidentes de identity.
+	ResourceIncidents = "incidents"
 )
 
 // Códigos de ErrorFrame.error.code, del contrato en openapi.yaml.
 // EMPTY_MESSAGE y MESSAGE_TOO_LONG los emite la validación de SCRUM-136;
 // CHANNEL_NOT_FOUND y FORBIDDEN, la proyección de autorización de
-// SCRUM-137; INTERNAL_ERROR, una falla leyendo o escribiendo en Mongo.
+// SCRUM-137; BANNED_WORD, la moderación del servidor; INTERNAL_ERROR, una
+// falla leyendo o escribiendo en Mongo.
 const (
 	ErrorCodeChannelNotFound             = "CHANNEL_NOT_FOUND"
 	ErrorCodeForbidden                   = "FORBIDDEN"
 	ErrorCodeMuted                       = "MUTED" // silenciado por un moderador (SCRUM-71)
 	ErrorCodeEmptyMessage                = "EMPTY_MESSAGE"
 	ErrorCodeMessageTooLong              = "MESSAGE_TOO_LONG"
+	ErrorCodeBannedWord                  = "BANNED_WORD"
 	ErrorCodeInternal                    = "INTERNAL_ERROR"
 	ErrorCodeUnsupportedAttachmentFormat = "UNSUPPORTED_ATTACHMENT_FORMAT"
 	// ErrorCodeTooManyMentions es un mensaje con más de 20 usuarios o 5 roles
@@ -115,8 +119,7 @@ type Mentions struct {
 	Everyone bool     `json:"everyone"`
 }
 
-// MessageSendFrame es lo único que manda un cliente: el pedido de enviar un
-// mensaje a un canal. Su forma es la de
+// MessageSendFrame es el pedido de un cliente de enviar un mensaje a un canal. Su forma es la de
 // `components/schemas/MessageSendFrame` en openapi.yaml.
 type MessageSendFrame struct {
 	Type            string            `json:"type"`
@@ -262,6 +265,32 @@ type ReadStateUpdatedFrame struct {
 	Type   string           `json:"type"`
 	UserID string           `json:"userId"`
 	States []ReadStateEntry `json:"states"`
+}
+
+// FrameTypePresenceActivity es el discriminador de PresenceActivityFrame.
+const FrameTypePresenceActivity = "presence.activity"
+
+// PresenceActivityFrame lo manda un cliente para avisar que quedó inactivo o
+// que volvió (SCRUM-27). Vale para la conexión que lo manda. Forma:
+// `components/schemas/PresenceActivityFrame` en openapi.yaml.
+type PresenceActivityFrame struct {
+	Type string `json:"type"`
+	// Idle es un puntero para distinguir un false de un campo que falta.
+	Idle *bool `json:"idle"`
+}
+
+// FrameTypePresence es el discriminador de PresenceFrame.
+const FrameTypePresence = "presence"
+
+// PresenceFrame cuenta que cambió el estado de actividad de un usuario
+// (SCRUM-27). Lleva el dato y no es un invalidate, porque la presencia es de
+// chat (ADR-0017). El cliente lo aplica solo si UpdatedAt es más nuevo que el
+// que ya tiene. Forma: `components/schemas/PresenceFrame` en openapi.yaml.
+type PresenceFrame struct {
+	Type      string    `json:"type"`
+	UserID    string    `json:"userId"`
+	Status    string    `json:"status"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // NotificationSettingEntry es un ajuste de notificación de un usuario (SCRUM-77
