@@ -18,6 +18,7 @@ import (
 
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/transport"
 )
 
@@ -38,7 +39,7 @@ type memEditStore struct {
 	calls   int
 }
 
-func (s *memEditStore) Edit(_ context.Context, channelID, messageID, authorID, content string, now time.Time) (domain.Message, bool, error) {
+func (s *memEditStore) Edit(_ context.Context, channelID, messageID, authorID, content string, mentions domain.Mentions, now time.Time) (domain.Message, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
@@ -56,6 +57,7 @@ func (s *memEditStore) Edit(_ context.Context, channelID, messageID, authorID, c
 	}
 	at := now.UTC().Truncate(time.Millisecond)
 	s.msg.Content = content
+	s.msg.Mentions = mentions
 	s.msg.EditedAt = &at
 	return s.msg, true, nil
 }
@@ -83,12 +85,12 @@ func ownMessage() *memEditStore {
 	}}
 }
 
-func patchMessage(t *testing.T, auth transport.Authorization, store transport.MessageEditStore, pub transport.MessageEditPublisher, userID, channelID, messageID, body string) *http.Response {
+func patchMessage(t *testing.T, auth transport.Authorization, store transport.MessageEditStore, pub transport.MessageEditPublisher, userID, channelID, messageID, body string, opts ...transport.EditOption) *http.Response {
 	t.Helper()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("PATCH /channels/{channelId}/messages/{messageId}",
-		transport.EditMessage(auth, store, pub, 2000, slog.New(slog.NewTextHandler(io.Discard, nil))))
+		transport.EditMessage(auth, store, pub, 2000, slog.New(slog.NewTextHandler(io.Discard, nil)), opts...))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
@@ -130,8 +132,46 @@ func TestEditMessage_AuthorEdits_ReturnsTheMessageAndPublishesOnce(t *testing.T)
 	assert.Equal(t, bus.MessageUpdated{
 		MessageID: editMessageID, ChannelID: testChannelID, ServerID: testServerID, AuthorID: testUserID,
 		Content: "corregido", EditedAt: *store.msg.EditedAt,
-	}, pub.events[0])
+		Mentions: realtime.Mentions{UserIDs: []string{}, RoleIDs: []string{}},
+	}, pub.events[0], "an edit without marks publishes empty lists, never null")
 	assert.Equal(t, []string{testCorrelationID}, pub.corr, "the correlation id follows the request to the other instances")
+}
+
+func TestEditMessage_BannedWord_RejectsWithProblemAndDoesNotWriteOrPublish(t *testing.T) {
+	store, pub := ownMessage(), &recordingEditPublisher{}
+	checker := &bannedWordChecker{contains: true}
+
+	resp := patchMessage(t, memberOfTestChannel(), store, pub, testUserID, testChannelID, editMessageID,
+		`{"content":"texto prohibido"}`, transport.WithBannedWords(checker))
+	defer func() { _ = resp.Body.Close() }()
+
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	assert.Equal(t, "application/problem+json", resp.Header.Get("Content-Type"))
+	var body struct {
+		Detail string `json:"detail"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	assert.Equal(t, "el mensaje contiene una palabra prohibida en este servidor", body.Detail)
+	assert.Equal(t, testServerID, checker.serverID)
+	assert.Equal(t, "texto prohibido", checker.content)
+	assert.Zero(t, store.calls)
+	assert.Equal(t, "original", store.msg.Content)
+	assert.Empty(t, pub.events)
+}
+
+func TestEditMessage_BannedWordLookupFailure_IsInternalAndDoesNotWriteOrPublish(t *testing.T) {
+	store, pub := ownMessage(), &recordingEditPublisher{}
+	checker := &bannedWordChecker{err: errors.New("mongo down")}
+
+	resp := patchMessage(t, memberOfTestChannel(), store, pub, testUserID, testChannelID, editMessageID,
+		`{"content":"texto"}`, transport.WithBannedWords(checker))
+	defer func() { _ = resp.Body.Close() }()
+
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	assert.Equal(t, "application/problem+json", resp.Header.Get("Content-Type"))
+	assert.Zero(t, store.calls)
+	assert.Equal(t, "original", store.msg.Content)
+	assert.Empty(t, pub.events)
 }
 
 func TestEditMessage_SameContent_ReturnsOKWithoutPublishing(t *testing.T) {
@@ -249,4 +289,37 @@ func TestEditMessage_PublishFailure_StillAnswersOK(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode, "the edit is already saved, so the request went well")
 	assert.Equal(t, "corregido", store.msg.Content)
+}
+
+func TestEditMessage_MutedAuthor_IsForbiddenWithItsOwnDetailAndNeverWrites(t *testing.T) {
+	auth := memberOfTestChannel()
+	auth.mutedUntil = inOneHour()
+	store, pub := ownMessage(), &recordingEditPublisher{}
+
+	resp := patchMessage(t, auth, store, pub, testUserID, testChannelID, editMessageID, `{"content":"corregido"}`)
+	defer func() { _ = resp.Body.Close() }()
+
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	var body struct {
+		Detail string `json:"detail"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	assert.Equal(t, "estás silenciado en este servidor: no podés editar mensajes hasta que termine el silencio", body.Detail,
+		"el cliente tiene que poder decir que está silenciado, no que le falta el permiso")
+	assert.Zero(t, store.calls)
+	assert.Empty(t, pub.events)
+	assert.Equal(t, "original", store.msg.Content)
+}
+
+func TestEditMessage_ExpiredMute_EditsNormally(t *testing.T) {
+	auth := memberOfTestChannel()
+	auth.mutedUntil = oneHourAgo()
+	store, pub := ownMessage(), &recordingEditPublisher{}
+
+	resp := patchMessage(t, auth, store, pub, testUserID, testChannelID, editMessageID, `{"content":"corregido"}`)
+	defer func() { _ = resp.Body.Close() }()
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "corregido", store.msg.Content)
+	assert.Len(t, pub.events, 1)
 }

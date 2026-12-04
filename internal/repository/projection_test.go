@@ -333,7 +333,7 @@ func TestMembershipsIndexes_AreCreatedIdempotently(t *testing.T) {
 
 	created, err := db.Collection(repository.MembershipsCollection).Indexes().ListSpecifications(context.Background())
 	require.NoError(t, err)
-	assert.Len(t, created, 2, "_id más {userId, status}")
+	assert.Len(t, created, 4, "_id, {userId, status}, {serverId, roleIds} y {serverId, status}")
 }
 
 // --- Permisos (ADR-0011, SCRUM-61 paso 6) ---
@@ -677,4 +677,151 @@ func TestProjection_ServerDeleted_DeletesChannelsMembershipsAndMessages(t *testi
 	activeA, err = store.IsActiveMember(ctx, serverA, userA)
 	require.NoError(t, err)
 	assert.False(t, activeA)
+}
+
+// mutedUntilOf lee el silencio de un miembro a través de MemberAccess.
+func mutedUntilOf(t *testing.T, store *repository.ProjectionStore, serverID, userID string) *time.Time {
+	t.Helper()
+	access, err := store.MemberAccess(context.Background(), serverID, userID)
+	require.NoError(t, err)
+	return access.MutedUntil
+}
+
+func TestProjection_MemberMute_MutedThenUnmuted_LeavesNil(t *testing.T) {
+	store := projectionForTest(t)
+	serverID, userID := uuid.NewString(), uuid.NewString()
+	ctx := context.Background()
+	until := t1.Add(time.Hour)
+
+	applied, err := store.ApplyMemberMute(ctx, serverID, userID, &until, t1)
+	require.NoError(t, err)
+	assert.True(t, applied)
+	got := mutedUntilOf(t, store, serverID, userID)
+	require.NotNil(t, got)
+	assert.True(t, until.Equal(*got))
+	assert.Equal(t, time.UTC, got.Location())
+
+	applied, err = store.ApplyMemberMute(ctx, serverID, userID, nil, t2)
+	require.NoError(t, err)
+	assert.True(t, applied)
+	assert.Nil(t, mutedUntilOf(t, store, serverID, userID))
+}
+
+// TestProjection_MemberMute_StaleMutedAfterNewerUnmuted_DoesNotMuteAgain es el
+// CA7: unmuted no borra el campo, lo deja en null con su marca, y esa marca es
+// la que frena al muted atrasado.
+func TestProjection_MemberMute_StaleMutedAfterNewerUnmuted_DoesNotMuteAgain(t *testing.T) {
+	store := projectionForTest(t)
+	serverID, userID := uuid.NewString(), uuid.NewString()
+	ctx := context.Background()
+	until := t2.Add(time.Hour)
+
+	_, err := store.ApplyMemberMute(ctx, serverID, userID, nil, t2)
+	require.NoError(t, err)
+
+	applied, err := store.ApplyMemberMute(ctx, serverID, userID, &until, t1)
+	require.NoError(t, err)
+
+	assert.False(t, applied)
+	assert.Nil(t, mutedUntilOf(t, store, serverID, userID))
+}
+
+func TestProjection_MemberMute_SameMutedTwice_SecondIsNotApplied(t *testing.T) {
+	store := projectionForTest(t)
+	serverID, userID := uuid.NewString(), uuid.NewString()
+	ctx := context.Background()
+	until := t1.Add(time.Hour)
+
+	first, err := store.ApplyMemberMute(ctx, serverID, userID, &until, t1)
+	require.NoError(t, err)
+	second, err := store.ApplyMemberMute(ctx, serverID, userID, &until, t1)
+	require.NoError(t, err)
+
+	assert.True(t, first)
+	assert.False(t, second, "un duplicado tiene la misma fecha y se descarta")
+}
+
+func TestProjection_MemberMute_BeforeJoined_CreatesDocumentAndJoinedKeepsIt(t *testing.T) {
+	store := projectionForTest(t)
+	serverID, userID := uuid.NewString(), uuid.NewString()
+	ctx := context.Background()
+	until := t2.Add(time.Hour)
+
+	_, err := store.ApplyMemberMute(ctx, serverID, userID, &until, t1)
+	require.NoError(t, err)
+	access, err := store.MemberAccess(ctx, serverID, userID)
+	require.NoError(t, err)
+	assert.False(t, access.Active, "sin member.joined todavía no es miembro")
+	require.NotNil(t, access.MutedUntil)
+
+	// El joined es más nuevo que el muted, pero tiene otra marca: se aplica y
+	// no toca mutedUntil.
+	applied, err := store.ApplyMembership(ctx, membership(serverID, userID, domain.MembershipActive), t2)
+	require.NoError(t, err)
+	assert.True(t, applied)
+	access, err = store.MemberAccess(ctx, serverID, userID)
+	require.NoError(t, err)
+	assert.True(t, access.Active)
+	require.NotNil(t, access.MutedUntil)
+	assert.True(t, until.Equal(*access.MutedUntil))
+}
+
+// TestProjection_MemberMute_SurvivesLeaving es N4: si irse borrara el
+// silencio, salir y volver a entrar con una invitación lo levantaría.
+func TestProjection_MemberMute_SurvivesLeavingAndJoiningAgain(t *testing.T) {
+	store := projectionForTest(t)
+	serverID, userID := uuid.NewString(), uuid.NewString()
+	ctx := context.Background()
+	until := t2.Add(time.Hour)
+
+	_, err := store.ApplyMembership(ctx, membership(serverID, userID, domain.MembershipActive), t1)
+	require.NoError(t, err)
+	_, err = store.ApplyMemberMute(ctx, serverID, userID, &until, t1)
+	require.NoError(t, err)
+
+	_, err = store.ApplyMembership(ctx, membership(serverID, userID, domain.MembershipLeft), t2)
+	require.NoError(t, err)
+	got := mutedUntilOf(t, store, serverID, userID)
+	require.NotNil(t, got, "member.left no borra mutedUntil")
+	assert.True(t, until.Equal(*got))
+
+	_, err = store.ApplyMembership(ctx, membership(serverID, userID, domain.MembershipActive), t2.Add(time.Second))
+	require.NoError(t, err)
+	got = mutedUntilOf(t, store, serverID, userID)
+	require.NotNil(t, got, "tampoco al volver")
+	assert.True(t, until.Equal(*got))
+}
+
+// TestProjection_MemberMute_HasIndependentWatermark: un permissions-changed
+// más nuevo no impide aplicar un muted más viejo.
+func TestProjection_MemberMute_HasIndependentWatermark(t *testing.T) {
+	store := projectionForTest(t)
+	serverID, userID := uuid.NewString(), uuid.NewString()
+	ctx := context.Background()
+	until := t2.Add(time.Hour)
+
+	_, err := store.ApplyMemberPermissions(ctx, serverID, userID, viewChannel, t2)
+	require.NoError(t, err)
+
+	applied, err := store.ApplyMemberMute(ctx, serverID, userID, &until, t1)
+	require.NoError(t, err)
+
+	assert.True(t, applied, "el silencio no compite con la marca de los permisos")
+	require.NotNil(t, mutedUntilOf(t, store, serverID, userID))
+}
+
+func TestProjection_MemberMute_OnDeletedServer_IsIgnored(t *testing.T) {
+	store := projectionForTest(t)
+	serverID, userID := uuid.NewString(), uuid.NewString()
+	ctx := context.Background()
+	until := t2.Add(time.Hour)
+
+	_, err := store.ApplyServerDeleted(ctx, serverID, t1)
+	require.NoError(t, err)
+
+	applied, err := store.ApplyMemberMute(ctx, serverID, userID, &until, t2)
+	require.NoError(t, err)
+
+	assert.False(t, applied)
+	assert.Nil(t, mutedUntilOf(t, store, serverID, userID))
 }

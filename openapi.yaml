@@ -158,6 +158,12 @@ paths:
         Si el contenido ya es ese, responde 200 con el mensaje vigente sin tocar
         `editedAt` y sin publicar. Si cambió, publica `chat.message.updated`
         (frame `message.updated` a los clientes del servidor).
+
+        Menciones (SCRUM-47): recalcula `mentions` desde el `content` nuevo,
+        con los permisos que el autor tiene ahora y las mismas reglas que al
+        enviar (ver `Mentions`). Una mención agregada al editar **no avisa**: no
+        genera frame `mention`. Sí cuenta en el `mentionCount` de los no
+        leídos, que se calcula al leer.
       parameters:
         - $ref: "#/components/parameters/XUserId"
         - $ref: "#/components/parameters/ChannelId"
@@ -190,7 +196,11 @@ paths:
                   data:
                     $ref: "#/components/schemas/Message"
         "400":
-          description: UUID mal formado, body que no es JSON, o `content` vacío o demasiado largo.
+          description: >
+            UUID mal formado, body que no es JSON, o `content` vacío o demasiado
+            largo. También si el `content` nuevo menciona a más de 20 usuarios o
+            5 roles distintos (SCRUM-47): es la misma regla que el
+            `TOO_MANY_MENTIONS` del envío, y no se guarda nada.
           content:
             application/problem+json:
               schema:
@@ -204,7 +214,10 @@ paths:
         "403":
           description: >
             No es miembro activo del servidor, le falta `VIEW_CHANNEL` o
-            `SEND_MESSAGES`, o el mensaje es de otro autor.
+            `SEND_MESSAGES`, el mensaje es de otro autor, o el autor está
+            silenciado por un moderador (SCRUM-71): en ese caso el `detail`
+            dice que está silenciado y que no puede editar hasta que termine
+            el silencio.
           content:
             application/problem+json:
               schema:
@@ -278,6 +291,136 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /channels/{channelId}/messages/{messageId}/reactions/{emoji}:
+    put:
+      summary: Reaccionar a un mensaje
+      description: >
+        SCRUM-49, CA1 y CA3. Agrega la reacción del usuario con ese emoji. Pide
+        miembro activo con `VIEW_CHANNEL` y `ADD_REACTIONS`, y que el servidor
+        no esté suspendido. El toggle del CA2 lo resuelve el cliente (`PUT` o
+        `DELETE`); los dos son idempotentes. Orden: identidad e ids (401/400),
+        canal (404), permisos y suspensión (403), emoji (400), y en la misma
+        escritura mensaje (404) y tope de 20 emojis distintos (409). Si ya
+        había reaccionado con ese emoji, responde 200 sin subir
+        `reactionsVersion` y sin publicar. Si cambió, publica
+        `chat.message.reactions-updated` (frame `message.reactions`).
+      parameters:
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/ChannelId"
+        - name: messageId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/Emoji"
+      responses:
+        "200":
+          description: Las reacciones del mensaje después del pedido.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/MessageReactions"
+        "400":
+          description: UUID mal formado, o el emoji no es un único emoji Unicode.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Falta el header X-User-Id o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: No es miembro activo, le falta `VIEW_CHANNEL` o `ADD_REACTIONS`, o el servidor está suspendido.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: El canal no existe, o el mensaje no existe en ese canal o está borrado.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: El mensaje ya tiene 20 emojis distintos y este es nuevo.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error interno del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: Quitar la reacción propia
+      description: >
+        SCRUM-49, CA2. Quita la reacción del usuario con ese emoji; nunca la de
+        otro. Pide miembro activo con `VIEW_CHANNEL`, pero no `ADD_REACTIONS`
+        ni mira la suspensión: como borrar un mensaje propio, retirar lo que
+        uno puso se puede siempre. Si no la tenía, responde 200 sin publicar.
+        Si era la última con ese emoji, el emoji sale de la lista.
+      parameters:
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/ChannelId"
+        - name: messageId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/Emoji"
+      responses:
+        "200":
+          description: Las reacciones del mensaje después del pedido.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/MessageReactions"
+        "400":
+          description: UUID mal formado, o el emoji no es un único emoji Unicode.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Falta el header X-User-Id o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: No es miembro activo, o le falta `VIEW_CHANNEL`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: El canal no existe, o el mensaje no existe en ese canal o está borrado.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error interno del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /ws:
     get:
       summary: Upgrade a WebSocket para el protocolo de tiempo real de chat
@@ -290,16 +433,32 @@ paths:
         este proxy). El gateway no interpreta el contenido de los frames.
 
         Una vez abierto el socket, los frames que viajan por él son
-        `MessageSendFrame` (cliente → servidor) y
+        `MessageSendFrame` y `PresenceActivityFrame` (cliente → servidor) y
         `MessageAckFrame` / `MessageCreatedFrame` / `MessageUpdatedFrame` /
-        `MessageDeletedFrame` / `InvalidateFrame` / `ReadStateUpdatedFrame` / `ErrorFrame` (servidor → cliente). Un cliente ignora los frames de
+        `MessageDeletedFrame` / `MentionFrame` / `InvalidateFrame` / `ReadStateUpdatedFrame` / `NotificationSettingsUpdatedFrame` / `ErrorFrame` (servidor → cliente). Un cliente ignora los frames de
         un `type` que no conoce, así que sumar frames no rompe a los viejos. Ver
         [`arquitectura/protocolo-tiempo-real.md`](arquitectura/protocolo-tiempo-real.md)
         para la máquina de estados completa.
 
         Frames que `chat` envía por esta conexión además de los mensajes:
         `VoiceParticipantsUpdatedFrame` (`voice-participants.updated`,
-        SCRUM-54), cuando cambia quién está conectado a un canal de voz.
+        SCRUM-54), cuando cambia quién está conectado a un canal de voz;
+        `NotificationSettingsUpdatedFrame` (`notification-settings.updated`,
+        SCRUM-78), a las sesiones del propio usuario cuando cambia una de sus
+        preferencias de notificación; y `PresenceFrame` (`presence`,
+        SCRUM-27), cuando cambia el estado de actividad de alguien con quien se
+        comparte un servidor.
+
+        Menciones (SCRUM-47): el cliente escribe las marcas dentro del
+        `content` (`<@userId>`, `<@&roleId>` y `@everyone`, ver `Mentions`) y
+        `chat` las resuelve al guardar el mensaje. El `message.ack` y el
+        `message.created` traen el `mentions` ya resuelto. Una marca que no se
+        resuelve no es un error: queda como texto. Más de 20 usuarios o más de
+        5 roles distintos en un mismo mensaje rechazan el envío con el código
+        `TOO_MANY_MENTIONS`. La "notificación destacada" en vivo es el
+        `MentionFrame`. Si el contenido contiene una palabra prohibida para el
+        servidor, el envío se rechaza con `BANNED_WORD` sin persistirlo ni
+        publicarlo.
       responses:
         "101":
           description: >
@@ -330,10 +489,18 @@ paths:
         el usuario sea miembro activo del servidor con `VIEW_CHANNEL` y
         `CONNECT` en el servidor, y que el canal sea de voz, en ese orden
         (404, 403, 422). Si pasa, firma un token de LiveKit de
-        vida corta que solo permite publicar el micrófono en la sala del
-        canal (ADR-0005). Sin body. Si el usuario tenía otra sala firmada,
+        vida corta que permite publicar el micrófono y la cámara (SCRUM-59) en
+        la sala del canal (ADR-0005). Sin body. Si el usuario tenía otra sala firmada,
         `chat` lo saca de ella con el motivo `other_device`
         (ver VoiceDisconnectReason).
+
+
+        Un miembro silenciado por un moderador (SCRUM-71) también recibe el
+        token y entra a la llamada, pero el token no le deja publicar
+        (`canPublish` en `false` y sin fuentes publicables): escucha y nada
+        más. El token refleja el silencio de ese momento; cuando el silencio
+        cambia, `chat` actualiza el permiso en LiveKit (ver
+        `refreshVoicePermissions` y VoiceMutedUntil).
       operationId: createVoiceToken
       parameters:
         - $ref: '#/components/parameters/XUserId'
@@ -383,6 +550,78 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /channels/{channelId}/voice-permissions:
+    put:
+      summary: Volver a evaluar si el usuario puede publicar en la sala de voz
+      description: >
+        SCRUM-71. El cliente lo llama cuando cree que su silencio de
+        moderación venció. `chat` no le cree: valida lo mismo que
+        `voice-tokens` (canal, miembro con `VIEW_CHANNEL` y `CONNECT`,
+        servidor no suspendido, canal de voz), lee el silencio de su
+        proyección, y le aplica el resultado al participante en LiveKit
+        (permiso de publicar y atributo `mutedUntil`). Si el usuario no está
+        en la sala, no hay nada que cambiar y responde igual. Sin body.
+
+
+        `remainingSeconds` lo calcula el servidor (techo de lo que falta, `0`
+        si puede publicar): el cliente arma su temporizador con ese número y
+        no con su reloj. Llamarlo de más no cambia nada, y llamarlo antes de
+        tiempo responde `canPublish: false` con `remainingSeconds > 0`.
+      operationId: refreshVoicePermissions
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ChannelId'
+      responses:
+        '200':
+          description: Permiso reevaluado y aplicado.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/VoicePublishState'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >
+            El usuario no es miembro activo del servidor del canal, o le falta
+            `VIEW_CHANNEL` o `CONNECT` en el servidor, o el servidor está
+            suspendido.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: El canal no existe o fue borrado.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: El canal existe pero no es de voz.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: La voz no está configurada en este entorno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno, por ejemplo LiveKit no disponible.
           content:
             application/problem+json:
               schema:
@@ -452,8 +691,15 @@ paths:
         `unread` es `true` si el último mensaje del canal es de otro usuario y
         es posterior al último leído, o si el canal nunca se marcó. Un canal
         cuyo último mensaje es del propio usuario nunca es no leído.
-        `mentionCount` vale siempre `0` hasta que exista la optativa
-        "Menciones" (CA3).
+
+        Menciones (SCRUM-47, y CA3 de SCRUM-75): cada canal trae `mentionCount`,
+        cuántos mensajes sin leer mencionan al usuario, y `notificationLevel`,
+        el nivel de aviso que rige en el canal, ya resuelto entre el canal, el
+        servidor y el silencio (SCRUM-77 y SCRUM-78, ver `NotificationSetting`).
+        Lo que se destaca lo decide el cliente con esos dos campos y `unread`
+        (ver `NotificationLevel`). Un canal leído trae `0`. Un canal silenciado
+        sigue trayendo `unread` y `mentionCount` reales: silenciar no marca
+        nada como leído (CA1 de SCRUM-77).
       operationId: getUnread
       parameters:
         - $ref: '#/components/parameters/XUserId'
@@ -605,6 +851,96 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /servers/{serverId}/presence:
+    get:
+      summary: Estado de actividad de los miembros de un servidor
+      description: >
+        SCRUM-27. Foto inicial al abrir un servidor y relectura al reconectar:
+        los frames `presence` perdidos no se reenvían. Alcanza con ser miembro
+        activo (no pide `VIEW_CHANNEL`). Devuelve solo los miembros que no
+        están desconectados, incluido el propio usuario: uno ausente de la
+        lista está `offline`, y un invisible no aparece.
+      operationId: getServerPresence
+      parameters:
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/ServerId"
+      responses:
+        "200":
+          description: Miembros del servidor que no están desconectados.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/MemberPresence"
+        "400":
+          description: "`serverId` no es un UUID."
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: El usuario no es miembro activo del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /users/me/presence:
+    put:
+      summary: Fijar o quitar el estado manual del usuario
+      description: >
+        SCRUM-27, CA3. Fija "No molestar" (`dnd`) o "Invisible" (`invisible`),
+        o vuelve al automático con `null`. El manual no se pisa con lo
+        automático y sobrevive a la desconexión. Es idempotente: se publica
+        `chat.presence.changed` solo si el estado derivado cambia.
+      operationId: setMyPresence
+      parameters:
+        - $ref: "#/components/parameters/XUserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetPresenceRequest"
+      responses:
+        "204":
+          description: Estado manual guardado.
+        "400":
+          description: El body no es JSON, falta `manual` o su valor no es `dnd`, `invisible` ni `null`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /users/me/read-all:
     put:
       summary: Marcar como leídos todos los canales del usuario
@@ -631,6 +967,313 @@ paths:
                       $ref: '#/components/schemas/ReadState'
         '401':
           description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /users/me/notification-settings:
+    get:
+      summary: Preferencias de notificación del usuario
+      description: >
+        SCRUM-78 y SCRUM-77. Devuelve solo los ajustes que el usuario guardó,
+        de servidores donde sigue siendo miembro activo. Un canal o un
+        servidor que no aparece usa el valor por defecto: nivel heredado y
+        sin silenciar.
+      operationId: listNotificationSettings
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+      responses:
+        '200':
+          description: Los ajustes guardados, en cualquier orden.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/NotificationSetting'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /users/me/notification-settings/servers/{serverId}:
+    put:
+      summary: Guardar la preferencia de un servidor
+      description: >
+        SCRUM-78 (CA1) y SCRUM-77 (CA2 y CA3). Reemplaza el ajuste del
+        usuario para el servidor: el body lleva los dos campos siempre.
+        Silenciar es `muted: true` y reactivar es `muted: false`, sin tocar
+        `level`. Es idempotente: guardar lo mismo responde `200` y no
+        publica nada. Si cambió, `chat` publica
+        `chat.notification-settings.updated` para las otras sesiones del
+        usuario.
+      operationId: putServerNotificationSetting
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ServerId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationSettingRequest'
+      responses:
+        '200':
+          description: El ajuste guardado.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/NotificationSetting'
+        '400':
+          description: >
+            `serverId` no es un UUID, el body no es JSON, falta un campo o
+            `level` no es uno de los valores permitidos.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: El usuario no es miembro activo del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      summary: Volver al valor por defecto en un servidor
+      description: >
+        Borra el ajuste del servidor: vuelve al nivel por defecto y sin
+        silenciar. No toca los ajustes de los canales del servidor. Es
+        idempotente: si no había ajuste, responde `204` y no publica nada.
+      operationId: deleteServerNotificationSetting
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ServerId'
+      responses:
+        '204':
+          description: El servidor usa el valor por defecto.
+        '400':
+          description: '`serverId` no es un UUID.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: El usuario no es miembro activo del servidor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /users/me/notification-settings/channels/{channelId}:
+    put:
+      summary: Guardar la preferencia de un canal
+      description: >
+        SCRUM-78 (CA1 y CA2) y SCRUM-77 (CA1 y CA3). Igual que el del
+        servidor, para un canal de texto donde el usuario tiene
+        `VIEW_CHANNEL`. El ajuste del canal gana sobre el del servidor,
+        salvo el silencio del servidor, que apaga todos sus canales (ver
+        `NotificationSetting`).
+      operationId: putChannelNotificationSetting
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ChannelId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationSettingRequest'
+      responses:
+        '200':
+          description: El ajuste guardado.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/NotificationSetting'
+        '400':
+          description: >
+            `channelId` no es un UUID, el canal no es de texto, el body no es
+            JSON, falta un campo o `level` no es uno de los valores
+            permitidos.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >
+            El usuario no es miembro activo del servidor del canal, o le falta
+            `VIEW_CHANNEL`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: El canal no existe o fue borrado.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      summary: Volver a heredar del servidor en un canal
+      description: >
+        Borra el ajuste del canal: vuelve a regir el del servidor. Es
+        idempotente: si no había ajuste, responde `204` y no publica nada.
+        No pide `VIEW_CHANNEL`, para que quien perdió el acceso pueda limpiar
+        lo que guardó.
+      operationId: deleteChannelNotificationSetting
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ChannelId'
+      responses:
+        '204':
+          description: El canal hereda la preferencia del servidor.
+        '400':
+          description: '`channelId` no es un UUID.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+
+  /servers/{serverId}/report-snapshots:
+    get:
+      summary: Leer las copias de los mensajes reportados
+      description: >
+        "Reportar mensaje o usuario" (ADR-0021). Los reportes viven en
+        `community`; la copia del mensaje reportado la guarda `chat` al
+        consumir `community.report.created`, porque el mensaje es suyo. La
+        vista de pendientes de los moderadores pide primero los grupos a
+        `community` (`GET /servers/{serverId}/report-groups`) y después las
+        copias de sus mensajes acá, y las cruza por `reportId`.
+
+        Hay una copia por reporte, tomada cuando `chat` procesó el evento, en
+        general menos de un segundo después del reporte. Si el mensaje ya
+        estaba borrado, la copia lleva el contenido que `chat` conserva por el
+        borrado lógico: es la única salida de ese contenido, y solo para los
+        moderadores (`eventos.md`, nota 10). Si el mensaje no existía, era de
+        otro canal o lo había escrito quien reporta, la copia es `invalid`,
+        sin autor ni contenido, y el cliente muestra "Mensaje no encontrado".
+
+        Valida contra la proyección local que el usuario sea miembro activo
+        del servidor con `MODERATE_MEMBERS` (`ADMINISTRATOR` y el owner lo
+        incluyen). Un reporte cuya copia todavía no se guardó simplemente no
+        aparece: el cliente lo vuelve a pedir.
+      operationId: getReportSnapshots
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ServerId'
+        - in: query
+          name: messageIds
+          required: true
+          description: Entre 1 y 50 UUID de mensajes, separados por coma.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: >
+            Las copias de esos mensajes en ese servidor, válidas o no. Varias
+            por mensaje si lo reportaron varias personas.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ReportSnapshot'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >
+            El usuario no es miembro activo del servidor, o le falta
+            `MODERATE_MEMBERS`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: "`messageIds` vacío, con un UUID inválido o con más de 50 elementos."
           content:
             application/problem+json:
               schema:
@@ -687,11 +1330,22 @@ components:
         type: string
         format: uuid
       description: Debe referenciar un Server existente en `community`.
+    Emoji:
+      in: path
+      name: emoji
+      required: true
+      schema:
+        type: string
+        maxLength: 32
+      description: >
+        Un único emoji Unicode (con tono de piel, secuencia ZWJ, bandera o
+        keycap), de hasta 32 bytes en UTF-8, con percent-encoding en el path:
+        `👍` viaja como `%F0%9F%91%8D`.
 
   schemas:
     Message:
       type: object
-      required: [messageId, channelId, serverId, authorId, content, createdAt, editedAt, clientMessageId]
+      required: [messageId, channelId, serverId, authorId, content, createdAt, editedAt, clientMessageId, reactions, reactionsVersion, mentions]
       properties:
         messageId:
           type: string
@@ -720,6 +1374,94 @@ components:
         clientMessageId:
           type: string
           format: uuid
+        reactions:
+          type: array
+          maxItems: 20
+          description: >
+            Reacciones (SCRUM-49), una por emoji, en el orden en que cada emoji
+            se agregó por primera vez. `[]` si no tiene.
+          items:
+            $ref: "#/components/schemas/Reaction"
+        reactionsVersion:
+          type: integer
+          minimum: 0
+          description: >
+            Sube en 1 con cada cambio de `reactions`; 0 si nunca tuvo. El
+            cliente aplica un `message.reactions` solo si trae una versión
+            mayor que la que ya tiene.
+        mentions:
+          $ref: "#/components/schemas/Mentions"
+
+    Mentions:
+      type: object
+      description: |
+        Menciones del mensaje (SCRUM-47), resueltas por `chat` al enviar o al
+        editar. El cliente escribe las marcas dentro del `content`, que se
+        guarda tal cual:
+
+        - `<@userId>`: un usuario. Entra en `userIds` si es miembro activo del
+          servidor con `VIEW_CHANNEL`.
+        - `<@&roleId>`: un rol. Entra en `roleIds` solo si el autor tiene
+          `MENTION_EVERYONE` (`1 << 12`). Avisa a los miembros que tienen ese
+          rol y `VIEW_CHANNEL` (CA2).
+        - `@everyone`: todo el canal. Pone `everyone` en `true` solo si el
+          autor tiene `MENTION_EVERYONE` (CA3). Avisa a los miembros con
+          `VIEW_CHANNEL`. No cuenta si lo sigue una letra, un número o `_`.
+
+        Una marca que no cumple su regla queda como texto en el `content` y no
+        aparece acá: así se resuelve el CA4. El autor nunca se avisa a sí mismo.
+        Un mensaje anterior a SCRUM-47 trae las dos listas vacías y `everyone`
+        en `false`: nunca `null`.
+      required: [userIds, roleIds, everyone]
+      properties:
+        userIds:
+          type: array
+          maxItems: 20
+          description: Usuarios mencionados, sin repetidos, en el orden en que aparecen.
+          items:
+            type: string
+            format: uuid
+        roleIds:
+          type: array
+          maxItems: 5
+          description: Roles mencionados, sin repetidos, en el orden en que aparecen.
+          items:
+            type: string
+            format: uuid
+        everyone:
+          type: boolean
+
+    Reaction:
+      type: object
+      required: [emoji, userIds]
+      properties:
+        emoji:
+          type: string
+          maxLength: 32
+        userIds:
+          type: array
+          minItems: 1
+          description: Quiénes reaccionaron, en orden y sin repetidos.
+          items:
+            type: string
+            format: uuid
+
+    MessageReactions:
+      type: object
+      description: Respuesta del PUT y del DELETE de una reacción.
+      required: [messageId, reactions, reactionsVersion]
+      properties:
+        messageId:
+          type: string
+          format: uuid
+        reactions:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/Reaction"
+        reactionsVersion:
+          type: integer
+          minimum: 0
 
     HealthStatus:
       type: object
@@ -788,7 +1530,7 @@ components:
         Confirma que el mensaje ya está persistido en Mongo, antes de que
         vuelva por el bus. Es lo que permite a la UI dejar de mostrar
         "enviando" sin esperar el round-trip completo del fan-out.
-      required: [type, clientMessageId, messageId, createdAt]
+      required: [type, clientMessageId, messageId, createdAt, mentions]
       properties:
         type:
           type: string
@@ -802,6 +1544,8 @@ components:
         createdAt:
           type: string
           format: date-time
+        mentions:
+          $ref: "#/components/schemas/Mentions"
 
     MessageCreatedFrame:
       type: object
@@ -824,6 +1568,7 @@ components:
           content,
           createdAt,
           clientMessageId,
+          mentions,
         ]
       properties:
         type:
@@ -853,6 +1598,45 @@ components:
             Presente siempre, para que el emisor (y solo el emisor) pueda
             reconciliar este frame contra su propio envío optimista. Los
             demás clientes lo ignoran.
+        mentions:
+          $ref: "#/components/schemas/Mentions"
+
+    MentionFrame:
+      type: object
+      description: >
+        Servidor → cada usuario mencionado en un mensaje nuevo (SCRUM-47): es
+        la "notificación destacada" en vivo. Nace del evento
+        `chat.message.sent`. Si la mención es directa o por un rol, va solo a
+        esos usuarios; si es `@everyone`, a los miembros del servidor con
+        `VIEW_CHANNEL`. Sale **después** del `message.created`, así que el
+        cliente ya tiene el mensaje. Nunca lo genera una edición. No lleva el
+        contenido.
+
+
+        El cliente lo ignora si `authorId` es el propio usuario, y cuenta
+        `messageId` distintos, así que un frame repetido no suma dos veces. Una
+        sesión desconectada no lo recibe: al reconectar, el `mentionCount` de
+        `GET /users/me/unread` trae lo que se perdió.
+      required: [type, messageId, channelId, serverId, authorId, createdAt]
+      properties:
+        type:
+          type: string
+          enum: [mention]
+        messageId:
+          type: string
+          format: uuid
+        channelId:
+          type: string
+          format: uuid
+        serverId:
+          type: string
+          format: uuid
+        authorId:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
 
     InvalidateFrame:
       type: object
@@ -884,14 +1668,18 @@ components:
           description: >
             Qué hay que volver a pedir. Es un conjunto abierto: el cliente
             ignora los valores que no conoce. `servers` y `profile` no son de
-            un servidor y normalmente van sin `serverId`. `community.server.suspended`
-            envía `serverId` vacío junto con `server` y `servers`.
+            un servidor y normalmente van sin `serverId`. `identity.incident.created`
+            y `identity.incident.resolved` envían `incidents` a todas las conexiones.
+            `community.server.suspended` envía `serverId` vacío junto con `server`
+            y `servers`.
           items:
             type: string
             example: members
             description: >
               Hoy: `servers`, `server`, `channels`, `permissions`, `members`,
-              `bans`, `roles`, `profile` y `ownershipTransfers`.
+              `bans`, `roles`, `profile`, `ownershipTransfers`, `reports` e `incidents`.
+              `reports` les llega solo a los moderadores del servidor
+              (ADR-0021).
         serverId:
           type: string
           description: >
@@ -923,8 +1711,11 @@ components:
                 [
                   CHANNEL_NOT_FOUND,
                   FORBIDDEN,
+                  MUTED,
+                  BANNED_WORD,
                   EMPTY_MESSAGE,
                   MESSAGE_TOO_LONG,
+                  TOO_MANY_MENTIONS,
                   INTERNAL_ERROR,
                 ]
             message:
@@ -1019,7 +1810,7 @@ components:
       properties:
         token:
           type: string
-          description: JWT de acceso firmado para LiveKit. Solo permite publicar el micrófono.
+          description: JWT de acceso firmado para LiveKit. Permite publicar el micrófono y la cámara, o nada si el miembro está silenciado por un moderador (SCRUM-71).
         url:
           type: string
           description: URL `wss://` de LiveKit a la que se conecta el cliente.
@@ -1050,6 +1841,39 @@ components:
         - suspended
         - permissions_revoked
         - channel_deleted
+
+    VoiceMutedUntil:
+      type: string
+      format: date-time
+      description: >
+        SCRUM-71. Atributo `mutedUntil` del participante de LiveKit, no viaja
+        por HTTP. `chat` lo escribe, junto con el permiso de publicar, al
+        quitarlo (fecha ISO-8601 en UTC con `Z`) y lo borra (cadena vacía) al
+        devolverlo. Volver a silenciar a alguien ya silenciado cambia el
+        atributo aunque el permiso siga en `false`, así que el cliente lo
+        escucha (`ParticipantAttributesChanged`) además del cambio de permisos
+        (`ParticipantPermissionsChanged`).
+
+    VoicePublishState:
+      type: object
+      description: >
+        Si el usuario puede publicar en la sala (micrófono y cámara) ahora, según su
+        silencio de moderación (SCRUM-71).
+      required: [canPublish, mutedUntil, remainingSeconds]
+      properties:
+        canPublish:
+          type: boolean
+        mutedUntil:
+          type: string
+          format: date-time
+          nullable: true
+          description: Hasta cuándo sigue silenciado, en UTC con `Z`; `null` si puede publicar.
+        remainingSeconds:
+          type: integer
+          minimum: 0
+          description: >
+            Techo de los segundos que faltan para poder publicar, calculado
+            por el servidor. `0` si puede publicar.
 
     LiveKitWebhookEvent:
       type: object
@@ -1085,7 +1909,7 @@ components:
         `editedAt` es más nuevo que el que tiene, comparado como instante; quien
         estuvo desconectado se la pierde y la recupera al volver a pedir el
         historial.
-      required: [type, messageId, channelId, serverId, authorId, content, editedAt]
+      required: [type, messageId, channelId, serverId, authorId, content, editedAt, mentions]
       properties:
         type:
           type: string
@@ -1107,6 +1931,8 @@ components:
         editedAt:
           type: string
           format: date-time
+        mentions:
+          $ref: "#/components/schemas/Mentions"
 
     MessageDeletedFrame:
       type: object
@@ -1134,6 +1960,100 @@ components:
         deletedAt:
           type: string
           format: date-time
+
+    PresenceFrame:
+      type: object
+      description: >
+        Servidor → todo miembro activo que comparte un servidor con el usuario,
+        cuando cambia su estado derivado (SCRUM-27). Puede llegar repetido si
+        comparten varios. El cliente aplica un estado solo si su `updatedAt` es
+        más nuevo que el que ya tiene para ese usuario.
+      required: [type, userId, status, updatedAt]
+      properties:
+        type:
+          type: string
+          enum: [presence]
+        userId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          description: Un usuario invisible se informa como `offline`.
+          enum: [online, idle, dnd, offline]
+        updatedAt:
+          type: string
+          format: date-time
+
+    PresenceActivityFrame:
+      type: object
+      description: >
+        Cliente → servidor (SCRUM-27, CA2). `idle: true` al quedar inactivo o
+        pasar a segundo plano, `idle: false` al volver. Vale para la conexión
+        que lo manda: el usuario está ausente solo si lo están todas. Una
+        conexión nueva arranca activa. No tiene respuesta.
+      required: [type, idle]
+      properties:
+        type:
+          type: string
+          enum: [presence.activity]
+        idle:
+          type: boolean
+
+    MemberPresence:
+      type: object
+      required: [userId, status, updatedAt]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          description: Un usuario invisible se informa como `offline`.
+          enum: [online, idle, dnd, offline]
+        updatedAt:
+          type: string
+          format: date-time
+
+    SetPresenceRequest:
+      type: object
+      required: [manual]
+      properties:
+        manual:
+          type: string
+          enum: [dnd, invisible]
+          nullable: true
+
+    MessageReactionsFrame:
+      type: object
+      description: >
+        Servidor → todas las conexiones de los miembros del servidor del canal,
+        incluido quien reaccionó (SCRUM-49). Lleva la lista completa de
+        reacciones, no un delta. El payload coincide con `data` del evento
+        `chat.message.reactions-updated`. El cliente lo aplica solo si
+        `reactionsVersion` es mayor que la que tiene; si no tiene el mensaje
+        cargado, lo ignora.
+      required: [type, messageId, channelId, serverId, reactions, reactionsVersion]
+      properties:
+        type:
+          type: string
+          enum: [message.reactions]
+        messageId:
+          type: string
+          format: uuid
+        channelId:
+          type: string
+          format: uuid
+        serverId:
+          type: string
+          format: uuid
+        reactions:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/Reaction"
+        reactionsVersion:
+          type: integer
+          minimum: 1
 
     ReadStateUpdatedFrame:
       type: object
@@ -1185,7 +2105,7 @@ components:
 
     ChannelUnread:
       type: object
-      required: [channelId, serverId, lastMessageId, lastMessageAt, lastReadMessageId, lastReadAt, unread, mentionCount]
+      required: [channelId, serverId, lastMessageId, lastMessageAt, lastReadMessageId, lastReadAt, unread, mentionCount, notificationLevel]
       properties:
         channelId:
           type: string
@@ -1222,7 +2142,184 @@ components:
         mentionCount:
           type: integer
           minimum: 0
-          description: Siempre `0` hasta que exista la optativa "Menciones" (CA3 de SCRUM-75).
+          maximum: 100
+          description: >
+            Cuántos mensajes posteriores al último leído mencionan al usuario
+            (SCRUM-47, y CA3 de SCRUM-75): directamente, por un rol que tiene
+            hoy o con `@everyone`. Cuenta mensajes y no marcas: uno que
+            menciona al usuario dos veces suma uno. No cuenta los propios ni
+            los borrados. Se calcula al leer, con los roles que el usuario tiene
+            en ese momento: si ganó o perdió un rol después de un mensaje, puede
+            diferir de los `mention` que recibió en vivo, y se corrige en el
+            siguiente `GET`. Cuenta desde lo último leído y, además, desde que
+            el usuario entró al servidor, así un `@everyone` viejo no le llega
+            al que acaba de entrar. Se cuenta hasta 100, y el cliente muestra
+            "99+".
+        notificationLevel:
+          allOf:
+            - $ref: '#/components/schemas/NotificationLevel'
+          description: >
+            El nivel que rige en el canal, ya resuelto entre el canal, el
+            servidor y el silencio (ver `NotificationSetting`). Si el usuario
+            no guardó ningún ajuste vale `mentions`, el valor por defecto. El
+            campo está desde SCRUM-47 para que el cliente no cambie cuando
+            llegaron las preferencias (SCRUM-78), igual que `mentionCount`
+            desde SCRUM-75.
+
+    NotificationLevel:
+      type: string
+      enum: [all, mentions, none]
+      description: |
+        Qué genera una notificación destacada en un canal (SCRUM-78):
+        `all`, cualquier mensaje nuevo de otro usuario; `mentions`, solo las
+        menciones al usuario; `none`, nada. El valor por defecto es
+        `mentions`. Con ningún nivel un mensaje deja de contar como no leído.
+
+        La regla de qué se destaca vive en una sola función de
+        `@discordia/core`, que usan web y mobile:
+
+        - `none`: nada se destaca y no hay aviso en la app.
+        - `mentions`: se destaca si `mentionCount > 0`, y avisa con cada
+          frame `mention`.
+        - `all`: se destaca si `unread` o `mentionCount > 0`, y avisa con
+          cada `message.created` de otro usuario y con cada `mention`.
+
+    NotificationSetting:
+      type: object
+      description: |
+        Ajuste de notificación del usuario para un servidor o un canal
+        (SCRUM-77 y SCRUM-78). `chat` resuelve el nivel de un canal así, y lo
+        devuelve ya resuelto en `ChannelUnread.notificationLevel`:
+
+        1. Si el servidor o el canal están silenciados (`muted`), `none`.
+        2. Si no, el `level` del canal; si es `null`, el del servidor; si
+           también es `null`, `mentions`.
+
+        El silencio va aparte del nivel porque los dos CA lo piden: silenciar
+        el servidor apaga **todos** sus canales, aunque alguno tenga un nivel
+        propio (CA2 de SCRUM-77), mientras que entre niveles gana el del
+        canal (CA2 de SCRUM-78). Y reactivar devuelve el nivel que el usuario
+        había elegido, en vez de borrarlo (CA3 de SCRUM-77).
+      required: [scopeType, scopeId, serverId, level, muted, updatedAt]
+      properties:
+        scopeType:
+          type: string
+          enum: [server, channel]
+        scopeId:
+          type: string
+          format: uuid
+          description: El `serverId` o el `channelId`, según `scopeType`.
+        serverId:
+          type: string
+          format: uuid
+          description: El servidor del ajuste. Si `scopeType` es `server`, es igual a `scopeId`.
+        level:
+          allOf:
+            - $ref: '#/components/schemas/NotificationLevel'
+          nullable: true
+          description: '`null` hereda: el canal, del servidor; el servidor, el valor por defecto.'
+        muted:
+          type: boolean
+        updatedAt:
+          type: string
+          format: date-time
+          description: >
+            Cuándo se guardó. Ordena los cambios: el cliente aplica un
+            `notification-settings.updated` solo si su `updatedAt` es más
+            nuevo que el que ya tiene para ese alcance.
+
+    NotificationSettingRequest:
+      type: object
+      description: Body del `PUT` de un ajuste. Lleva los dos campos siempre.
+      required: [level, muted]
+      properties:
+        level:
+          allOf:
+            - $ref: '#/components/schemas/NotificationLevel'
+          nullable: true
+        muted:
+          type: boolean
+
+    NotificationSettingsUpdatedFrame:
+      type: object
+      description: >
+        Frame (SCRUM-78) que `chat` envía a todas las sesiones del usuario
+        cuando cambia uno de sus ajustes, como `read-state.updated`. Nace de
+        `chat.notification-settings.updated`. Un `DELETE` llega como un
+        ajuste con `level: null` y `muted: false`, que equivale al valor por
+        defecto. El cliente actualiza su lista de ajustes y vuelve a pedir
+        `GET /users/me/unread`, que trae el `notificationLevel` resuelto.
+      required: [type, setting]
+      properties:
+        type:
+          type: string
+          enum: [notification-settings.updated]
+        setting:
+          $ref: '#/components/schemas/NotificationSetting'
+
+    ReportSnapshot:
+      type: object
+      description: >
+        El mensaje reportado tal como lo tenía `chat` cuando procesó el
+        reporte. `invalid`: el mensaje no existía, era de otro canal o lo
+        había escrito quien reporta; no lleva autor, contenido, adjuntos ni
+        fechas.
+      required: [reportId, messageId, channelId, status, authorId, content, attachments, createdAt, editedAt, deletedAt]
+      properties:
+        reportId:
+          type: string
+          format: uuid
+          description: El id del reporte en `community`.
+        messageId:
+          type: string
+          format: uuid
+        channelId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [captured, invalid]
+        authorId:
+          type: string
+          format: uuid
+          nullable: true
+        content:
+          type: string
+          nullable: true
+        attachments:
+          type: array
+          description: >
+            Las referencias a los adjuntos del mensaje (SCRUM-48): la URL de
+            Cloudinary, el nombre y el tipo. Los archivos no se copian. Vacía
+            si no tenía adjuntos o si la copia es `invalid`.
+          items:
+            type: object
+            required: [url, filename, contentType]
+            properties:
+              url:
+                type: string
+                format: uri
+              filename:
+                type: string
+              contentType:
+                type: string
+        createdAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Cuándo se envió el mensaje.
+        editedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: >
+            La última edición al momento de la copia. `null` si no se había
+            editado: dos copias con el mismo `editedAt` son la misma versión.
+        deletedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: No es `null` si el mensaje ya estaba borrado al copiarlo.
 
     ErrorResponse:
       type: object

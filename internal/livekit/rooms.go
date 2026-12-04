@@ -58,6 +58,49 @@ func (a *RoomAdmin) Evict(ctx context.Context, e voice.Eviction) error {
 	return nil
 }
 
+// SetPublishPermission cambia en caliente el permiso de publicar de un
+// participante con una sola llamada a UpdateParticipant (SCRUM-71). Permission
+// reemplaza el juego completo de permisos, así que van todos los campos con los
+// mismos valores que firma el token: solo cambian CanPublish y las fuentes.
+// Con p.CanPublish en false las fuentes van vacías (ver Signer.Sign) y el
+// atributo mutedUntil lleva la fecha; con true se escribe vacío, que lo borra.
+// Si el participante o la sala no existen, devuelve nil.
+func (a *RoomAdmin) SetPublishPermission(ctx context.Context, p voice.PublishPermission) error {
+	var sources []livekit.TrackSource
+	mutedUntil := ""
+	if p.CanPublish {
+		sources = trackSources(publishableSources)
+	} else if p.MutedUntil != nil {
+		mutedUntil = p.MutedUntil.UTC().Format(time.RFC3339)
+	}
+
+	_, err := a.client.UpdateParticipant(ctx, &livekit.UpdateParticipantRequest{
+		Room:     p.RoomName,
+		Identity: p.Identity,
+		Permission: &livekit.ParticipantPermission{
+			CanSubscribe:      true,
+			CanPublish:        p.CanPublish,
+			CanPublishData:    false,
+			CanPublishSources: sources,
+		},
+		Attributes: map[string]string{domain.VoiceMutedUntilAttribute: mutedUntil},
+	})
+	if err != nil && !isNotFound(err) {
+		return fmt.Errorf("livekit: set publish permission: %w", err)
+	}
+	return nil
+}
+
+// trackSources convierte los nombres de fuente del token ("microphone") al
+// enum que usa la API de salas (MICROPHONE).
+func trackSources(names []string) []livekit.TrackSource {
+	sources := make([]livekit.TrackSource, 0, len(names))
+	for _, name := range names {
+		sources = append(sources, livekit.TrackSource(livekit.TrackSource_value[strings.ToUpper(name)]))
+	}
+	return sources
+}
+
 // DeleteRoom borra la sala y corta a todos sus participantes. Si la sala ya
 // no existe, devuelve nil.
 func (a *RoomAdmin) DeleteRoom(ctx context.Context, roomName string) error {

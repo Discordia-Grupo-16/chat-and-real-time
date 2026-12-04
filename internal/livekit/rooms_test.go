@@ -224,6 +224,110 @@ func TestRoomAdmin_EvictHonoursContextDeadline(t *testing.T) {
 	assert.Less(t, time.Since(start), 900*time.Millisecond)
 }
 
+func TestRoomAdmin_SetPublishPermission(t *testing.T) {
+	t.Parallel()
+
+	until := fixedNow.Add(10 * time.Minute)
+	tests := []struct {
+		name               string
+		permission         voice.PublishPermission
+		errors             map[string]twirp.ErrorCode
+		expectedPermission *livekit.ParticipantPermission
+		expectedAttributes map[string]string
+		expectErr          bool
+	}{
+		{
+			name: "silenciado: no publica, sin fuentes, con la fecha en UTC",
+			permission: voice.PublishPermission{
+				RoomName: testRoomName, Identity: testUserID, CanPublish: false,
+				MutedUntil: ptr(until.In(time.FixedZone("ART", -3*60*60))),
+			},
+			expectedPermission: &livekit.ParticipantPermission{
+				CanSubscribe: true, CanPublish: false, CanPublishData: false,
+			},
+			expectedAttributes: map[string]string{domain.VoiceMutedUntilAttribute: "2026-10-12T12:10:00Z"},
+		},
+		{
+			name:       "con permiso: publica las fuentes del paquete y borra el atributo",
+			permission: voice.PublishPermission{RoomName: testRoomName, Identity: testUserID, CanPublish: true},
+			expectedPermission: &livekit.ParticipantPermission{
+				CanSubscribe: true, CanPublish: true, CanPublishData: false,
+				CanPublishSources: []livekit.TrackSource{livekit.TrackSource_MICROPHONE, livekit.TrackSource_CAMERA},
+			},
+			expectedAttributes: map[string]string{domain.VoiceMutedUntilAttribute: ""},
+		},
+		{
+			name: "con permiso ignora MutedUntil",
+			permission: voice.PublishPermission{
+				RoomName: testRoomName, Identity: testUserID, CanPublish: true, MutedUntil: &until,
+			},
+			expectedPermission: &livekit.ParticipantPermission{
+				CanSubscribe: true, CanPublish: true,
+				CanPublishSources: []livekit.TrackSource{livekit.TrackSource_MICROPHONE, livekit.TrackSource_CAMERA},
+			},
+			expectedAttributes: map[string]string{domain.VoiceMutedUntilAttribute: ""},
+		},
+		{
+			name:       "no encontrado no es error",
+			permission: voice.PublishPermission{RoomName: testRoomName, Identity: testUserID, MutedUntil: &until},
+			errors:     map[string]twirp.ErrorCode{"UpdateParticipant": twirp.NotFound},
+			expectedPermission: &livekit.ParticipantPermission{
+				CanSubscribe: true,
+			},
+			expectedAttributes: map[string]string{domain.VoiceMutedUntilAttribute: "2026-10-12T12:10:00Z"},
+		},
+		{
+			name:       "no disponible es error",
+			permission: voice.PublishPermission{RoomName: testRoomName, Identity: testUserID, CanPublish: true},
+			errors:     map[string]twirp.ErrorCode{"UpdateParticipant": twirp.Unavailable},
+			expectedPermission: &livekit.ParticipantPermission{
+				CanSubscribe: true, CanPublish: true,
+				CanPublishSources: []livekit.TrackSource{livekit.TrackSource_MICROPHONE, livekit.TrackSource_CAMERA},
+			},
+			expectedAttributes: map[string]string{domain.VoiceMutedUntilAttribute: ""},
+			expectErr:          true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			service := &fakeRoomService{errors: tt.errors}
+			admin := newRoomAdminFor(t, service)
+
+			err := admin.SetPublishPermission(context.Background(), tt.permission)
+
+			if tt.expectErr {
+				assert.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, []string{"UpdateParticipant"}, service.methods(), "una sola llamada, sin sacar al participante")
+			update, ok := service.request(t, "UpdateParticipant").(*livekit.UpdateParticipantRequest)
+			require.True(t, ok)
+			assert.Equal(t, testRoomName, update.GetRoom())
+			assert.Equal(t, testUserID, update.GetIdentity())
+			assert.True(t, proto.Equal(tt.expectedPermission, update.GetPermission()),
+				"permission: want %v, got %v", tt.expectedPermission, update.GetPermission())
+			assert.Equal(t, tt.expectedAttributes, update.GetAttributes())
+		})
+	}
+}
+
+// Cada fuente publicable tiene que existir en el enum de LiveKit: si no, el
+// permiso devuelto en caliente la perdería en silencio.
+func TestTrackSources_CoversEveryPublishableSource(t *testing.T) {
+	t.Parallel()
+
+	sources := trackSources(publishableSources)
+
+	require.Len(t, sources, len(publishableSources))
+	for i, source := range sources {
+		assert.NotEqual(t, livekit.TrackSource_UNKNOWN, source, "fuente sin equivalente en LiveKit: %s", publishableSources[i])
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
 func participantInfo(identity string, state livekit.ParticipantInfo_State, joinedAt time.Time) *livekit.ParticipantInfo {
 	return &livekit.ParticipantInfo{Identity: identity, State: state, JoinedAt: joinedAt.Unix()}
 }

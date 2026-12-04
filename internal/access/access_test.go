@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,6 +29,8 @@ type fakeProjection struct {
 	memberErr  error
 	suspended  bool
 	suspendErr error
+	// memberReads cuenta las lecturas de la membresía.
+	memberReads int
 }
 
 func (f *fakeProjection) Channel(_ context.Context, id string) (domain.Channel, error) {
@@ -42,6 +45,7 @@ func (f *fakeProjection) Channel(_ context.Context, id string) (domain.Channel, 
 }
 
 func (f *fakeProjection) MemberAccess(_ context.Context, server, user string) (domain.MemberAccess, error) {
+	f.memberReads++
 	if f.memberErr != nil {
 		return domain.MemberAccess{}, f.memberErr
 	}
@@ -157,4 +161,47 @@ func TestAuthorizeChannel(t *testing.T) {
 			assert.Equal(t, tt.expectedChannel, channel)
 		})
 	}
+}
+
+// AuthorizeChannelMember devuelve la membresía que leyó (SCRUM-71), para que el
+// envío y la edición vean el silencio sin una segunda lectura.
+func TestAuthorizeChannelMember_ReturnsTheMembershipWithASingleRead(t *testing.T) {
+	until := time.Date(2026, 11, 22, 13, 0, 0, 0, time.UTC)
+	p := newProjection()
+	p.members[serverID+"/"+userID] = domain.MemberAccess{
+		Active: true, Permissions: domain.PermissionViewChannel, MutedUntil: &until,
+	}
+
+	channel, member, err := AuthorizeChannelMember(context.Background(), p, channelID, userID, domain.PermissionViewChannel)
+
+	require.NoError(t, err)
+	assert.Equal(t, channelID, channel.ID)
+	assert.True(t, member.Active)
+	require.NotNil(t, member.MutedUntil)
+	assert.True(t, until.Equal(*member.MutedUntil))
+	assert.Equal(t, 1, p.memberReads, "canal y membresía se leen una sola vez")
+}
+
+func TestAuthorizeChannelMember_WhenForbidden_ReturnsAZeroMembership(t *testing.T) {
+	p := newProjection()
+
+	_, member, err := AuthorizeChannelMember(context.Background(), p, channelID, userID, domain.PermissionSendMessages)
+
+	require.ErrorIs(t, err, ErrForbidden)
+	assert.Equal(t, domain.MemberAccess{}, member)
+}
+
+// Un silenciado sigue siendo autorizado: el silencio no lo decide el acceso
+// sino quien llama, con IsMuted.
+func TestAuthorizeChannel_MutedMember_IsStillAuthorized(t *testing.T) {
+	until := time.Now().Add(time.Hour)
+	p := newProjection()
+	p.members[serverID+"/"+userID] = domain.MemberAccess{
+		Active: true, Permissions: domain.PermissionViewChannel, MutedUntil: &until,
+	}
+
+	channel, err := AuthorizeChannel(context.Background(), p, channelID, userID, domain.PermissionViewChannel)
+
+	require.NoError(t, err)
+	assert.Equal(t, channelID, channel.ID)
 }

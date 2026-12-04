@@ -37,13 +37,24 @@ type projectionRecorder struct {
 	deleted            []string
 	memberships        []domain.Membership
 	permissions        []memberPermissions
+	mutes              []memberMute
 	deletedServers     []string
 	suspendedServers   []string
 	reactivatedServers []string
 	occurred           []time.Time
 	failures           int
 	stale              bool
+
+	// Los borrados de ajustes de notificación (SCRUM-78). forgetFailures hace
+	// fallar los próximos N borrados, sin tocar los Apply.
+	forgottenMembers  []memberKey
+	forgottenServers  []string
+	forgottenChannels []string
+	forgetFailures    int
 }
+
+// memberKey es un usuario en un servidor.
+type memberKey struct{ serverID, userID string }
 
 var errMongoDown = errors.New("mongo down")
 
@@ -53,6 +64,44 @@ func (p *projectionRecorder) fail() bool {
 		return true
 	}
 	return false
+}
+
+func (p *projectionRecorder) forgetFails() bool {
+	if p.forgetFailures > 0 {
+		p.forgetFailures--
+		return true
+	}
+	return false
+}
+
+func (p *projectionRecorder) ForgetMemberNotificationSettings(_ context.Context, serverID, userID string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.forgetFails() {
+		return errMongoDown
+	}
+	p.forgottenMembers = append(p.forgottenMembers, memberKey{serverID, userID})
+	return nil
+}
+
+func (p *projectionRecorder) ForgetServerNotificationSettings(_ context.Context, serverID string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.forgetFails() {
+		return errMongoDown
+	}
+	p.forgottenServers = append(p.forgottenServers, serverID)
+	return nil
+}
+
+func (p *projectionRecorder) ForgetChannelNotificationSettings(_ context.Context, channelID string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.forgetFails() {
+		return errMongoDown
+	}
+	p.forgottenChannels = append(p.forgottenChannels, channelID)
+	return nil
 }
 
 func (p *projectionRecorder) ApplyChannelCreated(_ context.Context, ch domain.Channel, at time.Time) (bool, error) {
@@ -121,22 +170,44 @@ func (p *projectionRecorder) ApplyMembership(_ context.Context, m domain.Members
 	return !p.stale, nil
 }
 
-// memberPermissions es un ApplyMemberPermissions registrado.
+// memberPermissions es un ApplyMemberAccess registrado.
 type memberPermissions struct {
 	serverID    string
 	userID      string
 	permissions int64
+	// roleIDs es nil si el evento no traía roleIds.
+	roleIDs *[]string
 }
 
-func (p *projectionRecorder) ApplyMemberPermissions(
-	_ context.Context, serverID, userID string, permissions int64, at time.Time,
+func (p *projectionRecorder) ApplyMemberAccess(
+	_ context.Context, serverID, userID string, permissions int64, roleIDs *[]string, at time.Time,
 ) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.fail() {
 		return false, errMongoDown
 	}
-	p.permissions = append(p.permissions, memberPermissions{serverID, userID, permissions})
+	p.permissions = append(p.permissions, memberPermissions{serverID, userID, permissions, roleIDs})
+	p.occurred = append(p.occurred, at)
+	return !p.stale, nil
+}
+
+// memberMute es un ApplyMemberMute registrado. mutedUntil nil es un unmuted.
+type memberMute struct {
+	serverID   string
+	userID     string
+	mutedUntil *time.Time
+}
+
+func (p *projectionRecorder) ApplyMemberMute(
+	_ context.Context, serverID, userID string, mutedUntil *time.Time, at time.Time,
+) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fail() {
+		return false, errMongoDown
+	}
+	p.mutes = append(p.mutes, memberMute{serverID, userID, mutedUntil})
 	p.occurred = append(p.occurred, at)
 	return !p.stale, nil
 }
@@ -171,6 +242,10 @@ func (p *projectionRecorder) MemberServers(context.Context, string) ([]string, e
 	return nil, nil
 }
 
+func (p *projectionRecorder) MembersWithPermission(context.Context, string, int64) ([]string, error) {
+	return nil, nil
+}
+
 func (p *projectionRecorder) isActive(serverID, userID string) bool {
 	for i := len(p.memberships) - 1; i >= 0; i-- {
 		if m := p.memberships[i]; m.ServerID == serverID && m.UserID == userID {
@@ -192,7 +267,7 @@ func (p *projectionRecorder) lastPermissions(serverID, userID string) int64 {
 func (p *projectionRecorder) calls() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return len(p.channels) + len(p.deleted) + len(p.memberships) + len(p.permissions) + len(p.deletedServers) + len(p.suspendedServers) + len(p.reactivatedServers)
+	return len(p.channels) + len(p.deleted) + len(p.memberships) + len(p.permissions) + len(p.mutes) + len(p.deletedServers) + len(p.suspendedServers) + len(p.reactivatedServers)
 }
 
 func communityEvent(t *testing.T, eventType string, data any) pubsub.Envelope {
@@ -205,8 +280,70 @@ func communityEvent(t *testing.T, eventType string, data any) pubsub.Envelope {
 func subscribedProjection(t *testing.T, memBus *pubsubtest.Bus) *projectionRecorder {
 	t.Helper()
 	proj := &projectionRecorder{}
-	require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, proj, discardLogger))
+	require.NoError(t, bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, proj, discardLogger, &bannedWordProjectionRecorder{}))
 	return proj
+}
+
+type bannedWordProjectionRecorder struct {
+	serverID   string
+	wordID     string
+	word       string
+	prohibited bool
+	occurredAt time.Time
+	forgotten  []string
+	err        error
+}
+
+func (p *bannedWordProjectionRecorder) ApplyBannedWord(
+	_ context.Context, serverID, wordID, word string, prohibited bool, occurredAt time.Time,
+) (bool, error) {
+	p.serverID, p.wordID, p.word, p.prohibited, p.occurredAt = serverID, wordID, word, prohibited, occurredAt
+	return true, p.err
+}
+
+func (p *bannedWordProjectionRecorder) ForgetServerBannedWords(_ context.Context, serverID string) error {
+	p.forgotten = append(p.forgotten, serverID)
+	return p.err
+}
+
+func TestCommunityProjection_BannedWordCreatedAndDeleted(t *testing.T) {
+	memBus := pubsubtest.New()
+	bannedWords := &bannedWordProjectionRecorder{}
+	require.NoError(t, bus.SubscribeCommunityProjection(
+		context.Background(), memBus, testProjectionQueue, &projectionRecorder{}, discardLogger, bannedWords,
+	))
+
+	for _, event := range []struct {
+		eventType  string
+		prohibited bool
+	}{
+		{bus.EventBannedWordCreated, true},
+		{bus.EventBannedWordDeleted, false},
+	} {
+		require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, event.eventType, bus.BannedWordChanged{
+			ServerID: strings.ToUpper(serverID), WordID: "word-123", Word: "  spam  ",
+		})))
+		assert.Equal(t, serverID, bannedWords.serverID)
+		assert.Equal(t, "word-123", bannedWords.wordID)
+		assert.Equal(t, "spam", bannedWords.word)
+		assert.Equal(t, event.prohibited, bannedWords.prohibited)
+		assert.True(t, occurredAt.Equal(bannedWords.occurredAt))
+	}
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+func TestCommunityProjection_ServerDeletedForgetsBannedWords(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := &projectionRecorder{}
+	bannedWords := &bannedWordProjectionRecorder{}
+	require.NoError(t, bus.SubscribeCommunityProjection(
+		context.Background(), memBus, testProjectionQueue, proj, discardLogger, bannedWords,
+	))
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventServerDeleted, bus.ServerDeleted{ServerID: serverID})))
+
+	assert.Equal(t, []string{serverID}, bannedWords.forgotten)
+	assert.Empty(t, memBus.DeadLettered())
 }
 
 func TestCommunityProjectionQueue_IsNamedAfterTheService(t *testing.T) {
@@ -277,9 +414,18 @@ func TestCommunityProjection_InvalidPayload_GoesToDeadLetterWithoutRetries(t *te
 		"server.suspended con serverId no uuid":   communityEvent(t, bus.EventServerSuspended, map[string]string{"serverId": "no-es-uuid"}),
 		"server.reactivated sin serverId":         communityEvent(t, bus.EventServerReactivated, bus.ServerReactivated{}),
 		"server.reactivated con serverId no uuid": communityEvent(t, bus.EventServerReactivated, map[string]string{"serverId": "no-es-uuid"}),
+		"muted sin mutedUntil":                    communityEvent(t, bus.EventMemberMuted, map[string]string{"serverId": serverID, "userId": userID}),
+		"muted con userId que no es uuid":         communityEvent(t, bus.EventMemberMuted, bus.MemberMuted{ServerID: serverID, UserID: "no-es-uuid", MutedUntil: occurredAt}),
+		"muted con serverId que no es uuid":       communityEvent(t, bus.EventMemberMuted, bus.MemberMuted{ServerID: "no-es-uuid", UserID: userID, MutedUntil: occurredAt}),
+		"unmuted con userId que no es uuid":       communityEvent(t, bus.EventMemberUnmuted, bus.MemberUnmuted{ServerID: serverID, UserID: "no-es-uuid"}),
+		"muted con mutedUntil que no es fecha":    communityEvent(t, bus.EventMemberMuted, map[string]string{"serverId": serverID, "userId": userID, "mutedUntil": "mañana"}),
 		"permisos con un userId que no es uuid": communityEvent(t, bus.EventPermissionsChanged, bus.PermissionsChanged{
 			ServerID: serverID,
 			Members:  []bus.MemberPermissions{{UserID: "no-soy-un-uuid", Permissions: 1}},
+		}),
+		"permisos con un roleId que no es uuid": communityEvent(t, bus.EventPermissionsChanged, map[string]any{
+			"serverId": serverID,
+			"members":  []map[string]any{{"userId": userID, "permissions": 1, "roleIds": []string{"no-soy-un-uuid"}}},
 		}),
 	}
 	for name, event := range cases {
@@ -335,10 +481,18 @@ func TestCommunityProjection_SharedQueue_EachEventIsAppliedByOneInstance(t *test
 }
 
 func TestSubscribeCommunityProjection_SubscribeFailureIsReturned(t *testing.T) {
-	err := bus.SubscribeCommunityProjection(context.Background(), failingBus{}, testProjectionQueue, &projectionRecorder{}, discardLogger)
+	err := bus.SubscribeCommunityProjection(context.Background(), failingBus{}, testProjectionQueue, &projectionRecorder{}, discardLogger, &bannedWordProjectionRecorder{})
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errBrokerDown)
+}
+
+func TestSubscribeCommunityProjection_RequiresBannedWordProjection(t *testing.T) {
+	memBus := pubsubtest.New()
+
+	err := bus.SubscribeCommunityProjection(context.Background(), memBus, testProjectionQueue, &projectionRecorder{}, discardLogger, nil)
+
+	require.ErrorContains(t, err, "banned word projection is not configured")
 }
 
 // --- community.member.permissions-changed (ADR-0011, SCRUM-61 paso 6) ---
@@ -359,8 +513,8 @@ func TestCommunityProjection_PermissionsChanged_AppliesEveryMember(t *testing.T)
 	})))
 
 	require.Len(t, proj.permissions, 2)
-	assert.Equal(t, memberPermissions{serverID, userID, domain.PermissionViewChannel | domain.PermissionSendMessages}, proj.permissions[0])
-	assert.Equal(t, memberPermissions{serverID, other, domain.PermissionViewChannel}, proj.permissions[1])
+	assert.Equal(t, memberPermissions{serverID, userID, domain.PermissionViewChannel | domain.PermissionSendMessages, nil}, proj.permissions[0])
+	assert.Equal(t, memberPermissions{serverID, other, domain.PermissionViewChannel, nil}, proj.permissions[1])
 }
 
 func TestCommunityProjection_PermissionsChanged_RelaysOnePerMember(t *testing.T) {
@@ -442,5 +596,67 @@ func TestCommunityProjection_ServerDeleted_TransientError_IsRetried(t *testing.T
 	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventServerDeleted, bus.ServerDeleted{ServerID: serverID})))
 
 	assert.Len(t, proj.deletedServers, 1)
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+func TestCommunityProjection_MemberMuted_AppliesMutedUntilInUTC(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := subscribedProjection(t, memBus)
+	// Una hora con offset: la proyección guarda siempre el mismo instante en UTC.
+	until := time.Date(2026, 11, 22, 10, 0, 0, 0, time.FixedZone("ART", -3*60*60))
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberMuted, bus.MemberMuted{
+		ServerID: serverID, UserID: userID, MutedUntil: until,
+	})))
+
+	require.Len(t, proj.mutes, 1)
+	got := proj.mutes[0]
+	assert.Equal(t, serverID, got.serverID)
+	assert.Equal(t, userID, got.userID)
+	require.NotNil(t, got.mutedUntil)
+	assert.True(t, until.Equal(*got.mutedUntil))
+	assert.Equal(t, time.UTC, got.mutedUntil.Location())
+	assert.True(t, occurredAt.Equal(proj.occurred[0]), "lo que ordena la proyección es el occurredAt del evento")
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+func TestCommunityProjection_MemberUnmuted_AppliesNilMutedUntil(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := subscribedProjection(t, memBus)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberUnmuted, bus.MemberUnmuted{
+		ServerID: strings.ToUpper(serverID), UserID: strings.ToUpper(userID),
+	})))
+
+	assert.Equal(t, []memberMute{{serverID: serverID, userID: userID, mutedUntil: nil}}, proj.mutes,
+		"ids canónicos y mutedUntil nil")
+	assert.Empty(t, memBus.DeadLettered())
+}
+
+func TestCommunityProjection_MemberMuteEvents_DoNotPublishTheMembershipRelay(t *testing.T) {
+	memBus := pubsubtest.New()
+	subscribedProjection(t, memBus)
+	until := occurredAt.Add(time.Hour)
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberMuted, bus.MemberMuted{
+		ServerID: serverID, UserID: userID, MutedUntil: until,
+	})))
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberUnmuted, bus.MemberUnmuted{
+		ServerID: serverID, UserID: userID,
+	})))
+
+	assert.Empty(t, memBus.PublishedOf(bus.EventMembershipChanged), "las suscripciones no cambian con un silencio")
+}
+
+func TestCommunityProjection_MemberMuted_StaleEventIsNotAnError(t *testing.T) {
+	memBus := pubsubtest.New()
+	proj := subscribedProjection(t, memBus)
+	proj.stale = true
+
+	require.NoError(t, memBus.Publish(context.Background(), communityEvent(t, bus.EventMemberMuted, bus.MemberMuted{
+		ServerID: serverID, UserID: userID, MutedUntil: occurredAt.Add(time.Hour),
+	})))
+
+	assert.Len(t, proj.mutes, 1)
 	assert.Empty(t, memBus.DeadLettered())
 }

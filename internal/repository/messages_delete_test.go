@@ -163,6 +163,8 @@ func TestMessageStore_Find_StillFindsADeletedMessage(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, msgs[0].ID, got.ID)
+	assert.Equal(t, msgs[0].Content, got.Content, "the content stays as evidence")
+	assert.NotNil(t, got.DeletedAt, "Find says the message is deleted")
 }
 
 func TestMessageStore_LastMessages_SkipsADeletedLastMessage(t *testing.T) {
@@ -195,7 +197,7 @@ func TestMessageStore_Edit_DeletedMessageIsNotFoundAfterSoftDelete(t *testing.T)
 	channel, msgs := seedChannel(t, store, 1)
 	softDelete(t, store, channel, msgs[0].ID)
 
-	_, _, err := store.Edit(context.Background(), channel, msgs[0].ID, msgs[0].AuthorID, "resucitado", time.Now())
+	_, _, err := store.Edit(context.Background(), channel, msgs[0].ID, msgs[0].AuthorID, "resucitado", domain.NoMentions(), time.Now())
 
 	assert.ErrorIs(t, err, domain.ErrMessageNotFound)
 }

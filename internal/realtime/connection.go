@@ -60,6 +60,9 @@ type Conn struct {
 	noticeServers map[string]struct{}
 	closed        bool
 
+	// idle lo muta y lo lee solo Hub.Run (SetIdle, IdleUsers).
+	idle bool
+
 	// closeCode y closeReason también los muta solo Hub.Run (CloseUser).
 	// 0 significa 1001 going away. Se setean antes de close(send), que
 	// happens-before que writePump observe el channel cerrado, así que
@@ -77,6 +80,11 @@ type Conn struct {
 
 	// maxMessageLength es CA4, en runes.
 	maxMessageLength int
+
+	// cloudinaryURLPrefix es el prefijo esperado para las URLs de adjuntos
+	// (https://res.cloudinary.com/<cloudName>/). Vacío en desarrollo local:
+	// la validación de URL se omite.
+	cloudinaryURLPrefix string
 
 	// handler procesa un MessageSendFrame ya validado (CA2/CA4). Ver
 	// MessageSendHandler.
@@ -98,6 +106,13 @@ func WithUserID(userID string) ConnOption {
 // config.MaxMessageLength.
 func WithMaxMessageLength(n int) ConnOption {
 	return func(c *Conn) { c.maxMessageLength = n }
+}
+
+// WithCloudinaryURLPrefix fija el prefijo de URL de Cloudinary para validar
+// adjuntos. En producción viene de config.CloudinaryCloudName. Si está vacío
+// (desarrollo local) la validación de URL se omite.
+func WithCloudinaryURLPrefix(prefix string) ConnOption {
+	return func(c *Conn) { c.cloudinaryURLPrefix = prefix }
 }
 
 // WithMessageSendHandler reemplaza el handler de un MessageSendFrame ya
@@ -210,21 +225,32 @@ func (c *Conn) readPump() {
 	}
 }
 
-// handleFrame decodifica un frame entrante y lo despacha. El único frame
-// que manda un cliente es MessageSendFrame (protocolo-tiempo-real.md);
-// cualquier otra cosa —JSON inválido, `type` desconocido o ausente— se
-// ignora en silencio. No hay código de ErrorFrame para "frame que no
-// entiendo", y el único caller de este socket es el gateway copiando
-// frames sin interpretarlos, así que no debería llegar nada así salvo un
-// cliente roto.
+// handleFrame decodifica un frame entrante y lo despacha. Los frames que
+// manda un cliente son MessageSendFrame y PresenceActivityFrame
+// (protocolo-tiempo-real.md); cualquier otra cosa —JSON inválido, `type`
+// desconocido o ausente— se ignora en silencio. No hay código de ErrorFrame
+// para "frame que no entiendo", y el único caller de este socket es el gateway
+// copiando frames sin interpretarlos, así que no debería llegar nada así salvo
+// un cliente roto.
 func (c *Conn) handleFrame(payload []byte) {
 	var discriminator struct {
 		Type string `json:"type"`
 	}
-	if err := json.Unmarshal(payload, &discriminator); err != nil || discriminator.Type != FrameTypeMessageSend {
+	if err := json.Unmarshal(payload, &discriminator); err != nil {
 		return
 	}
+	switch discriminator.Type {
+	case FrameTypeMessageSend:
+		c.handleMessageSend(payload)
+	case FrameTypePresenceActivity:
+		// Sin respuesta: si el estado derivado cambia, llega un `presence`.
+		if idle, ok := parsePresenceActivity(payload); ok {
+			c.hub.SetIdle(c, idle)
+		}
+	}
+}
 
+func (c *Conn) handleMessageSend(payload []byte) {
 	var frame MessageSendFrame
 	if err := json.Unmarshal(payload, &frame); err != nil {
 		return
@@ -235,8 +261,13 @@ func (c *Conn) handleFrame(payload []byte) {
 	// contenido, así que nace acá.
 	correlationID := uuid.NewString()
 
-	if code, details, ok := validateContent(frame.Content, c.maxMessageLength); !ok {
+	if code, details, ok := validateContent(frame.Content, c.maxMessageLength, len(frame.Attachments) > 0); !ok {
 		c.sendError(code, correlationID, details)
+		return
+	}
+
+	if code, ok := validateAttachments(frame.Attachments, c.cloudinaryURLPrefix); !ok {
+		c.sendError(code, correlationID, nil)
 		return
 	}
 

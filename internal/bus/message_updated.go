@@ -25,6 +25,9 @@ type MessageUpdated struct {
 	AuthorID  string    `json:"authorId"`
 	Content   string    `json:"content"`
 	EditedAt  time.Time `json:"editedAt"`
+	// Mentions son las menciones recalculadas con el contenido nuevo
+	// (SCRUM-47). Editar no avisa: no hay MentionedUserIDs.
+	Mentions realtime.Mentions `json:"mentions"`
 }
 
 // SubscribeMessageUpdated registra el consumer de chat.message.updated de esta
@@ -71,6 +74,7 @@ func messageUpdatedHandler(out Broadcaster, logger *slog.Logger) pubsub.Handler 
 			AuthorID:  msg.AuthorID,
 			Content:   msg.Content,
 			EditedAt:  msg.EditedAt,
+			Mentions:  normalizedMentions(msg.Mentions),
 		})
 		if err != nil {
 			return pubsub.Permanent(fmt.Errorf("encode message.updated frame: %w", err))

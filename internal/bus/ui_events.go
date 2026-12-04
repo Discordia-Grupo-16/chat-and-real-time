@@ -8,6 +8,7 @@ import (
 
 	"github.com/Discordia-Grupo-16/pubsub"
 
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 )
 
@@ -15,6 +16,11 @@ import (
 // (ADR-0017). Los demás (EventChannelCreated, EventMemberJoined, EventServerDeleted, etc.) se
 // declaran en community.go.
 const (
+	// EventAuditEntryRecorded lo publica community después de registrar una
+	// acción de moderación en el registro de auditoría. Lleva
+	// { serverId, entryId, action }, sin el motivo del baneo.
+	EventAuditEntryRecorded = "community.audit-entry.recorded"
+
 	// EventServerCreated lo publica community al crear un servidor. Lleva
 	// { serverId, name, ownerId }.
 	EventServerCreated = "community.server.created"
@@ -28,6 +34,11 @@ const (
 	// { userId }: por el bus no viaja ningún dato personal.
 	EventProfileUpdated = "identity.user.profile-updated"
 
+	// EventIncidentCreated y EventIncidentResolved los publica identity al
+	// crear y resolver incidentes.
+	EventIncidentCreated  = "identity.incident.created"
+	EventIncidentResolved = "identity.incident.resolved"
+
 	// EventOwnershipTransferred lo publica community al aceptarse una
 	// transferencia. Lleva { serverId, previousOwnerId, newOwnerId }.
 	EventOwnershipTransferred = "community.server.ownership-transferred"
@@ -39,6 +50,10 @@ const (
 	// EventRoleDeleted lo publica community al eliminar un rol. Lleva
 	// { serverId, roleId }.
 	EventRoleDeleted = "community.role.deleted"
+
+	// EventRolesReordered lo publica community al reordenar la jerarquía de
+	// roles de un servidor. Lleva { serverId }.
+	EventRolesReordered = "community.server.roles-reordered"
 )
 
 // NoticeBroadcaster entrega un aviso a los suscriptos a los avisos de un
@@ -54,6 +69,12 @@ type NoticeBroadcaster interface {
 type UIHub interface {
 	NoticeBroadcaster
 	UserSender
+	AllSender
+}
+
+// AllSender envía un aviso a todas las conexiones WebSocket de esta instancia.
+type AllSender interface {
+	BroadcastAll(payload []byte)
 }
 
 // UserServersReader da los servidores y miembros necesarios para enrutar los
@@ -66,6 +87,10 @@ type UserServersReader interface {
 	ActiveServers(ctx context.Context, userID string) ([]string, error)
 	ServerMembers(ctx context.Context, serverID string) ([]string, error)
 	MemberServers(ctx context.Context, userID string) ([]string, error)
+	// MembersWithPermission devuelve los miembros activos de serverID cuyo
+	// bitmask tiene todos los bits de permission. community ya lo manda
+	// expandido para el owner y para ADMINISTRATOR.
+	MembersWithPermission(ctx context.Context, serverID string, permission int64) ([]string, error)
 }
 
 // SubscribeUIEvents registra el consumer que traduce los eventos de community
@@ -91,10 +116,14 @@ func SubscribeUIEvents(ctx context.Context, bus pubsub.Bus, hub UIHub, servers U
 			EventChannelCreated, EventChannelUpdated, EventChannelDeleted,
 			EventMemberJoined, EventMemberLeft,
 			EventPermissionsChanged,
+			EventMemberMuted, EventMemberUnmuted,
 			EventProfileUpdated,
+			EventIncidentCreated, EventIncidentResolved,
 			EventServerDeleted, EventServerSuspended, EventServerReactivated,
 			EventOwnershipTransferred, EventOwnershipTransferChanged,
-			EventRoleDeleted,
+			EventRoleDeleted, EventRolesReordered,
+			EventReportCreated, EventReportReviewed,
+			EventAuditEntryRecorded,
 		},
 	}
 	if err := bus.Subscribe(ctx, spec, uiEventsHandler(hub, servers, logger)); err != nil {
@@ -108,6 +137,7 @@ func SubscribeUIEvents(ctx context.Context, bus pubsub.Bus, hub UIHub, servers U
 type delivery struct {
 	serverID             string
 	userID               string
+	broadcastAll         bool
 	frame                realtime.InvalidateFrame
 	includeEmptyServerID bool
 }
@@ -127,6 +157,10 @@ func uiEventsHandler(hub UIHub, servers UserServersReader, logger *slog.Logger) 
 			deliveries, err = serverSuspendedDeliveries(ctx, servers, event)
 		case EventServerReactivated:
 			deliveries, err = serverReactivatedDeliveries(ctx, servers, event)
+		case EventReportCreated, EventReportReviewed:
+			deliveries, err = reportDeliveries(ctx, servers, event)
+		case EventAuditEntryRecorded:
+			deliveries, err = auditEntryDeliveries(ctx, servers, event)
 		default:
 			deliveries, err = translate(event)
 		}
@@ -152,6 +186,8 @@ func uiEventsHandler(hub UIHub, servers UserServersReader, logger *slog.Logger) 
 			}
 			if d.userID != "" {
 				hub.SendToUser(d.userID, payload)
+			} else if d.broadcastAll {
+				hub.BroadcastAll(payload)
 			} else {
 				hub.BroadcastNotice(d.serverID, payload)
 			}
@@ -187,6 +223,58 @@ func serverDeletedDeliveries(ctx context.Context, servers UserServersReader, eve
 	deliveries := make([]delivery, 0, len(userIDs))
 	for _, userID := range userIDs {
 		deliveries = append(deliveries, userNotice(userID, serverID, realtime.ResourceServer, realtime.ResourceServers))
+	}
+	return deliveries, nil
+}
+
+// reportDeliveries avisa reports a cada moderador del servidor, uno por uno
+// con SendToUser (ADR-0021). Nunca por BroadcastNotice: los demás miembros no
+// tienen que enterarse ni de que hubo actividad de reportes.
+func reportDeliveries(ctx context.Context, servers UserServersReader, event pubsub.Envelope) ([]delivery, error) {
+	var data struct {
+		ServerID string `json:"serverId"`
+	}
+	if err := event.UnmarshalData(&data); err != nil {
+		return nil, pubsub.Permanent(err)
+	}
+	serverID, err := canonicalID(event, "serverId", data.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	moderators, err := servers.MembersWithPermission(ctx, serverID, domain.PermissionModerateMembers)
+	if err != nil {
+		return nil, fmt.Errorf("read moderators of server %s: %w", serverID, err)
+	}
+	deliveries := make([]delivery, 0, len(moderators))
+	for _, userID := range moderators {
+		deliveries = append(deliveries, userNotice(userID, serverID, realtime.ResourceReports))
+	}
+	return deliveries, nil
+}
+
+// auditEntryDeliveries avisa auditLog a cada miembro con VIEW_AUDIT_LOG, uno
+// por uno con SendToUser. Nunca por BroadcastNotice: el afectado y los demás
+// miembros no tienen que enterarse de que la sanción quedó registrada. Si no
+// hay nadie con el bit no manda nada: la entrada queda guardada igual, y un
+// duplicado solo provoca una relectura.
+func auditEntryDeliveries(ctx context.Context, servers UserServersReader, event pubsub.Envelope) ([]delivery, error) {
+	var data struct {
+		ServerID string `json:"serverId"`
+	}
+	if err := event.UnmarshalData(&data); err != nil {
+		return nil, pubsub.Permanent(err)
+	}
+	serverID, err := canonicalID(event, "serverId", data.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	viewers, err := servers.MembersWithPermission(ctx, serverID, domain.PermissionViewAuditLog)
+	if err != nil {
+		return nil, fmt.Errorf("read audit log viewers of server %s: %w", serverID, err)
+	}
+	deliveries := make([]delivery, 0, len(viewers))
+	for _, userID := range viewers {
+		deliveries = append(deliveries, userNotice(userID, serverID, realtime.ResourceAuditLog))
 	}
 	return deliveries, nil
 }
@@ -312,6 +400,20 @@ func translate(event pubsub.Envelope) ([]delivery, error) {
 		}
 		return out, nil
 
+	case EventMemberMuted, EventMemberUnmuted:
+		// Mismo parseo que la proyección. members a todo el servidor para que
+		// los moderadores vean quién está silenciado; permissions al afectado,
+		// que relee GET /servers/{id} y recibe my_muted_until. El aviso no
+		// lleva el dato: es de community (ADR-0017).
+		serverID, userID, _, err := memberMuteFromEvent(event)
+		if err != nil {
+			return nil, err
+		}
+		return []delivery{
+			serverNotice(serverID, realtime.ResourceMembers),
+			userNotice(userID, serverID, realtime.ResourcePermissions),
+		}, nil
+
 	case EventServerCreated:
 		var data struct {
 			OwnerID string `json:"ownerId"`
@@ -325,6 +427,15 @@ func translate(event pubsub.Envelope) ([]delivery, error) {
 		}
 		// A las otras sesiones del dueño, que no crearon el servidor.
 		return []delivery{userNotice(ownerID, "", realtime.ResourceServers)}, nil
+
+	case EventIncidentCreated, EventIncidentResolved:
+		return []delivery{{
+			broadcastAll: true,
+			frame: realtime.InvalidateFrame{
+				Type:      realtime.FrameTypeInvalidate,
+				Resources: []string{realtime.ResourceIncidents},
+			},
+		}}, nil
 
 	case EventRoleDeleted:
 		var data struct {
@@ -340,6 +451,22 @@ func translate(event pubsub.Envelope) ([]delivery, error) {
 		// El rol desaparece de la lista de roles y de los roles de cada
 		// miembro. Los permisos de quienes lo tenían llegan aparte, por
 		// permissions-changed y por usuario.
+		return []delivery{serverNotice(serverID, realtime.ResourceRoles, realtime.ResourceMembers)}, nil
+
+	case EventRolesReordered:
+		var data struct {
+			ServerID string `json:"serverId"`
+		}
+		if err := event.UnmarshalData(&data); err != nil {
+			return nil, pubsub.Permanent(err)
+		}
+		serverID, err := canonicalID(event, "serverId", data.ServerID)
+		if err != nil {
+			return nil, err
+		}
+		// Cambia el orden de la lista de roles y el de los roles de cada
+		// miembro, y con él quién puede actuar sobre quién. Los permisos de
+		// nadie cambian, así que no hay aviso por usuario.
 		return []delivery{serverNotice(serverID, realtime.ResourceRoles, realtime.ResourceMembers)}, nil
 
 	case EventOwnershipTransferred:

@@ -5,6 +5,8 @@ import (
 	"os"
 	"strconv"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Config agrupa la configuración del servicio. Todos los campos tienen un
@@ -16,6 +18,11 @@ type Config struct {
 	MongoURI string
 	MongoDB  string
 	LogLevel string
+
+	// InstanceID distingue a esta instancia de las demás (SCRUM-27): cada una
+	// escribe su propio latido de presencia. No sale del entorno, se genera en
+	// cada arranque.
+	InstanceID string
 
 	// MongoMinPoolSize y MongoMaxPoolSize acotan el pool de conexiones del
 	// cliente de Mongo. Con MaxPoolSize bajo, un pico de tráfico hace cola
@@ -32,6 +39,11 @@ type Config struct {
 	MongoConnectTimeout         time.Duration
 	MongoServerSelectionTimeout time.Duration
 	MongoOperationTimeout       time.Duration
+
+	// CloudinaryCloudName es el cloud name de Cloudinary. Las URLs de los
+	// adjuntos deben empezar con https://res.cloudinary.com/<CloudinaryCloudName>/.
+	// Si está vacío (desarrollo local) la validación de URL se omite.
+	CloudinaryCloudName string
 
 	// MaxMessageLength es CA4: el largo máximo de un mensaje, en runes, no
 	// en bytes (un emoji o una tilde no puede costarle al usuario más de un
@@ -67,12 +79,16 @@ func Load() Config {
 		MongoDB:  getEnv("MONGO_DB_NAME", "discordia_chat"),
 		LogLevel: getEnv("LOG_LEVEL", "info"),
 
+		InstanceID: uuid.NewString(),
+
 		MongoMinPoolSize: getEnvUint64("MONGO_MIN_POOL_SIZE", 0),
 		MongoMaxPoolSize: getEnvUint64("MONGO_MAX_POOL_SIZE", 100),
 
 		MongoConnectTimeout:         getEnvDuration("MONGO_CONNECT_TIMEOUT", 5*time.Second),
 		MongoServerSelectionTimeout: getEnvDuration("MONGO_SERVER_SELECTION_TIMEOUT", 5*time.Second),
 		MongoOperationTimeout:       getEnvDuration("MONGO_OPERATION_TIMEOUT", 10*time.Second),
+
+		CloudinaryCloudName: getEnv("CLOUDINARY_CLOUD_NAME", ""),
 
 		MaxMessageLength: getEnvInt("MAX_MESSAGE_LENGTH", 2000),
 

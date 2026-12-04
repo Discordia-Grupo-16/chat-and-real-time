@@ -14,6 +14,7 @@ type Hub interface {
 	Broadcaster
 	NoticeBroadcaster
 	UserSender
+	AllSender
 	ConnectedUsers
 	UserCloser
 }
@@ -32,12 +33,17 @@ type Projection interface {
 //   - chat.message.updated, cola por instancia: lo mismo para las ediciones.
 //   - chat.message.deleted, cola por instancia: lo mismo para los borrados.
 //   - Los eventos de community, cola compartida: alimentan proj y relevan
-//     cada cambio de membresía como chat.membership.changed.
+//     cada cambio de membresía como chat.membership.changed. member.muted y
+//     member.unmuted (SCRUM-71) solo actualizan mutedUntil en proj: no cambian
+//     las suscripciones, así que no publican el relevo.
 //   - chat.membership.changed, cola por instancia: actualiza las
 //     suscripciones de hub.
 //   - chat.voice-access, cola compartida: corta las llamadas de voz de quien
-//     pierde el acceso. Solo si voiceCutter no es nil; sin la voz
-//     configurada no se registra, así la cola no se declara ni junta eventos.
+//     pierde el acceso y, con member.muted y member.unmuted (SCRUM-71), vuelve
+//     a evaluar su permiso de publicar: aplica el evento a proj antes de leerla,
+//     porque las dos colas lo reciben sin orden entre ellas. Solo si voiceCutter
+//     no es nil; sin la voz configurada no se registra, así la cola no se
+//     declara ni junta eventos.
 //   - identity.user.suspended, cola por instancia: cierra con 4403 las
 //     conexiones de hub del usuario suspendido.
 //   - chat.voice.participants-changed, cola por instancia: fan-out a las
@@ -49,6 +55,13 @@ type Projection interface {
 //     y avisa a los miembros sin borrar la proyección ni los mensajes.
 //   - chat.read-state.updated, cola por instancia: lleva el estado de lectura
 //     a las conexiones del usuario en hub.
+//   - chat.notification-settings.updated, cola por instancia: lleva el ajuste
+//     de notificación a las conexiones del usuario en hub (SCRUM-78).
+//   - chat.report-snapshots, cola compartida: guarda en snapshots la copia de
+//     cada mensaje reportado, leído de messages (ADR-0021). Solo si snapshots
+//     no es nil.
+//   - chat.presence.changed, cola por instancia: lleva el estado de actividad
+//     a los miembros de hub que comparten un servidor con el usuario.
 //
 // Falla si el broker no está disponible: un servicio de tiempo real que
 // arranca sin bus no entrega nada, y conviene enterarse al arrancar y no con
@@ -56,7 +69,11 @@ type Projection interface {
 //
 // Devuelve el cliente para que el caller lo cierre en el shutdown y para
 // armar el Publisher sobre él.
-func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAccessCutter, logger *slog.Logger) (*pubsub.Client, error) {
+func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAccessCutter, messages SnapshotMessages, snapshots SnapshotWriter, logger *slog.Logger, bannedWords BannedWordProjection) (*pubsub.Client, error) {
+	if bannedWords == nil {
+		return nil, fmt.Errorf("banned word projection is not configured")
+	}
+
 	cfg, err := pubsub.LoadConfig()
 	if err != nil {
 		return nil, fmt.Errorf("load pubsub config: %w", err)
@@ -79,7 +96,11 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 		_ = client.Close()
 		return nil, err
 	}
-	if err := SubscribeCommunityProjection(ctx, client, CommunityProjectionQueue(cfg.ServiceName), proj, logger); err != nil {
+	if err := SubscribeMessageReactions(ctx, client, hub, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+	if err := SubscribeCommunityProjection(ctx, client, CommunityProjectionQueue(cfg.ServiceName), proj, logger, bannedWords); err != nil {
 		_ = client.Close()
 		return nil, err
 	}
@@ -88,7 +109,13 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 		return nil, err
 	}
 	if voiceCutter != nil {
-		if err := SubscribeVoiceAccess(ctx, client, VoiceAccessQueue(cfg.ServiceName), voiceCutter, logger); err != nil {
+		if err := SubscribeVoiceAccess(ctx, client, VoiceAccessQueue(cfg.ServiceName), voiceCutter, proj, logger); err != nil {
+			_ = client.Close()
+			return nil, err
+		}
+	}
+	if snapshots != nil {
+		if err := SubscribeReportSnapshots(ctx, client, ReportSnapshotsQueue(cfg.ServiceName), messages, snapshots, logger); err != nil {
 			_ = client.Close()
 			return nil, err
 		}
@@ -108,6 +135,16 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 	}
 
 	if err := SubscribeReadStates(ctx, client, hub, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+
+	if err := SubscribeNotificationSettings(ctx, client, hub, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+
+	if err := SubscribePresence(ctx, client, hub, proj, logger); err != nil {
 		_ = client.Close()
 		return nil, err
 	}
