@@ -57,6 +57,9 @@ type Projection interface {
 //     a las conexiones del usuario en hub.
 //   - chat.notification-settings.updated, cola por instancia: lleva el ajuste
 //     de notificación a las conexiones del usuario en hub (SCRUM-78).
+//   - chat.report-snapshots, cola compartida: guarda en snapshots la copia de
+//     cada mensaje reportado, leído de messages (ADR-0021). Solo si snapshots
+//     no es nil.
 //   - chat.presence.changed, cola por instancia: lleva el estado de actividad
 //     a los miembros de hub que comparten un servidor con el usuario.
 //
@@ -66,7 +69,7 @@ type Projection interface {
 //
 // Devuelve el cliente para que el caller lo cierre en el shutdown y para
 // armar el Publisher sobre él.
-func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAccessCutter, logger *slog.Logger, bannedWords BannedWordProjection) (*pubsub.Client, error) {
+func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAccessCutter, messages SnapshotMessages, snapshots SnapshotWriter, logger *slog.Logger, bannedWords BannedWordProjection) (*pubsub.Client, error) {
 	if bannedWords == nil {
 		return nil, fmt.Errorf("banned word projection is not configured")
 	}
@@ -107,6 +110,12 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 	}
 	if voiceCutter != nil {
 		if err := SubscribeVoiceAccess(ctx, client, VoiceAccessQueue(cfg.ServiceName), voiceCutter, proj, logger); err != nil {
+			_ = client.Close()
+			return nil, err
+		}
+	}
+	if snapshots != nil {
+		if err := SubscribeReportSnapshots(ctx, client, ReportSnapshotsQueue(cfg.ServiceName), messages, snapshots, logger); err != nil {
 			_ = client.Close()
 			return nil, err
 		}

@@ -333,7 +333,7 @@ func TestMembershipsIndexes_AreCreatedIdempotently(t *testing.T) {
 
 	created, err := db.Collection(repository.MembershipsCollection).Indexes().ListSpecifications(context.Background())
 	require.NoError(t, err)
-	assert.Len(t, created, 3, "_id, {userId, status} y {serverId, roleIds}")
+	assert.Len(t, created, 4, "_id, {userId, status}, {serverId, roleIds} y {serverId, status}")
 }
 
 // --- Permisos (ADR-0011, SCRUM-61 paso 6) ---

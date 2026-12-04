@@ -1210,6 +1210,81 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
 
 
+  /servers/{serverId}/report-snapshots:
+    get:
+      summary: Leer las copias de los mensajes reportados
+      description: >
+        "Reportar mensaje o usuario" (ADR-0021). Los reportes viven en
+        `community`; la copia del mensaje reportado la guarda `chat` al
+        consumir `community.report.created`, porque el mensaje es suyo. La
+        vista de pendientes de los moderadores pide primero los grupos a
+        `community` (`GET /servers/{serverId}/report-groups`) y después las
+        copias de sus mensajes acá, y las cruza por `reportId`.
+
+        Hay una copia por reporte, tomada cuando `chat` procesó el evento, en
+        general menos de un segundo después del reporte. Si el mensaje ya
+        estaba borrado, la copia lleva el contenido que `chat` conserva por el
+        borrado lógico: es la única salida de ese contenido, y solo para los
+        moderadores (`eventos.md`, nota 10). Si el mensaje no existía, era de
+        otro canal o lo había escrito quien reporta, la copia es `invalid`,
+        sin autor ni contenido, y el cliente muestra "Mensaje no encontrado".
+
+        Valida contra la proyección local que el usuario sea miembro activo
+        del servidor con `MODERATE_MEMBERS` (`ADMINISTRATOR` y el owner lo
+        incluyen). Un reporte cuya copia todavía no se guardó simplemente no
+        aparece: el cliente lo vuelve a pedir.
+      operationId: getReportSnapshots
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/ServerId'
+        - in: query
+          name: messageIds
+          required: true
+          description: Entre 1 y 50 UUID de mensajes, separados por coma.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: >
+            Las copias de esos mensajes en ese servidor, válidas o no. Varias
+            por mensaje si lo reportaron varias personas.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ReportSnapshot'
+        '401':
+          description: Falta el header `X-User-Id` o no es un UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >
+            El usuario no es miembro activo del servidor, o le falta
+            `MODERATE_MEMBERS`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: "`messageIds` vacío, con un UUID inválido o con más de 50 elementos."
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Error interno.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1602,7 +1677,9 @@ components:
             example: members
             description: >
               Hoy: `servers`, `server`, `channels`, `permissions`, `members`,
-              `bans`, `roles`, `profile`, `ownershipTransfers` e `incidents`.
+              `bans`, `roles`, `profile`, `ownershipTransfers`, `reports` e `incidents`.
+              `reports` les llega solo a los moderadores del servidor
+              (ADR-0021).
         serverId:
           type: string
           description: >
@@ -2179,6 +2256,52 @@ components:
           enum: [notification-settings.updated]
         setting:
           $ref: '#/components/schemas/NotificationSetting'
+
+    ReportSnapshot:
+      type: object
+      description: >
+        El mensaje reportado tal como lo tenía `chat` cuando procesó el
+        reporte. `invalid`: el mensaje no existía, era de otro canal o lo
+        había escrito quien reporta; no lleva autor, contenido ni fechas.
+      required: [reportId, messageId, channelId, status, authorId, content, createdAt, editedAt, deletedAt]
+      properties:
+        reportId:
+          type: string
+          format: uuid
+          description: El id del reporte en `community`.
+        messageId:
+          type: string
+          format: uuid
+        channelId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [captured, invalid]
+        authorId:
+          type: string
+          format: uuid
+          nullable: true
+        content:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Cuándo se envió el mensaje.
+        editedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: >
+            La última edición al momento de la copia. `null` si no se había
+            editado: dos copias con el mismo `editedAt` son la misma versión.
+        deletedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: No es `null` si el mensaje ya estaba borrado al copiarlo.
 
     ErrorResponse:
       type: object

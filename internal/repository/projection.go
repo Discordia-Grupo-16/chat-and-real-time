@@ -45,6 +45,9 @@ func MembershipsIndexes() []mongo.IndexModel {
 		// Los miembros de un servidor con alguno de estos roles, para resolver
 		// una mención a un rol (SCRUM-47). roleIds es multikey.
 		{Keys: bson.D{{Key: "serverId", Value: 1}, {Key: "roleIds", Value: 1}}},
+		// Los moderadores de un servidor, a quienes se avisa de los reportes
+		// (ADR-0021).
+		{Keys: bson.D{{Key: "serverId", Value: 1}, {Key: "status", Value: 1}}},
 	}
 }
 
@@ -74,6 +77,9 @@ type ProjectionStore struct {
 	// No son proyección de community: son de chat. Se tienen acá porque borrarlas
 	// depende de lo que dicen los eventos de community, y de la membresía.
 	notificationSettings *mongo.Collection
+	// reportSnapshots son las copias de los mensajes reportados (ADR-0021).
+	// Se borran con el servidor, como sus mensajes.
+	reportSnapshots *mongo.Collection
 }
 
 // NewProjectionStore arma la proyección sobre db.
@@ -86,6 +92,7 @@ func NewProjectionStore(db *mongo.Database) *ProjectionStore {
 		suspendedServers: db.Collection(SuspendedServersCollection),
 
 		notificationSettings: db.Collection(NotificationSettingsCollection),
+		reportSnapshots:      db.Collection(ReportSnapshotsCollection),
 	}
 }
 
@@ -207,6 +214,9 @@ func (s *ProjectionStore) ApplyServerDeleted(ctx context.Context, serverID strin
 	resMessages, err := s.messages.DeleteMany(ctx, bson.D{{Key: "serverId", Value: serverID}})
 	if err != nil {
 		return false, fmt.Errorf("delete messages for server %s: %w", serverID, err)
+	}
+	if _, err := s.reportSnapshots.DeleteMany(ctx, bson.D{{Key: "serverId", Value: serverID}}); err != nil {
+		return false, fmt.Errorf("delete report snapshots for server %s: %w", serverID, err)
 	}
 	return tombstoneCreated ||
 		resChannels.DeletedCount > 0 ||
@@ -570,6 +580,33 @@ func (s *ProjectionStore) MemberServers(ctx context.Context, userID string) ([]s
 		{Key: "userId", Value: userID},
 		{Key: "status", Value: string(domain.MembershipActive)},
 	})
+}
+
+// Moderators devuelve los miembros activos de serverID que tienen
+// MODERATE_MEMBERS: a ellos les llega el aviso de los reportes (ADR-0021).
+// community ya manda resuelto el bit para el owner y para ADMINISTRATOR.
+func (s *ProjectionStore) Moderators(ctx context.Context, serverID string) ([]string, error) {
+	cursor, err := s.memberships.Find(ctx, bson.D{
+		{Key: "serverId", Value: serverID},
+		{Key: "status", Value: string(domain.MembershipActive)},
+		{Key: "permissions", Value: bson.D{
+			{Key: "$bitsAllSet", Value: domain.PermissionModerateMembers},
+		}},
+	}, options.Find().SetProjection(bson.D{{Key: "userId", Value: 1}}))
+	if err != nil {
+		return nil, fmt.Errorf("find moderators of server %s: %w", serverID, err)
+	}
+	var docs []struct {
+		UserID string `bson:"userId"`
+	}
+	if err := cursor.All(ctx, &docs); err != nil {
+		return nil, fmt.Errorf("decode moderators of server %s: %w", serverID, err)
+	}
+	userIDs := make([]string, 0, len(docs))
+	for _, doc := range docs {
+		userIDs = append(userIDs, doc.UserID)
+	}
+	return userIDs, nil
 }
 
 // serversOf devuelve el serverId de las membresías que cumplen filter.

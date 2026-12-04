@@ -242,6 +242,10 @@ func (p *projectionRecorder) MemberServers(context.Context, string) ([]string, e
 	return nil, nil
 }
 
+func (p *projectionRecorder) Moderators(context.Context, string) ([]string, error) {
+	return nil, nil
+}
+
 func (p *projectionRecorder) isActive(serverID, userID string) bool {
 	for i := len(p.memberships) - 1; i >= 0; i-- {
 		if m := p.memberships[i]; m.ServerID == serverID && m.UserID == userID {

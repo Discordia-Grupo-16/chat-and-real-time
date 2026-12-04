@@ -55,6 +55,7 @@ func main() {
 		repository.NotificationSettingsCollection: repository.NotificationSettingsIndexes(),
 		repository.VoiceSessionsCollection:        repository.VoiceSessionsIndexes(),
 		repository.VoiceRoomsCollection:           repository.VoiceRoomsIndexes(),
+		repository.ReportSnapshotsCollection:      repository.ReportSnapshotsIndexes(),
 		repository.BannedWordsCollection:          repository.BannedWordsIndexes(),
 		repository.PresenceInstancesCollection:    repository.PresenceInstancesIndexes(),
 	}); err != nil {
@@ -109,7 +110,11 @@ func main() {
 	// llegan por una cola compartida y alimentan la proyección de
 	// autorización y la lista de palabras prohibidas, persistida en Mongo
 	// para que la compartan todas las instancias.
-	busClient, err := bus.Start(ctx, hub, projection, voiceCutter, logger, bannedWords)
+	// Los reportes de community: la copia de cada mensaje reportado se guarda
+	// acá, porque el mensaje es de chat (ADR-0021).
+	messageStore := repository.NewMessageStore(db)
+	reportSnapshots := repository.NewReportSnapshotStore(db)
+	busClient, err := bus.Start(ctx, hub, projection, voiceCutter, messageStore, reportSnapshots, logger, bannedWords)
 	if err != nil {
 		logger.Error("bus start failed", "error", err)
 		os.Exit(1)
@@ -137,7 +142,6 @@ func main() {
 	// El camino de envío: autoriza contra la proyección, persiste en Mongo,
 	// ackea al emisor y publica chat.message.sent, que vuelve a esta y a las
 	// demás instancias por el consumer de arriba.
-	messageStore := repository.NewMessageStore(db)
 	readStateStore := repository.NewReadStateStore(db)
 	messageSend := transport.NewMessageSendHandler(
 		projection,
@@ -184,6 +188,7 @@ func main() {
 		voiceRoster = voiceRooms
 	}
 	mux.HandleFunc("GET /servers/{serverId}/voice-participants", transport.VoiceParticipants(projection, voiceRoster, logger))
+	mux.HandleFunc("GET /servers/{serverId}/report-snapshots", transport.ReportSnapshots(projection, reportSnapshots, logger))
 	// Sin LiveKit no hay a quién escuchar. La autenticación es la firma de
 	// LiveKit, con las mismas claves con las que chat firma los tokens.
 	if cfg.VoiceEnabled() {

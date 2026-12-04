@@ -72,6 +72,10 @@ const (
 	// ResourceRoles es la lista de roles de un servidor (SCRUM-64).
 	ResourceRoles = "roles"
 
+	// ResourceReports son los reportes pendientes de un servidor y su
+	// contador. Solo les llega a sus moderadores (ADR-0021).
+	ResourceReports = "reports"
+
 	// ResourceIncidents es la lista de incidentes de identity.
 	ResourceIncidents = "incidents"
 )

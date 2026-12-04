@@ -84,6 +84,10 @@ const (
 	// PermissionAttachFiles permite adjuntar archivos a un mensaje
 	// (SCRUM-48). Está en el rol por defecto.
 	PermissionAttachFiles int64 = 1 << 13
+	// PermissionModerateMembers deja ver y revisar los reportes del servidor:
+	// chat lo chequea al servir las copias de los mensajes reportados y para
+	// saber a quién avisar (ADR-0021).
+	PermissionModerateMembers int64 = 1 << 14
 )
 
 // HasPermission indica si el bitmask permissions concede required.
