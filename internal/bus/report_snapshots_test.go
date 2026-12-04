@@ -130,6 +130,26 @@ func TestCapturesMessageContent(t *testing.T) {
 	assert.False(t, got[0].CapturedAt.IsZero())
 }
 
+// Un mensaje puede ser solo un adjunto: la copia guarda sus referencias
+// (no el archivo), así el moderador ve qué se reportó.
+func TestCapturesMessageAttachments(t *testing.T) {
+	f := newReportFixture(t)
+	msg := f.message(f.author, "", nil, nil)
+	msg.Attachments = []domain.Attachment{
+		{URL: "https://res.cloudinary.com/demo/image/upload/foto.png", Filename: "foto.png", ContentType: "image/png"},
+		{URL: "https://res.cloudinary.com/demo/raw/upload/reglas.pdf", Filename: "reglas.pdf", ContentType: "application/pdf"},
+	}
+	f.finder.messages[f.channelID+"/"+msg.ID] = msg
+
+	f.reportMessage(t, uuid.NewString(), f.channelID, msg.ID)
+
+	got := f.snapshots.all()
+	require.Len(t, got, 1, "want 1 copia")
+	assert.Equal(t, domain.SnapshotCaptured, got[0].Status)
+	assert.Empty(t, got[0].Content)
+	assert.Equal(t, msg.Attachments, got[0].Attachments)
+}
+
 func TestCapturesDeletedMessageContent(t *testing.T) {
 	f := newReportFixture(t)
 	deleted := f.created.Add(time.Hour)

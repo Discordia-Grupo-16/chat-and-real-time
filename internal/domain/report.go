@@ -24,18 +24,22 @@ const (
 // procesó el reporte (ADR-0021). El reporte vive en community; la copia vive
 // acá porque el mensaje es de chat. Una por reporte.
 //
-// Una copia inválida no lleva autor, contenido ni fechas del mensaje.
+// Una copia inválida no lleva autor, contenido, adjuntos ni fechas del mensaje.
 type ReportSnapshot struct {
 	ReportID      string
 	ServerID      string
 	ChannelID     string
 	MessageID     string
 	Status        SnapshotStatus
-	InvalidReason string     // "" en una capturada; SnapshotInvalidNotFound u OwnMessage
-	AuthorID      string     // "" en una inválida
-	Content       string     // "" en una inválida
-	CreatedAt     *time.Time // nil en una inválida
-	EditedAt      *time.Time // nil si no estaba editado al copiarlo, o inválida
-	DeletedAt     *time.Time // nil si no estaba borrado al copiarlo, o inválida
-	CapturedAt    time.Time
+	InvalidReason string // "" en una capturada; SnapshotInvalidNotFound u OwnMessage
+	AuthorID      string // "" en una inválida
+	Content       string // "" en una inválida
+	// Attachments son las referencias a los adjuntos del mensaje (la URL de
+	// Cloudinary, el nombre y el tipo): los archivos no se copian. nil si no
+	// tenía, o en una inválida.
+	Attachments []Attachment
+	CreatedAt   *time.Time // nil en una inválida
+	EditedAt    *time.Time // nil si no estaba editado al copiarlo, o inválida
+	DeletedAt   *time.Time // nil si no estaba borrado al copiarlo, o inválida
+	CapturedAt  time.Time
 }

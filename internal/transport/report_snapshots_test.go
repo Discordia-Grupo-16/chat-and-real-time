@@ -85,13 +85,36 @@ func TestSnapshotsReturnsCapturedAndInvalid(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.JSONEq(t, `{"data": [
 		{"reportId": "`+captured+`", "messageId": "`+messageID+`", "channelId": "`+channelID+`",
-		 "status": "captured", "authorId": "`+authorID+`", "content": "Insulta a todos",
+		 "status": "captured", "authorId": "`+authorID+`", "content": "Insulta a todos", "attachments": [],
 		 "createdAt": "2026-12-01T11:00:00Z", "editedAt": "2026-12-01T11:30:00.5Z", "deletedAt": null},
 		{"reportId": "`+invalid+`", "messageId": "`+messageID+`", "channelId": "`+channelID+`",
-		 "status": "invalid", "authorId": null, "content": null,
+		 "status": "invalid", "authorId": null, "content": null, "attachments": [],
 		 "createdAt": null, "editedAt": null, "deletedAt": null}
 	]}`, rec.Body.String())
 	assert.NotContains(t, rec.Body.String(), "own-message", "the invalid reason is for the logs only")
+}
+
+func TestSnapshotsReturnTheAttachments(t *testing.T) {
+	t.Parallel()
+	messageID, channelID, authorID, reportID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	created := time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
+	reader := &fakeSnapshotReader{snapshots: []domain.ReportSnapshot{{
+		ReportID: reportID, ServerID: reportServerID, ChannelID: channelID, MessageID: messageID,
+		Status: domain.SnapshotCaptured, AuthorID: authorID, CreatedAt: &created, CapturedAt: created,
+		Attachments: []domain.Attachment{
+			{URL: "https://res.cloudinary.com/demo/raw/upload/reglas.pdf", Filename: "reglas.pdf", ContentType: "application/pdf"},
+		},
+	}}}
+
+	rec, _ := serveReportSnapshots(&fakeMemberAccess{access: moderator}, reader, reportSnapshotsRequest(messageID))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(t, `{"data": [
+		{"reportId": "`+reportID+`", "messageId": "`+messageID+`", "channelId": "`+channelID+`",
+		 "status": "captured", "authorId": "`+authorID+`", "content": "",
+		 "attachments": [{"url": "https://res.cloudinary.com/demo/raw/upload/reglas.pdf", "filename": "reglas.pdf", "contentType": "application/pdf"}],
+		 "createdAt": "2026-12-01T11:00:00Z", "editedAt": null, "deletedAt": null}
+	]}`, rec.Body.String())
 }
 
 func TestSnapshotsWithoutModerateMembers403(t *testing.T) {
