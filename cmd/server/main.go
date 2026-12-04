@@ -56,6 +56,7 @@ func main() {
 		repository.VoiceSessionsCollection:        repository.VoiceSessionsIndexes(),
 		repository.VoiceRoomsCollection:           repository.VoiceRoomsIndexes(),
 		repository.ReportSnapshotsCollection:      repository.ReportSnapshotsIndexes(),
+		repository.BannedWordsCollection:          repository.BannedWordsIndexes(),
 		repository.PresenceInstancesCollection:    repository.PresenceInstancesIndexes(),
 	}); err != nil {
 		logger.Error("mongo ensure indexes failed", "error", err)
@@ -64,6 +65,7 @@ func main() {
 	logger.Info("mongo ready", "database", cfg.MongoDB)
 
 	projection := repository.NewProjectionStore(db)
+	bannedWords := repository.NewBannedWordStore(db)
 
 	hub := realtime.NewHub()
 
@@ -106,12 +108,13 @@ func main() {
 	// Cada instancia consume chat.message.sent de su propia cola y se lo
 	// empuja a los clientes que tiene conectados; los eventos de community
 	// llegan por una cola compartida y alimentan la proyección de
-	// autorización.
+	// autorización y la lista de palabras prohibidas, persistida en Mongo
+	// para que la compartan todas las instancias.
 	// Los reportes de community: la copia de cada mensaje reportado se guarda
 	// acá, porque el mensaje es de chat (ADR-0021).
 	messageStore := repository.NewMessageStore(db)
 	reportSnapshots := repository.NewReportSnapshotStore(db)
-	busClient, err := bus.Start(ctx, hub, projection, voiceCutter, messageStore, reportSnapshots, logger)
+	busClient, err := bus.Start(ctx, hub, projection, voiceCutter, messageStore, reportSnapshots, logger, bannedWords)
 	if err != nil {
 		logger.Error("bus start failed", "error", err)
 		os.Exit(1)
@@ -147,6 +150,7 @@ func main() {
 		logger,
 		transport.WithReadStates(readStateStore),
 		transport.WithMentions(projection),
+		transport.WithBannedWords(bannedWords),
 	)
 	notificationStore := repository.NewNotificationSettingStore(db)
 	readStates := transport.NewReadStates(projection, messageStore, readStateStore, publisher, logger,
@@ -167,7 +171,8 @@ func main() {
 	mux.HandleFunc("GET /servers/{serverId}/messages/search", transport.SearchMessages(projection, projection, messageStore, logger))
 	mux.HandleFunc("PATCH /channels/{channelId}/messages/{messageId}",
 		transport.EditMessage(projection, messageStore, publisher, cfg.MaxMessageLength, logger,
-			transport.WithEditMentions(projection)))
+			transport.WithEditMentions(projection),
+			transport.WithBannedWords(bannedWords)))
 	mux.HandleFunc("DELETE /channels/{channelId}/messages/{messageId}",
 		transport.DeleteMessage(projection, messageStore, publisher, logger))
 	mux.HandleFunc("PUT /channels/{channelId}/messages/{messageId}/reactions/{emoji}",

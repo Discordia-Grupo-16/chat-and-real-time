@@ -187,7 +187,7 @@ func TestIntegration_StartWiresProjectionRelayAndFanOut(t *testing.T) {
 	instance := newInstance(t, pubsubtest.New())
 	hub := newSignalingHub(instance.hub)
 	proj := &projectionRecorder{}
-	client, err := bus.Start(context.Background(), hub, proj, nil, nil, nil, discardLogger)
+	client, err := bus.Start(context.Background(), hub, proj, nil, nil, nil, discardLogger, &bannedWordProjectionRecorder{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 

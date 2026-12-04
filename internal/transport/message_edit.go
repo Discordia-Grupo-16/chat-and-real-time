@@ -30,17 +30,24 @@ type MessageEditPublisher interface {
 }
 
 // EditOption configura EditMessage.
-type EditOption func(*editConfig)
+type EditOption interface {
+	applyEdit(*editConfig)
+}
+
+type editOptionFunc func(*editConfig)
+
+func (f editOptionFunc) applyEdit(c *editConfig) { f(c) }
 
 type editConfig struct {
-	mentions MentionResolver
+	mentions    MentionResolver
+	bannedWords BannedWordChecker
 }
 
 // WithEditMentions hace que la edición recalcule las menciones del mensaje
 // contra la proyección (SCRUM-47). Sin esta opción las menciones están
 // apagadas: una edición deja el mensaje sin ninguna.
 func WithEditMentions(resolver MentionResolver) EditOption {
-	return func(c *editConfig) { c.mentions = resolver }
+	return editOptionFunc(func(c *editConfig) { c.mentions = resolver })
 }
 
 // maxEditBody acota el body del PATCH. El contenido admite 2000 caracteres, de
@@ -70,7 +77,7 @@ const maxEditBody = 16 << 10
 func EditMessage(auth Authorization, store MessageEditStore, publisher MessageEditPublisher, maxLength int, logger *slog.Logger, opts ...EditOption) http.HandlerFunc {
 	var cfg editConfig
 	for _, opt := range opts {
-		opt(&cfg)
+		opt.applyEdit(&cfg)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		userID, ok := requestUser(w, r)
@@ -122,6 +129,19 @@ func EditMessage(auth Authorization, store MessageEditStore, publisher MessageEd
 		if reason, ok := realtime.ValidateContent(body.Content, maxLength); !ok {
 			problem.BadRequest(w, r, reason)
 			return
+		}
+
+		if cfg.bannedWords != nil {
+			contains, err := cfg.bannedWords.ContainsBannedWord(r.Context(), channel.ServerID, body.Content)
+			if err != nil {
+				logger.Error("check banned words failed", "channelId", channelID, "messageId", messageID, "correlationId", correlationID, "error", err)
+				problem.Internal(w, r)
+				return
+			}
+			if contains {
+				problem.BadRequest(w, r, "el mensaje contiene una palabra prohibida en este servidor")
+				return
+			}
 		}
 
 		// Las menciones se recalculan con el contenido nuevo y con los permisos
