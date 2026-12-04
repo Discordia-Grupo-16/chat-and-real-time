@@ -1591,14 +1591,16 @@ components:
           description: >
             Qué hay que volver a pedir. Es un conjunto abierto: el cliente
             ignora los valores que no conoce. `servers` y `profile` no son de
-            un servidor y normalmente van sin `serverId`. `community.server.suspended`
-            envía `serverId` vacío junto con `server` y `servers`.
+            un servidor y normalmente van sin `serverId`. `identity.incident.created`
+            y `identity.incident.resolved` envían `incidents` a todas las conexiones.
+            `community.server.suspended` envía `serverId` vacío junto con `server`
+            y `servers`.
           items:
             type: string
             example: members
             description: >
               Hoy: `servers`, `server`, `channels`, `permissions`, `members`,
-              `bans`, `roles`, `profile` y `ownershipTransfers`.
+              `bans`, `roles`, `profile`, `ownershipTransfers` e `incidents`.
         serverId:
           type: string
           description: >

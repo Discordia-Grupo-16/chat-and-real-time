@@ -71,6 +71,9 @@ const (
 
 	// ResourceRoles es la lista de roles de un servidor (SCRUM-64).
 	ResourceRoles = "roles"
+
+	// ResourceIncidents es la lista de incidentes de identity.
+	ResourceIncidents = "incidents"
 )
 
 // Códigos de ErrorFrame.error.code, del contrato en openapi.yaml.

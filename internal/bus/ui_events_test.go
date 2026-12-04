@@ -31,6 +31,7 @@ const (
 type notice struct {
 	serverID string
 	userID   string
+	all      bool
 	frame    realtime.InvalidateFrame
 	// viaMessages marca un aviso de servidor que salió por la suscripción de
 	// mensajes (Broadcast) y no por la de avisos (ADR-0019).
@@ -53,6 +54,10 @@ func (r *uiRecorder) BroadcastNotice(serverID string, payload []byte) {
 
 func (r *uiRecorder) SendToUser(userID string, payload []byte) {
 	r.record(notice{userID: userID}, payload)
+}
+
+func (r *uiRecorder) BroadcastAll(payload []byte) {
+	r.record(notice{all: true}, payload)
 }
 
 func (r *uiRecorder) record(n notice, payload []byte) {
@@ -220,6 +225,27 @@ func TestUIEvents_ServerCreated_NoticesTheOwnersOtherSessions(t *testing.T) {
 		map[string]string{"serverId": serverID, "name": "contrato", "ownerId": uiOwnerID}))
 
 	assert.Equal(t, []notice{userNotice(uiOwnerID, "", "servers")}, rec.snapshot())
+}
+
+func TestUIEvents_IncidentChanges_NotifyAllConnectedUsers(t *testing.T) {
+	for _, eventType := range []string{bus.EventIncidentCreated, bus.EventIncidentResolved} {
+		t.Run(eventType, func(t *testing.T) {
+			memBus := pubsubtest.New()
+			inst := newInstance(t, memBus)
+			require.NoError(t, bus.SubscribeUIEvents(context.Background(), memBus, inst.hub,
+				&serversStub{}, discardLogger))
+			firstUser := inst.connectAs(t, uiOwnerID)
+			secondUser := inst.connectAs(t, uiMemberID)
+
+			require.NoError(t, memBus.Publish(context.Background(), uiEvent(t, eventType,
+				map[string]string{"incident_id": "incident-id"})))
+
+			want := `{"type":"invalidate","resources":["incidents"]}`
+			assert.JSONEq(t, want, readText(t, firstUser))
+			assert.JSONEq(t, want, readText(t, secondUser))
+			assert.Empty(t, memBus.DeadLettered())
+		})
+	}
 }
 
 func TestUIEvents_ServerDeleted_NoticesTheServer(t *testing.T) {
