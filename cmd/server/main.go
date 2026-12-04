@@ -15,6 +15,7 @@ import (
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/bus"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/config"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/livekit"
+	"github.com/Discordia-Grupo-16/discordia-chat/internal/presence"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/realtime"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/repository"
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/transport"
@@ -30,7 +31,7 @@ func main() {
 	cfg := config.Load()
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	logger.Info("starting discordia-chat", "env", cfg.Env, "port", cfg.Port)
+	logger.Info("starting discordia-chat", "env", cfg.Env, "port", cfg.Port, "instanceId", cfg.InstanceID)
 
 	ctx := context.Background()
 
@@ -55,6 +56,7 @@ func main() {
 		repository.VoiceSessionsCollection:        repository.VoiceSessionsIndexes(),
 		repository.VoiceRoomsCollection:           repository.VoiceRoomsIndexes(),
 		repository.BannedWordsCollection:          repository.BannedWordsIndexes(),
+		repository.PresenceInstancesCollection:    repository.PresenceInstancesIndexes(),
 	}); err != nil {
 		logger.Error("mongo ensure indexes failed", "error", err)
 		os.Exit(1)
@@ -65,6 +67,13 @@ func main() {
 	bannedWords := repository.NewBannedWordStore(db)
 
 	hub := realtime.NewHub()
+
+	// La presencia (SCRUM-27): el latido y el estado derivado. El tracker se
+	// engancha al hub antes de que corra, y arranca recién con el bus listo.
+	presenceStore := repository.NewPresenceStore(db)
+	statuses := presence.NewService(presenceStore, logger)
+	tracker := presence.NewTracker(cfg.InstanceID, hub, presenceStore, logger, presence.WithStatuses(statuses))
+	hub.OnConnectionsChanged(tracker.ConnectionsChanged)
 	go hub.Run(ctx)
 
 	// La voz es opcional por entorno: sin LiveKit configurado, chat arranca
@@ -115,6 +124,15 @@ func main() {
 	// Una sola vez, antes de servir requests: solo lo lee SyncRoom, que solo
 	// llama el handler del webhook.
 	voiceService.SetPublisher(publisher)
+
+	statuses.SetPublisher(publisher)
+	trackerCtx, stopTracker := context.WithCancel(ctx)
+	defer stopTracker()
+	trackerDone := make(chan struct{})
+	go func() {
+		defer close(trackerDone)
+		tracker.Run(trackerCtx)
+	}()
 
 	// El camino de envío: autoriza contra la proyección, persiste en Mongo,
 	// ackea al emisor y publica chat.message.sent, que vuelve a esta y a las
@@ -175,6 +193,8 @@ func main() {
 			logger,
 		))
 	}
+	mux.HandleFunc("GET /servers/{serverId}/presence", transport.ServerPresence(projection, presenceStore, logger))
+	mux.HandleFunc("PUT /users/me/presence", transport.SetPresence(statuses, logger))
 	mux.HandleFunc("GET /users/me/unread", readStates.Unread)
 	mux.HandleFunc("PUT /channels/{channelId}/read", readStates.MarkRead)
 	mux.HandleFunc("PUT /users/me/read-all", readStates.MarkAllRead)
@@ -228,6 +248,14 @@ func main() {
 		// hijacked apenas se aceptó el upgrade, así que el hub las cierra
 		// por su cuenta (1001, going away) en vez de dejarlas colgadas.
 		hub.Shutdown(shutdownCtx)
+
+		// Con las conexiones ya cerradas, el tracker borra sus latidos antes de
+		// que se desconecte Mongo.
+		stopTracker()
+		select {
+		case <-trackerDone:
+		case <-shutdownCtx.Done():
+		}
 	}
 
 	logger.Info("discordia-chat stopped")

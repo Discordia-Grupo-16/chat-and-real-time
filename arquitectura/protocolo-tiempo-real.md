@@ -186,6 +186,9 @@ cliente vuelve a pedirlo por HTTP.
   los eventos del bus, con una cola por instancia, a avisos. La tabla de qué
   evento produce qué aviso está en el ADR-0017, y cada caso del archivo
   explica por qué va por el servidor o por el usuario. Un evento que no existe todavía no produce nada.
+  Por ejemplo, eliminar un rol (`community.role.deleted`) y reordenar la
+  jerarquía (`community.server.roles-reordered`) avisan `roles` y `members` a
+  todo el servidor.
 - **El frame no lleva el dato.** Si el dato es de `community` o `identity`,
   esos servicios siguen siendo la única fuente y por el bus no viaja nada
   personal. Los frames con datos (mensajes, lectura, voz) son los que tienen

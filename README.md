@@ -105,7 +105,7 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
   atrasado o duplicado no corta una sesión vigente. No tener sockets del
   usuario no es un error: es lo normal en N−1 instancias.
 - **Avisos de UI:** los eventos de `community` que cambian lo que el front tiene
-  cargado (servidores, canales, miembros, roles, permisos) y `identity.user.profile-updated`
+  cargado (servidores, canales, miembros, roles eliminados o reordenados, permisos) y `identity.user.profile-updated`
   se traducen a un `InvalidateFrame` que se empuja a los clientes conectados
   (ADR-0017, tabla en `internal/bus/ui_events.go`). Los avisos de un servidor
   les llegan a todos sus miembros activos, tengan o no `VIEW_CHANNEL`
@@ -291,6 +291,32 @@ docker compose logs -f livekit chat-service
 5. Cerrá la pestaña de A: `participant_left` y un frame nuevo con la lista
    vacía. La sala queda guardada con `participants: []`, no se borra.
 
+## Estado de actividad
+
+SCRUM-27. Cada instancia genera un
+`instanceId` al arrancar (sale en el log de inicio) y mantiene en
+`presenceInstances` un documento por usuario conectado, con su cantidad de
+conexiones y `lastSeen`. Lo renueva cada 15 s y lo borra al cerrarse la última
+conexión del usuario en la instancia. El índice TTL de 10 minutos solo limpia lo
+que deja una instancia caída. No suma variables de entorno.
+
+El estado (`online`, `idle`, `dnd`, `offline`) se deriva de los latidos de menos
+de 45 s y se guarda en `presence`. Se publica `chat.presence.changed` solo cuando
+cambia (compare-and-set), y cada instancia lo entrega como frame `presence` a los
+miembros que comparten un servidor. Cada 30 s, un barrido pasa a `offline` a
+quien quedó sin latido, por ejemplo porque su instancia se cayó.
+
+El cliente avisa inactividad con el frame `presence.activity { "idle": true }`:
+el usuario pasa a `idle` solo si todas sus conexiones lo están. El estado manual
+se fija con `PUT /users/me/presence` (`dnd`, `invisible` o `null`) y no se pisa
+con lo automático. `GET /servers/{serverId}/presence` devuelve los miembros que
+no están desconectados:
+
+```bash
+curl -X PUT -H "X-User-Id: <uuid>" -d '{"manual":"dnd"}' http://localhost:8080/users/me/presence
+curl -H "X-User-Id: <uuid>" http://localhost:8080/servers/<serverId>/presence
+```
+
 ## Docker
 
 ```bash
@@ -325,7 +351,7 @@ make compose-down   # baja los contenedores (no borra el volumen de Mongo)
 
 `livekit` es un LiveKit OSS en modo dev (claves públicas `devkey`/`secret`)
 que publica 7880/tcp (señalización y API de salas), 7881/tcp y 7882/udp
-(audio). Completá `LIVEKIT_NODE_IP` con la IP de esta máquina en la red y
+(audio y video). Completá `LIVEKIT_NODE_IP` con la IP de esta máquina en la red y
 usala también en `LIVEKIT_URL`. **No uses `127.0.0.1` ni `localhost`:** los
 navegadores descartan esa dirección para el audio, y la unión termina en "La
 voz no está disponible en este momento". Si la IP cambia (otra red, DHCP),
@@ -333,7 +359,7 @@ actualizá el `.env` y volvé a levantar.
 
 Con la IP de la red también se conecta un teléfono en el mismo Wi-Fi (dejá
 pasar 7880, 7881 y 7882/udp en el firewall); un navegador de otra máquina
-necesita HTTPS para usar el micrófono.
+necesita HTTPS para usar el micrófono y la cámara.
 
 **Webhook hacia `chat`.** El `livekit` local manda sus avisos de sala a la URL
 de `LIVEKIT_WEBHOOK_URL` (en el `.env`; ver `.env.example`). El compose se la

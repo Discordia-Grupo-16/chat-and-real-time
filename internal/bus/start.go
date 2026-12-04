@@ -14,6 +14,7 @@ type Hub interface {
 	Broadcaster
 	NoticeBroadcaster
 	UserSender
+	AllSender
 	ConnectedUsers
 	UserCloser
 }
@@ -56,6 +57,8 @@ type Projection interface {
 //     a las conexiones del usuario en hub.
 //   - chat.notification-settings.updated, cola por instancia: lleva el ajuste
 //     de notificación a las conexiones del usuario en hub (SCRUM-78).
+//   - chat.presence.changed, cola por instancia: lleva el estado de actividad
+//     a los miembros de hub que comparten un servidor con el usuario.
 //
 // Falla si el broker no está disponible: un servicio de tiempo real que
 // arranca sin bus no entrega nada, y conviene enterarse al arrancar y no con
@@ -128,6 +131,11 @@ func Start(ctx context.Context, hub Hub, proj Projection, voiceCutter VoiceAcces
 	}
 
 	if err := SubscribeNotificationSettings(ctx, client, hub, logger); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+
+	if err := SubscribePresence(ctx, client, hub, proj, logger); err != nil {
 		_ = client.Close()
 		return nil, err
 	}

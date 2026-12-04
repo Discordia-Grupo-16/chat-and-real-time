@@ -3,8 +3,8 @@ package realtime
 import "time"
 
 const (
-	// FrameTypeMessageSend es el discriminador de MessageSendFrame, el
-	// único frame que manda un cliente (protocolo-tiempo-real.md).
+	// FrameTypeMessageSend es el discriminador de MessageSendFrame
+	// (protocolo-tiempo-real.md).
 	FrameTypeMessageSend = "message.send"
 
 	// FrameTypeMessageAck es el discriminador de MessageAckFrame.
@@ -71,6 +71,9 @@ const (
 
 	// ResourceRoles es la lista de roles de un servidor (SCRUM-64).
 	ResourceRoles = "roles"
+
+	// ResourceIncidents es la lista de incidentes de identity.
+	ResourceIncidents = "incidents"
 )
 
 // Códigos de ErrorFrame.error.code, del contrato en openapi.yaml.
@@ -109,8 +112,7 @@ type Mentions struct {
 	Everyone bool     `json:"everyone"`
 }
 
-// MessageSendFrame es lo único que manda un cliente: el pedido de enviar un
-// mensaje a un canal. Su forma es la de
+// MessageSendFrame es el pedido de un cliente de enviar un mensaje a un canal. Su forma es la de
 // `components/schemas/MessageSendFrame` en openapi.yaml.
 type MessageSendFrame struct {
 	Type            string            `json:"type"`
@@ -256,6 +258,32 @@ type ReadStateUpdatedFrame struct {
 	Type   string           `json:"type"`
 	UserID string           `json:"userId"`
 	States []ReadStateEntry `json:"states"`
+}
+
+// FrameTypePresenceActivity es el discriminador de PresenceActivityFrame.
+const FrameTypePresenceActivity = "presence.activity"
+
+// PresenceActivityFrame lo manda un cliente para avisar que quedó inactivo o
+// que volvió (SCRUM-27). Vale para la conexión que lo manda. Forma:
+// `components/schemas/PresenceActivityFrame` en openapi.yaml.
+type PresenceActivityFrame struct {
+	Type string `json:"type"`
+	// Idle es un puntero para distinguir un false de un campo que falta.
+	Idle *bool `json:"idle"`
+}
+
+// FrameTypePresence es el discriminador de PresenceFrame.
+const FrameTypePresence = "presence"
+
+// PresenceFrame cuenta que cambió el estado de actividad de un usuario
+// (SCRUM-27). Lleva el dato y no es un invalidate, porque la presencia es de
+// chat (ADR-0017). El cliente lo aplica solo si UpdatedAt es más nuevo que el
+// que ya tiene. Forma: `components/schemas/PresenceFrame` en openapi.yaml.
+type PresenceFrame struct {
+	Type      string    `json:"type"`
+	UserID    string    `json:"userId"`
+	Status    string    `json:"status"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // NotificationSettingEntry es un ajuste de notificación de un usuario (SCRUM-77

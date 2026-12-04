@@ -5,6 +5,8 @@ import (
 	"os"
 	"strconv"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Config agrupa la configuración del servicio. Todos los campos tienen un
@@ -16,6 +18,11 @@ type Config struct {
 	MongoURI string
 	MongoDB  string
 	LogLevel string
+
+	// InstanceID distingue a esta instancia de las demás (SCRUM-27): cada una
+	// escribe su propio latido de presencia. No sale del entorno, se genera en
+	// cada arranque.
+	InstanceID string
 
 	// MongoMinPoolSize y MongoMaxPoolSize acotan el pool de conexiones del
 	// cliente de Mongo. Con MaxPoolSize bajo, un pico de tráfico hace cola
@@ -71,6 +78,8 @@ func Load() Config {
 		MongoURI: getEnv("MONGO_URI", "mongodb://localhost:27017"),
 		MongoDB:  getEnv("MONGO_DB_NAME", "discordia_chat"),
 		LogLevel: getEnv("LOG_LEVEL", "info"),
+
+		InstanceID: uuid.NewString(),
 
 		MongoMinPoolSize: getEnvUint64("MONGO_MIN_POOL_SIZE", 0),
 		MongoMaxPoolSize: getEnvUint64("MONGO_MAX_POOL_SIZE", 100),

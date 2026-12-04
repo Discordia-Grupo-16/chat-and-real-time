@@ -31,6 +31,7 @@ const (
 type notice struct {
 	serverID string
 	userID   string
+	all      bool
 	frame    realtime.InvalidateFrame
 	// viaMessages marca un aviso de servidor que salió por la suscripción de
 	// mensajes (Broadcast) y no por la de avisos (ADR-0019).
@@ -53,6 +54,10 @@ func (r *uiRecorder) BroadcastNotice(serverID string, payload []byte) {
 
 func (r *uiRecorder) SendToUser(userID string, payload []byte) {
 	r.record(notice{userID: userID}, payload)
+}
+
+func (r *uiRecorder) BroadcastAll(payload []byte) {
+	r.record(notice{all: true}, payload)
 }
 
 func (r *uiRecorder) record(n notice, payload []byte) {
@@ -222,6 +227,27 @@ func TestUIEvents_ServerCreated_NoticesTheOwnersOtherSessions(t *testing.T) {
 	assert.Equal(t, []notice{userNotice(uiOwnerID, "", "servers")}, rec.snapshot())
 }
 
+func TestUIEvents_IncidentChanges_NotifyAllConnectedUsers(t *testing.T) {
+	for _, eventType := range []string{bus.EventIncidentCreated, bus.EventIncidentResolved} {
+		t.Run(eventType, func(t *testing.T) {
+			memBus := pubsubtest.New()
+			inst := newInstance(t, memBus)
+			require.NoError(t, bus.SubscribeUIEvents(context.Background(), memBus, inst.hub,
+				&serversStub{}, discardLogger))
+			firstUser := inst.connectAs(t, uiOwnerID)
+			secondUser := inst.connectAs(t, uiMemberID)
+
+			require.NoError(t, memBus.Publish(context.Background(), uiEvent(t, eventType,
+				map[string]string{"incident_id": "incident-id"})))
+
+			want := `{"type":"invalidate","resources":["incidents"]}`
+			assert.JSONEq(t, want, readText(t, firstUser))
+			assert.JSONEq(t, want, readText(t, secondUser))
+			assert.Empty(t, memBus.DeadLettered())
+		})
+	}
+}
+
 func TestUIEvents_ServerDeleted_NoticesTheServer(t *testing.T) {
 	servers := &serversStub{members: []string{userID, uiMemberID}}
 	rec, _ := publishUI(t, servers, uiEvent(t, bus.EventServerDeleted,
@@ -322,6 +348,14 @@ func TestUIEvents_RoleDeleted_NoticesTheServerToRefetchRolesAndMembers(t *testin
 	assert.Empty(t, memBus.DeadLettered())
 }
 
+func TestUIEvents_RolesReordered_NoticesTheServerToRefetchRolesAndMembers(t *testing.T) {
+	rec, memBus := publishUI(t, &serversStub{}, uiEvent(t, bus.EventRolesReordered,
+		map[string]string{"serverId": serverID}))
+
+	assert.Equal(t, []notice{serverNotice(serverID, realtime.ResourceRoles, realtime.ResourceMembers)}, rec.snapshot())
+	assert.Empty(t, memBus.DeadLettered())
+}
+
 func TestUIEvents_ProfileUpdated_UserWithoutServers_OnlyNoticesTheUser(t *testing.T) {
 	rec, _ := publishUI(t, &serversStub{}, uiEvent(t, bus.EventProfileUpdated, map[string]string{"userId": userID}))
 
@@ -371,7 +405,9 @@ func TestUIEvents_InvalidPayload_IsDroppedWithoutRetriesAndSendsNothing(t *testi
 			map[string]string{"serverId": serverID, "fromUserId": uiOwnerID, "toUserId": "no-es-uuid"}),
 		"transferencia cambiada con un fromUserId inválido": uiEvent(t, bus.EventOwnershipTransferChanged,
 			map[string]string{"serverId": serverID, "fromUserId": "no-es-uuid", "toUserId": uiMemberID}),
-		"rol eliminado sin serverId": uiEvent(t, bus.EventRoleDeleted, map[string]string{"roleId": channelID}),
+		"rol eliminado sin serverId":             uiEvent(t, bus.EventRoleDeleted, map[string]string{"roleId": channelID}),
+		"roles reordenados sin serverId":         uiEvent(t, bus.EventRolesReordered, map[string]string{}),
+		"roles reordenados con serverId no uuid": uiEvent(t, bus.EventRolesReordered, map[string]string{"serverId": "no-es-uuid"}),
 	}
 	for name, event := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -28,6 +28,11 @@ const (
 	// { userId }: por el bus no viaja ningún dato personal.
 	EventProfileUpdated = "identity.user.profile-updated"
 
+	// EventIncidentCreated y EventIncidentResolved los publica identity al
+	// crear y resolver incidentes.
+	EventIncidentCreated  = "identity.incident.created"
+	EventIncidentResolved = "identity.incident.resolved"
+
 	// EventOwnershipTransferred lo publica community al aceptarse una
 	// transferencia. Lleva { serverId, previousOwnerId, newOwnerId }.
 	EventOwnershipTransferred = "community.server.ownership-transferred"
@@ -39,6 +44,10 @@ const (
 	// EventRoleDeleted lo publica community al eliminar un rol. Lleva
 	// { serverId, roleId }.
 	EventRoleDeleted = "community.role.deleted"
+
+	// EventRolesReordered lo publica community al reordenar la jerarquía de
+	// roles de un servidor. Lleva { serverId }.
+	EventRolesReordered = "community.server.roles-reordered"
 )
 
 // NoticeBroadcaster entrega un aviso a los suscriptos a los avisos de un
@@ -54,6 +63,12 @@ type NoticeBroadcaster interface {
 type UIHub interface {
 	NoticeBroadcaster
 	UserSender
+	AllSender
+}
+
+// AllSender envía un aviso a todas las conexiones WebSocket de esta instancia.
+type AllSender interface {
+	BroadcastAll(payload []byte)
 }
 
 // UserServersReader da los servidores y miembros necesarios para enrutar los
@@ -93,9 +108,10 @@ func SubscribeUIEvents(ctx context.Context, bus pubsub.Bus, hub UIHub, servers U
 			EventPermissionsChanged,
 			EventMemberMuted, EventMemberUnmuted,
 			EventProfileUpdated,
+			EventIncidentCreated, EventIncidentResolved,
 			EventServerDeleted, EventServerSuspended, EventServerReactivated,
 			EventOwnershipTransferred, EventOwnershipTransferChanged,
-			EventRoleDeleted,
+			EventRoleDeleted, EventRolesReordered,
 		},
 	}
 	if err := bus.Subscribe(ctx, spec, uiEventsHandler(hub, servers, logger)); err != nil {
@@ -109,6 +125,7 @@ func SubscribeUIEvents(ctx context.Context, bus pubsub.Bus, hub UIHub, servers U
 type delivery struct {
 	serverID             string
 	userID               string
+	broadcastAll         bool
 	frame                realtime.InvalidateFrame
 	includeEmptyServerID bool
 }
@@ -153,6 +170,8 @@ func uiEventsHandler(hub UIHub, servers UserServersReader, logger *slog.Logger) 
 			}
 			if d.userID != "" {
 				hub.SendToUser(d.userID, payload)
+			} else if d.broadcastAll {
+				hub.BroadcastAll(payload)
 			} else {
 				hub.BroadcastNotice(d.serverID, payload)
 			}
@@ -341,6 +360,15 @@ func translate(event pubsub.Envelope) ([]delivery, error) {
 		// A las otras sesiones del dueño, que no crearon el servidor.
 		return []delivery{userNotice(ownerID, "", realtime.ResourceServers)}, nil
 
+	case EventIncidentCreated, EventIncidentResolved:
+		return []delivery{{
+			broadcastAll: true,
+			frame: realtime.InvalidateFrame{
+				Type:      realtime.FrameTypeInvalidate,
+				Resources: []string{realtime.ResourceIncidents},
+			},
+		}}, nil
+
 	case EventRoleDeleted:
 		var data struct {
 			ServerID string `json:"serverId"`
@@ -355,6 +383,22 @@ func translate(event pubsub.Envelope) ([]delivery, error) {
 		// El rol desaparece de la lista de roles y de los roles de cada
 		// miembro. Los permisos de quienes lo tenían llegan aparte, por
 		// permissions-changed y por usuario.
+		return []delivery{serverNotice(serverID, realtime.ResourceRoles, realtime.ResourceMembers)}, nil
+
+	case EventRolesReordered:
+		var data struct {
+			ServerID string `json:"serverId"`
+		}
+		if err := event.UnmarshalData(&data); err != nil {
+			return nil, pubsub.Permanent(err)
+		}
+		serverID, err := canonicalID(event, "serverId", data.ServerID)
+		if err != nil {
+			return nil, err
+		}
+		// Cambia el orden de la lista de roles y el de los roles de cada
+		// miembro, y con él quién puede actuar sobre quién. Los permisos de
+		// nadie cambian, así que no hay aviso por usuario.
 		return []delivery{serverNotice(serverID, realtime.ResourceRoles, realtime.ResourceMembers)}, nil
 
 	case EventOwnershipTransferred:
