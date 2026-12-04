@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,8 +14,8 @@ import (
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 )
 
-// Eventos de community que alimentan la proyección local de autorización
-// (SCRUM-137). community los publica después de confirmar cada escritura,
+// Eventos de community que alimentan las proyecciones locales de autorización
+// y moderación. community los publica después de confirmar cada escritura,
 // con los payloads del catálogo (discordia-docs/arquitectura/eventos.md);
 // testdata/community-events.json tiene envelopes reales, capturados del
 // broker.
@@ -33,6 +34,8 @@ const (
 	EventServerDeleted      = "community.server.deleted"
 	EventServerSuspended    = "community.server.suspended"
 	EventServerReactivated  = "community.server.reactivated"
+	EventBannedWordCreated  = "community.banned-word.created"
+	EventBannedWordDeleted  = "community.banned-word.deleted"
 )
 
 // CommunityProjectionQueue nombra la cola COMPARTIDA de la proyección: las
@@ -74,6 +77,14 @@ type ServerSuspended struct {
 // ServerReactivated es el `data` de community.server.reactivated.
 type ServerReactivated struct {
 	ServerID string `json:"serverId"`
+}
+
+// BannedWordChanged is the data payload for
+// community.banned-word.created and community.banned-word.deleted.
+type BannedWordChanged struct {
+	ServerID string `json:"serverId"`
+	WordID   string `json:"wordId"`
+	Word     string `json:"word"`
 }
 
 // MemberChanged es el `data` de community.member.joined y de
@@ -130,10 +141,10 @@ type MemberUnmuted struct {
 	UserID   string `json:"userId"`
 }
 
-// AuthorizationProjection es donde se aplican los eventos de community.
-// *repository.ProjectionStore la implementa. applied=false quiere decir que
-// el evento era más viejo o igual que el último aplicado a esa entidad
-// (repetido o fuera de orden) y se ignoró, que no es un error.
+// AuthorizationProjection es donde se aplican los eventos de autorización de
+// community. *repository.ProjectionStore la implementa. applied=false quiere
+// decir que el evento era más viejo o igual que el último aplicado a esa
+// entidad (repetido o fuera de orden) y se ignoró, que no es un error.
 type AuthorizationProjection interface {
 	ApplyChannelCreated(ctx context.Context, ch domain.Channel, occurredAt time.Time) (applied bool, err error)
 	ApplyChannelDeleted(ctx context.Context, channelID string, occurredAt time.Time) (applied bool, err error)
@@ -158,14 +169,26 @@ type AuthorizationProjection interface {
 	ForgetChannelNotificationSettings(ctx context.Context, channelID string) error
 }
 
+// BannedWordProjection stores community's server-scoped prohibited-word
+// events. *repository.BannedWordStore implements it.
+type BannedWordProjection interface {
+	ApplyBannedWord(ctx context.Context, serverID, wordID, word string, prohibited bool, occurredAt time.Time) (applied bool, err error)
+	ForgetServerBannedWords(ctx context.Context, serverID string) error
+}
+
 // SubscribeCommunityProjection registra el consumer de la proyección de
 // autorización sobre la cola compartida queue (ver
-// CommunityProjectionQueue). No bloquea.
+// CommunityProjectionQueue). No bloquea. bannedWords recibe obligatoriamente
+// los eventos de prohibición de palabras en la misma cola compartida y elimina
+// las palabras del servidor cuando recibe community.server.deleted.
 //
 // Los reintentos con backoff, el ack después de procesar y la DLQ
 // (<queue>.dlq) los resuelve pubsub: un error de Mongo se reintenta; un
 // payload inválido va directo a la DLQ.
-func SubscribeCommunityProjection(ctx context.Context, bus pubsub.Bus, queue string, proj AuthorizationProjection, logger *slog.Logger) error {
+func SubscribeCommunityProjection(ctx context.Context, bus pubsub.Bus, queue string, proj AuthorizationProjection, logger *slog.Logger, bannedWords BannedWordProjection) error {
+	if bannedWords == nil {
+		return fmt.Errorf("banned word projection is not configured")
+	}
 	spec := pubsub.Subscription{
 		Queue: pubsub.SharedQueue(queue),
 		BindingKeys: []string{
@@ -174,17 +197,18 @@ func SubscribeCommunityProjection(ctx context.Context, bus pubsub.Bus, queue str
 			EventPermissionsChanged,
 			EventMemberMuted, EventMemberUnmuted,
 			EventServerDeleted, EventServerSuspended, EventServerReactivated,
+			EventBannedWordCreated, EventBannedWordDeleted,
 		},
 	}
-	if err := bus.Subscribe(ctx, spec, communityProjectionHandler(bus, proj, logger)); err != nil {
+	if err := bus.Subscribe(ctx, spec, communityProjectionHandler(bus, proj, logger, bannedWords)); err != nil {
 		return fmt.Errorf("subscribe to community events: %w", err)
 	}
 	return nil
 }
 
-func communityProjectionHandler(bus pubsub.Bus, proj AuthorizationProjection, logger *slog.Logger) pubsub.Handler {
+func communityProjectionHandler(bus pubsub.Bus, proj AuthorizationProjection, logger *slog.Logger, bannedWords BannedWordProjection) pubsub.Handler {
 	return func(ctx context.Context, event pubsub.Envelope) error {
-		applied, err := applyCommunityEvent(ctx, bus, proj, event)
+		applied, err := applyCommunityEvent(ctx, bus, proj, event, bannedWords)
 		if err != nil {
 			return err
 		}
@@ -198,7 +222,7 @@ func communityProjectionHandler(bus pubsub.Bus, proj AuthorizationProjection, lo
 	}
 }
 
-func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj AuthorizationProjection, event pubsub.Envelope) (bool, error) {
+func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj AuthorizationProjection, event pubsub.Envelope, bannedWords BannedWordProjection) (bool, error) {
 	switch event.EventType {
 	case EventChannelCreated:
 		var data ChannelCreated
@@ -350,7 +374,13 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 		}
 		// Sin mirar applied, por lo mismo que en channel.deleted. Un servidor
 		// suspendido, en cambio, no borra nada: se puede reactivar.
-		return applied, proj.ForgetServerNotificationSettings(ctx, serverID)
+		if err := proj.ForgetServerNotificationSettings(ctx, serverID); err != nil {
+			return applied, err
+		}
+		if err := bannedWords.ForgetServerBannedWords(ctx, serverID); err != nil {
+			return applied, err
+		}
+		return applied, nil
 
 	case EventServerSuspended:
 		var data ServerSuspended
@@ -373,6 +403,28 @@ func applyCommunityEvent(ctx context.Context, bus pubsub.Bus, proj Authorization
 			return false, err
 		}
 		return proj.ApplyServerReactivated(ctx, serverID, event.OccurredAt)
+
+	case EventBannedWordCreated, EventBannedWordDeleted:
+		var data BannedWordChanged
+		if err := event.UnmarshalData(&data); err != nil {
+			return false, pubsub.Permanent(err)
+		}
+		serverID, err := canonicalID(event, "serverId", data.ServerID)
+		if err != nil {
+			return false, err
+		}
+		wordID := strings.TrimSpace(data.WordID)
+		if wordID == "" {
+			return false, pubsub.Permanent(fmt.Errorf("event %s (%s): wordId is empty", event.EventID, event.EventType))
+		}
+		word := strings.TrimSpace(data.Word)
+		if word == "" {
+			return false, pubsub.Permanent(fmt.Errorf("event %s (%s): word is empty", event.EventID, event.EventType))
+		}
+		if bannedWords == nil {
+			return false, fmt.Errorf("banned word projection is not configured")
+		}
+		return bannedWords.ApplyBannedWord(ctx, serverID, wordID, word, event.EventType == EventBannedWordCreated, event.OccurredAt)
 
 	default:
 		// No debería llegar nada más: la cola solo está bindeada a los

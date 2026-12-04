@@ -29,21 +29,28 @@ type MessagePublisher interface {
 	PublishMessageSent(ctx context.Context, msg bus.MessageSent, correlationID string) error
 }
 
+// BannedWordChecker checks the prohibited-word projection for a server.
+type BannedWordChecker interface {
+	ContainsBannedWord(ctx context.Context, serverID, content string) (bool, error)
+}
+
 // MessageSendHandler es el realtime.MessageSendHandler de producción. Para
 // cada MessageSendFrame que ya pasó CA2/CA4: autoriza (CA3, SCRUM-137),
-// persiste, ackea al emisor y publica chat.message.sent, en ese orden
+// comprueba la moderación del servidor, persiste, ackea al emisor y publica
+// chat.message.sent, en ese orden
 // (protocolo-tiempo-real.md, "Ciclo de vida de un MessageSendFrame").
 //
 // No lleva timeout propio: las lecturas y el insert en Mongo están acotados
 // por el CSOT del cliente (MONGO_OPERATION_TIMEOUT) y el publish por el
 // PublishTimeout del cliente de pubsub.
 type MessageSendHandler struct {
-	auth       Authorization
-	store      MessageStore
-	publisher  MessagePublisher
-	logger     *slog.Logger
-	readStates ReadAdvancer
-	mentions   MentionResolver
+	auth        Authorization
+	store       MessageStore
+	publisher   MessagePublisher
+	logger      *slog.Logger
+	readStates  ReadAdvancer
+	mentions    MentionResolver
+	bannedWords BannedWordChecker
 }
 
 // ReadAdvancer es lo que el envío necesita del estado de lectura: dejar leído
@@ -54,26 +61,45 @@ type ReadAdvancer interface {
 }
 
 // MessageSendOption configura un MessageSendHandler.
-type MessageSendOption func(*MessageSendHandler)
+type MessageSendOption interface {
+	applyMessageSend(*MessageSendHandler)
+}
+
+type messageSendOptionFunc func(*MessageSendHandler)
+
+func (f messageSendOptionFunc) applyMessageSend(h *MessageSendHandler) { f(h) }
+
+type BannedWordsOption struct {
+	checker BannedWordChecker
+}
+
+func (o BannedWordsOption) applyMessageSend(h *MessageSendHandler) { h.bannedWords = o.checker }
+func (o BannedWordsOption) applyEdit(c *editConfig)                { c.bannedWords = o.checker }
 
 // WithReadStates hace que cada mensaje enviado deje leído el canal para su
 // autor (SCRUM-75). Sin esta opción el envío no toca el estado de lectura.
 func WithReadStates(advancer ReadAdvancer) MessageSendOption {
-	return func(h *MessageSendHandler) { h.readStates = advancer }
+	return messageSendOptionFunc(func(h *MessageSendHandler) { h.readStates = advancer })
 }
 
 // WithMentions hace que el envío resuelva las menciones del mensaje contra la
 // proyección (SCRUM-47). Sin esta opción las menciones están apagadas: el
 // mensaje se guarda sin ninguna y no se avisa a nadie.
 func WithMentions(resolver MentionResolver) MessageSendOption {
-	return func(h *MessageSendHandler) { h.mentions = resolver }
+	return messageSendOptionFunc(func(h *MessageSendHandler) { h.mentions = resolver })
+}
+
+// WithBannedWords rejects messages containing a word prohibited for the server,
+// both when sending and when editing.
+func WithBannedWords(checker BannedWordChecker) BannedWordsOption {
+	return BannedWordsOption{checker: checker}
 }
 
 // NewMessageSendHandler arma el handler.
 func NewMessageSendHandler(auth Authorization, store MessageStore, publisher MessagePublisher, logger *slog.Logger, opts ...MessageSendOption) *MessageSendHandler {
 	h := &MessageSendHandler{auth: auth, store: store, publisher: publisher, logger: logger}
 	for _, opt := range opts {
-		opt(h)
+		opt.applyMessageSend(h)
 	}
 	return h
 }
@@ -92,6 +118,18 @@ func (h *MessageSendHandler) HandleMessageSend(ctx context.Context, reply realti
 		return
 	}
 
+	if h.bannedWords != nil {
+		contains, err := h.bannedWords.ContainsBannedWord(ctx, channel.ServerID, frame.Content)
+		if err != nil {
+			log.Error("check banned words failed", "error", err)
+			reply.Error(realtime.ErrorCodeInternal, correlationID)
+			return
+		}
+		if contains {
+			reply.Error(realtime.ErrorCodeBannedWord, correlationID)
+			return
+		}
+	}
 	attachments := make([]domain.Attachment, len(frame.Attachments))
 	for i, a := range frame.Attachments {
 		attachments[i] = domain.Attachment{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}

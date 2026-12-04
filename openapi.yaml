@@ -456,7 +456,9 @@ paths:
         resuelve no es un error: queda como texto. Más de 20 usuarios o más de
         5 roles distintos en un mismo mensaje rechazan el envío con el código
         `TOO_MANY_MENTIONS`. La "notificación destacada" en vivo es el
-        `MentionFrame`.
+        `MentionFrame`. Si el contenido contiene una palabra prohibida para el
+        servidor, el envío se rechaza con `BANNED_WORD` sin persistirlo ni
+        publicarlo.
       responses:
         "101":
           description: >
@@ -1633,6 +1635,7 @@ components:
                   CHANNEL_NOT_FOUND,
                   FORBIDDEN,
                   MUTED,
+                  BANNED_WORD,
                   EMPTY_MESSAGE,
                   MESSAGE_TOO_LONG,
                   TOO_MANY_MENTIONS,
