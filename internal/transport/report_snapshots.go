@@ -71,7 +71,7 @@ func toReportSnapshotDTO(s domain.ReportSnapshot) reportSnapshotDTO {
 
 // ReportSnapshots atiende GET /servers/{serverId}/report-snapshots: las copias
 // de los mensajes reportados, para la vista de pendientes de los moderadores
-// (ADR-0020). Los reportes viven en community; el cliente las cruza por
+// (ADR-0021). Los reportes viven en community; el cliente las cruza por
 // reportId.
 //
 // Pide MODERATE_MEMBERS en la proyección: quien no es miembro activo o no lo

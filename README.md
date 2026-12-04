@@ -114,7 +114,7 @@ make lint         # golangci-lint dentro de un container (necesita Docker)
   Mongo; solo el de perfil lee la proyección, para saber a qué servidores avisar.
   `community.report.created` y `.reviewed` avisan `reports` solo a los
   moderadores del servidor (miembros activos con `MODERATE_MEMBERS`), uno por
-  uno con `SendToUser`: los demás miembros no se enteran (ADR-0020).
+  uno con `SendToUser`: los demás miembros no se enteran (ADR-0021).
   `community.audit-entry.recorded` avisa `auditLog` solo a los miembros activos
   con `VIEW_AUDIT_LOG`, también uno por uno: el afectado y los demás miembros
   no se enteran de que la sanción quedó registrada.

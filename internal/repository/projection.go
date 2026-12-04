@@ -46,7 +46,7 @@ func MembershipsIndexes() []mongo.IndexModel {
 		// una mención a un rol (SCRUM-47). roleIds es multikey.
 		{Keys: bson.D{{Key: "serverId", Value: 1}, {Key: "roleIds", Value: 1}}},
 		// Los moderadores de un servidor, a quienes se avisa de los reportes
-		// (ADR-0020).
+		// (ADR-0021).
 		{Keys: bson.D{{Key: "serverId", Value: 1}, {Key: "status", Value: 1}}},
 	}
 }
@@ -77,7 +77,7 @@ type ProjectionStore struct {
 	// No son proyección de community: son de chat. Se tienen acá porque borrarlas
 	// depende de lo que dicen los eventos de community, y de la membresía.
 	notificationSettings *mongo.Collection
-	// reportSnapshots son las copias de los mensajes reportados (ADR-0020).
+	// reportSnapshots son las copias de los mensajes reportados (ADR-0021).
 	// Se borran con el servidor, como sus mensajes.
 	reportSnapshots *mongo.Collection
 }
@@ -584,7 +584,7 @@ func (s *ProjectionStore) MemberServers(ctx context.Context, userID string) ([]s
 
 // MembersWithPermission devuelve los miembros activos de serverID cuyo
 // bitmask tiene todos los bits de permission. Los avisos que no son para todo
-// el servidor salen de acá: los reportes van a MODERATE_MEMBERS (ADR-0020) y
+// el servidor salen de acá: los reportes van a MODERATE_MEMBERS (ADR-0021) y
 // el registro de auditoría a VIEW_AUDIT_LOG. community ya manda resueltos los
 // bits para el owner y para ADMINISTRATOR.
 func (s *ProjectionStore) MembersWithPermission(ctx context.Context, serverID string, permission int64) ([]string, error) {

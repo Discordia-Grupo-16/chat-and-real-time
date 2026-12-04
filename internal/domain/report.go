@@ -21,7 +21,7 @@ const (
 )
 
 // ReportSnapshot es el mensaje reportado tal como lo tenía chat cuando
-// procesó el reporte (ADR-0020). El reporte vive en community; la copia vive
+// procesó el reporte (ADR-0021). El reporte vive en community; la copia vive
 // acá porque el mensaje es de chat. Una por reporte.
 //
 // Una copia inválida no lleva autor, contenido ni fechas del mensaje.

@@ -99,7 +99,7 @@ func main() {
 	// llegan por una cola compartida y alimentan la proyección de
 	// autorización.
 	// Los reportes de community: la copia de cada mensaje reportado se guarda
-	// acá, porque el mensaje es de chat (ADR-0020).
+	// acá, porque el mensaje es de chat (ADR-0021).
 	messageStore := repository.NewMessageStore(db)
 	reportSnapshots := repository.NewReportSnapshotStore(db)
 	busClient, err := bus.Start(ctx, hub, projection, voiceCutter, messageStore, reportSnapshots, logger)

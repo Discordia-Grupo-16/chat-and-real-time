@@ -73,7 +73,7 @@ const (
 	ResourceRoles = "roles"
 
 	// ResourceReports son los reportes pendientes de un servidor y su
-	// contador. Solo les llega a sus moderadores (ADR-0020).
+	// contador. Solo les llega a sus moderadores (ADR-0021).
 	ResourceReports = "reports"
 
 	// ResourceAuditLog es el registro de auditoría de moderación de un

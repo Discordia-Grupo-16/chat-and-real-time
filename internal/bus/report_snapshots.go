@@ -12,7 +12,7 @@ import (
 	"github.com/Discordia-Grupo-16/discordia-chat/internal/domain"
 )
 
-// Eventos de los reportes de community (ADR-0020). community los publica
+// Eventos de los reportes de community (ADR-0021). community los publica
 // después del commit; ninguno lleva el motivo ni el contenido del mensaje.
 const (
 	EventReportCreated  = "community.report.created"

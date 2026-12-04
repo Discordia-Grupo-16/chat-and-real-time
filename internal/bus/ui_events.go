@@ -213,7 +213,7 @@ func serverDeletedDeliveries(ctx context.Context, servers UserServersReader, eve
 }
 
 // reportDeliveries avisa reports a cada moderador del servidor, uno por uno
-// con SendToUser (ADR-0020). Nunca por BroadcastNotice: los demás miembros no
+// con SendToUser (ADR-0021). Nunca por BroadcastNotice: los demás miembros no
 // tienen que enterarse ni de que hubo actividad de reportes.
 func reportDeliveries(ctx context.Context, servers UserServersReader, event pubsub.Envelope) ([]delivery, error) {
 	var data struct {

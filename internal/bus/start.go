@@ -57,7 +57,7 @@ type Projection interface {
 //   - chat.notification-settings.updated, cola por instancia: lleva el ajuste
 //     de notificación a las conexiones del usuario en hub (SCRUM-78).
 //   - chat.report-snapshots, cola compartida: guarda en snapshots la copia de
-//     cada mensaje reportado, leído de messages (ADR-0020). Solo si snapshots
+//     cada mensaje reportado, leído de messages (ADR-0021). Solo si snapshots
 //     no es nil.
 //
 // Falla si el broker no está disponible: un servicio de tiempo real que

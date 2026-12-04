@@ -86,7 +86,7 @@ const (
 	PermissionAttachFiles int64 = 1 << 13
 	// PermissionModerateMembers deja ver y revisar los reportes del servidor:
 	// chat lo chequea al servir las copias de los mensajes reportados y para
-	// saber a quién avisar (ADR-0020).
+	// saber a quién avisar (ADR-0021).
 	PermissionModerateMembers int64 = 1 << 14
 	// PermissionViewAuditLog deja ver el registro de auditoría de moderación.
 	// chat solo lo usa para saber a quién avisar cuando se registra una
