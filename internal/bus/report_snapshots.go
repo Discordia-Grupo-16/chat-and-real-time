@@ -152,6 +152,9 @@ func takeSnapshot(ctx context.Context, messages SnapshotMessages, event pubsub.E
 	snapshot.Status = domain.SnapshotCaptured
 	snapshot.AuthorID = msg.AuthorID
 	snapshot.Content = msg.Content
+	// Un mensaje puede ser solo un adjunto: sin esto el moderador no vería qué
+	// se reportó.
+	snapshot.Attachments = msg.Attachments
 	snapshot.CreatedAt = &createdAt
 	snapshot.EditedAt = msg.EditedAt
 	snapshot.DeletedAt = msg.DeletedAt

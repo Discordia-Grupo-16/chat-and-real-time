@@ -58,6 +58,20 @@ func TestReportSnapshotStore_SaveAndReadACapturedOne(t *testing.T) {
 	assert.Equal(t, []domain.ReportSnapshot{want}, got)
 }
 
+func TestReportSnapshotStore_SaveAndReadOneWithAttachments(t *testing.T) {
+	store := reportSnapshotStoreForTest(t)
+	want := capturedSnapshot(uuid.NewString(), uuid.NewString(), "")
+	want.Attachments = []domain.Attachment{
+		{URL: "https://res.cloudinary.com/demo/image/upload/foto.png", Filename: "foto.png", ContentType: "image/png"},
+	}
+
+	require.NoError(t, store.Save(context.Background(), want))
+	got, err := store.ByMessages(context.Background(), want.ServerID, []string{want.MessageID})
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.ReportSnapshot{want}, got)
+}
+
 func TestReportSnapshotStore_SaveAndReadAnInvalidOne(t *testing.T) {
 	store := reportSnapshotStoreForTest(t)
 	want := domain.ReportSnapshot{

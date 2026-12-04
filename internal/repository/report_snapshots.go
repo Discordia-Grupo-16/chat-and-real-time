@@ -26,18 +26,20 @@ func ReportSnapshotsIndexes() []mongo.IndexModel {
 }
 
 type reportSnapshotDoc struct {
-	ID            string     `bson:"_id"`
-	ServerID      string     `bson:"serverId"`
-	ChannelID     string     `bson:"channelId"`
-	MessageID     string     `bson:"messageId"`
-	Status        string     `bson:"status"`
-	InvalidReason string     `bson:"invalidReason,omitempty"`
-	AuthorID      string     `bson:"authorId,omitempty"`
-	Content       string     `bson:"content,omitempty"`
-	CreatedAt     *time.Time `bson:"createdAt,omitempty"`
-	EditedAt      *time.Time `bson:"editedAt,omitempty"`
-	DeletedAt     *time.Time `bson:"deletedAt,omitempty"`
-	CapturedAt    time.Time  `bson:"capturedAt"`
+	ID            string `bson:"_id"`
+	ServerID      string `bson:"serverId"`
+	ChannelID     string `bson:"channelId"`
+	MessageID     string `bson:"messageId"`
+	Status        string `bson:"status"`
+	InvalidReason string `bson:"invalidReason,omitempty"`
+	AuthorID      string `bson:"authorId,omitempty"`
+	Content       string `bson:"content,omitempty"`
+	// Las referencias a los adjuntos, con la misma forma que en messages.
+	Attachments []attachmentDoc `bson:"attachments,omitempty"`
+	CreatedAt   *time.Time      `bson:"createdAt,omitempty"`
+	EditedAt    *time.Time      `bson:"editedAt,omitempty"`
+	DeletedAt   *time.Time      `bson:"deletedAt,omitempty"`
+	CapturedAt  time.Time       `bson:"capturedAt"`
 }
 
 func toReportSnapshotDoc(s domain.ReportSnapshot) reportSnapshotDoc {
@@ -50,6 +52,7 @@ func toReportSnapshotDoc(s domain.ReportSnapshot) reportSnapshotDoc {
 		InvalidReason: s.InvalidReason,
 		AuthorID:      s.AuthorID,
 		Content:       s.Content,
+		Attachments:   toAttachmentDocs(s.Attachments),
 		CreatedAt:     s.CreatedAt,
 		EditedAt:      s.EditedAt,
 		DeletedAt:     s.DeletedAt,
@@ -67,11 +70,34 @@ func (d reportSnapshotDoc) toDomain() domain.ReportSnapshot {
 		InvalidReason: d.InvalidReason,
 		AuthorID:      d.AuthorID,
 		Content:       d.Content,
+		Attachments:   fromAttachmentDocs(d.Attachments),
 		CreatedAt:     utcPtr(d.CreatedAt),
 		EditedAt:      utcPtr(d.EditedAt),
 		DeletedAt:     utcPtr(d.DeletedAt),
 		CapturedAt:    d.CapturedAt.UTC(),
 	}
+}
+
+func toAttachmentDocs(attachments []domain.Attachment) []attachmentDoc {
+	if len(attachments) == 0 {
+		return nil
+	}
+	docs := make([]attachmentDoc, len(attachments))
+	for i, a := range attachments {
+		docs[i] = attachmentDoc{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType}
+	}
+	return docs
+}
+
+func fromAttachmentDocs(docs []attachmentDoc) []domain.Attachment {
+	if len(docs) == 0 {
+		return nil
+	}
+	attachments := make([]domain.Attachment, len(docs))
+	for i, d := range docs {
+		attachments[i] = domain.Attachment{URL: d.URL, Filename: d.Filename, ContentType: d.ContentType}
+	}
+	return attachments
 }
 
 func utcPtr(t *time.Time) *time.Time {

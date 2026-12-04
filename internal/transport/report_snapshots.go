@@ -32,18 +32,21 @@ type ReportSnapshotReader interface {
 }
 
 // reportSnapshotDTO es ReportSnapshot del contrato. Los campos del mensaje
-// van siempre, en null en una copia inválida. El motivo interno de una
-// inválida no sale: es para el log.
+// van siempre, en null en una copia inválida; attachments va siempre como
+// lista, vacía si no tenía o es inválida. El motivo interno de una inválida
+// no sale: es para el log.
 type reportSnapshotDTO struct {
-	ReportID  string     `json:"reportId"`
-	MessageID string     `json:"messageId"`
-	ChannelID string     `json:"channelId"`
-	Status    string     `json:"status"`
-	AuthorID  *string    `json:"authorId"`
-	Content   *string    `json:"content"`
-	CreatedAt *time.Time `json:"createdAt"`
-	EditedAt  *time.Time `json:"editedAt"`
-	DeletedAt *time.Time `json:"deletedAt"`
+	ReportID  string  `json:"reportId"`
+	MessageID string  `json:"messageId"`
+	ChannelID string  `json:"channelId"`
+	Status    string  `json:"status"`
+	AuthorID  *string `json:"authorId"`
+	Content   *string `json:"content"`
+	// Attachments son las referencias a los adjuntos (Cloudinary).
+	Attachments []attachmentResponse `json:"attachments"`
+	CreatedAt   *time.Time           `json:"createdAt"`
+	EditedAt    *time.Time           `json:"editedAt"`
+	DeletedAt   *time.Time           `json:"deletedAt"`
 }
 
 type reportSnapshotsResponse struct {
@@ -52,10 +55,11 @@ type reportSnapshotsResponse struct {
 
 func toReportSnapshotDTO(s domain.ReportSnapshot) reportSnapshotDTO {
 	dto := reportSnapshotDTO{
-		ReportID:  s.ReportID,
-		MessageID: s.MessageID,
-		ChannelID: s.ChannelID,
-		Status:    string(s.Status),
+		ReportID:    s.ReportID,
+		MessageID:   s.MessageID,
+		ChannelID:   s.ChannelID,
+		Status:      string(s.Status),
+		Attachments: []attachmentResponse{},
 	}
 	if s.Status != domain.SnapshotCaptured {
 		return dto
@@ -66,6 +70,9 @@ func toReportSnapshotDTO(s domain.ReportSnapshot) reportSnapshotDTO {
 	dto.CreatedAt = s.CreatedAt
 	dto.EditedAt = s.EditedAt
 	dto.DeletedAt = s.DeletedAt
+	for _, a := range s.Attachments {
+		dto.Attachments = append(dto.Attachments, attachmentResponse{URL: a.URL, Filename: a.Filename, ContentType: a.ContentType})
+	}
 	return dto
 }
 
